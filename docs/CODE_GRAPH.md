@@ -1,5 +1,13 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Flex baseline metrics
+
+`op_css::AlignItems::{Baseline, LastBaseline}` select first or last baseline alignment. `op_layout::inline::Lines` records in-flow coordinates in `LineBaselines`. `Context` merges these across blocks, isolates positioned and floating subtrees, and exports both coordinates through `InlineAtomic`.
+
+`FlexLineMetrics` measures a separate `BaselineGroup` for each edge after the main sizes have been resolved. `Context::flex_atomic` uses those metrics for line size, item offsets and nested baseline propagation. The display list and GDI renderer consume the resulting positions without new dependencies.
+
+Before line sizing, `flex_intrinsic_text_widths` measures forced lines separately and treats a direct inline flex child as one width contribution. It preserves the parent's whitespace rules without invoking another complete flex layout.
+
 ## 12 December 2026 - Axis-aware flex sizing
 
 `op_css::FlexDirection` selects row or column placement. `resolve_flex_gap` combines the shorthand and both longhands into `ComputedStyle::flex_gap` after resolving the font size. No new crate dependencies.

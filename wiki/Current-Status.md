@@ -4,7 +4,7 @@
 
 Rows and columns support both directions, stable item order, wrapping and reverse wrapping. Items share space through growth, shrinkage, automatic margins and alignment. The layout engine uses the cascade to resolve `gap`, `row-gap` and `column-gap` per axis.
 
-The [box model guide](CSS-Box-Model.md) includes an offline example. CSS, geometry and native Windows pixel tests cover the supported subset. Baselines, percentage gaps, full intrinsic sizing and vertical writing modes remain open.
+Row items can also share the first or last text baseline. The [box model guide](CSS-Box-Model.md) links to offline examples. CSS, geometry and native Windows pixel tests cover the supported subset. Percentage gaps, full intrinsic sizing and vertical writing modes remain open.
 
 The performance clock for loaded documents starts before document loading, so fetch time is included. This does not yet provide `performance.timing.responseStart` or complete Navigation Timing.
 

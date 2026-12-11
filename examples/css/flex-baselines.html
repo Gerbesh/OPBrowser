@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OPBrowser - Flex baselines</title>
+<style>
+body { margin: 0; background: #f1f3f6; color: #172e43; font-family: Arial; }
+main { margin: 32px; }
+.label { font-size: 13px; font-weight: bold; color: #116863; }
+h1 { font-size: 34px; margin: 8px 0 24px; }
+.examples { display: flex; flex-wrap: wrap; gap: 16px; }
+.card { width: 364px; padding: 20px; background: white; }
+h2 { font-size: 20px; margin: 0 0 18px; }
+.line { display: flex; gap: 8px; align-items: first baseline; }
+.last { align-items: last baseline; }
+.title { background: #b7e5dc; font-size: 30px; line-height: 42px; font-weight: bold; padding: 10px 14px; }
+.day { background: #bcd8f7; font-size: 20px; padding: 8px 12px; }
+.time { background: #ffd2ad; font-size: 15px; padding: 6px 10px; }
+p { margin: 18px 0 0; font-size: 15px; color: #42586c; }
+</style>
+</head>
+<body>
+<main>
+  <div class="label">OPBROWSER / FLEXBOX</div>
+  <h1>Text alignment</h1>
+  <div class="examples">
+    <div class="card">
+      <h2>First baseline</h2>
+      <div class="line">
+        <div class="title">Design<br>Review</div>
+        <div class="day">Friday</div>
+        <div class="time">10:30</div>
+      </div>
+      <p>The day and time align with Design.</p>
+    </div>
+    <div class="card">
+      <h2>Last baseline</h2>
+      <div class="line last">
+        <div class="title">Design<br>Review</div>
+        <div class="day">Friday</div>
+        <div class="time">10:30</div>
+      </div>
+      <p>The day and time align with Review.</p>
+    </div>
+  </div>
+</main>
+</body>
+</html>

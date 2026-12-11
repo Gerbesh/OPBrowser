@@ -1,5 +1,13 @@
 # Inline Layout
 
+## First and last lines in flex layout
+
+The line builder retains the first and last baselines as it lays out text and atomic boxes. Positioned descendants and floats do not supply in-flow baselines. An inline block uses its last in-flow line, while inline flex uses its first exported baseline. A flex row can align either set after text has wrapped at the assigned width.
+
+For an automatically sized flex item, a `<br>` ends the current line when estimating its width. A newline in normal HTML source collapses to a space. An inline flex child contributes one atomic width to the surrounding line. Complex nested widths are still approximate.
+
+See [Flex rows and columns](CSS-Box-Model.md) for examples.
+
 DOM image content sizes come from computed CSS width/height/min/max/box-sizing around the
 intrinsic raster ratio. HTML size attributes are hints before author cascade; CSS auto resets
 them. Percent widths/font-relative units and definite heights are supported. Percentage

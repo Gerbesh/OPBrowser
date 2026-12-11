@@ -2,6 +2,24 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S140",
+      "title": "Flex row first and last text baselines to Windows pixels",
+      "status": "Cascade, mixed fonts, separate groups, reflow, wrap, nested flex and native backgrounds tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_align_items"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_align_self"},
+        {"path": "crates/op_layout/src/inline.rs", "symbol": "struct LineBaselines"},
+        {"path": "crates/op_layout/src/inline.rs", "symbol": "fn flush"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_intrinsic_text_widths"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "struct BaselineGroup"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "struct FlexLineMetrics"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_layout/src/lib.rs", "symbol": "fn wrapped_rows_reserve_both_sides_of_each_shared_baseline"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_row_baselines_align_text_and_shift_native_backgrounds"}
+      ],
+      "limitation": "Horizontal writing mode only. Columns use edge fallback. Baseline content alignment remains open."
+    },
+    {
       "id": "S139",
       "title": "Flex columns and independent gaps to native Windows pixels",
       "status": "Column and column-reverse cascade, sizing, wrapping, RTL, auto margins and GDI pixels tested",
@@ -15,7 +33,7 @@
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_column_wrap_orders_items_before_sizing_each_line"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels"}
       ],
-      "limitation": "Horizontal writing mode only. Percentage gaps, baselines and full intrinsic sizing remain open."
+      "limitation": "Horizontal writing mode only. Percentage gaps and full intrinsic sizing remain open."
     },
     {
       "id": "S138",
@@ -78,7 +96,7 @@
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_align_content_stretches_wrapped_lines_in_native_pixels"}
       ],
-      "limitation": "Baseline alignment and min/max-only cross sizing remain open."
+      "limitation": "Min/max-only cross sizing remains open."
     },
     {
       "id": "S133",
@@ -92,7 +110,7 @@
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_margin"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_cross_alignment_and_stretch_paint_native_pixels"}
       ],
-      "limitation": "This slice tests row cross sizing. Baseline alignment remains open."
+      "limitation": "This slice tests row cross sizing. See S140 for baseline alignment."
     },
     {
       "id": "S132",

@@ -4153,3 +4153,10 @@ This file is append-only project history.
 - Resolved `row-gap` and `column-gap` independently against `gap` after font sizing. Accounted for explicit child widths and border-box padding when estimating nested and inline flex widths.
 - Added 13 CSS, layout and native pixel tests plus [an offline example](../examples/css/flex-columns.html). Verified formatting, strict Clippy, 1,084 workspace tests, startup and example smoke runs, and the original GDI output. An initial 4 ms interval check failed once, then passed in isolation and on two full runs. No timer changes were made.
 - Full intrinsic sizing, percentage gaps, baseline alignment and vertical writing modes remain open. No live-site compatibility claim.
+
+## 2026-12-12 - First and last flex row baselines
+
+- Implemented `baseline`, `first baseline` and `last baseline` for flex item alignment. Store first and last in-flow line coordinates so rows can align text after reflow, reserve the full group height and export placed baselines to their parents. Automatic cross margins opt out of the group.
+- The [offline example](../examples/css/flex-baselines.html) exposed unwanted breaks in the day and time. Preferred flex widths now measure forced lines independently. Direct inline flex boxes contribute an atomic width, preserving the surrounding line even when their own text wraps.
+- Added 13 tests across CSS, layout and Windows rendering. Verified 1,097 workspace tests, strict Clippy, formatting, startup, local example loading and repeated native bitmap output.
+- Column alignment falls back to item edges. Complex intrinsic sizing, vertical writing, baseline content distribution and live-site verification remain open.

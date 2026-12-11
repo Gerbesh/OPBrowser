@@ -1226,6 +1226,66 @@ mod overflow_tests {
     }
 
     #[test]
+    fn flex_baseline_example_keeps_short_labels_on_one_line() {
+        let page = Engine::new().render_html(
+            include_str!("../../../examples/css/flex-baselines.html"),
+            952,
+            429,
+        );
+        for expected in ["Design", "Review", "Friday", "10:30"] {
+            let count = page.commands.iter().filter(|cmd| {
+                matches!(cmd, op_paint::PaintCommand::Text { text, .. } if text == expected)
+            }).count();
+            assert_eq!(count, 2, "{expected}");
+        }
+    }
+
+    #[test]
+    fn flex_row_baselines_align_text_and_shift_native_backgrounds() {
+        let engine = Engine::new();
+        for (alignment, aligned_line, shift) in [
+            ("baseline", "A", 12),
+            ("first baseline", "A", 12),
+            ("last baseline", "B", 36),
+        ] {
+            let html = format!(
+                "<body style='margin:0'><div style='display:flex;align-items:{alignment};\
+                 width:120px;font-size:16px;line-height:24px'>\
+                 <div style='width:60px;padding-top:12px;background:#f00000'>A<br>B</div>\
+                 <div style='width:60px;background:#0000f0'>C</div></div></body>"
+            );
+            let page = engine.render_html(&html, 240, 140);
+            let text_y = |label: &str| {
+                page.commands
+                    .iter()
+                    .find_map(|cmd| match cmd {
+                        op_paint::PaintCommand::Text { text, y, .. } if text == label => Some(*y),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            assert_eq!(text_y("C"), text_y(aligned_line), "{alignment}");
+            let (left, top) = page
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    op_paint::PaintCommand::FillRect { x, y, color, .. }
+                        if (color.r, color.g, color.b) == (240, 0, 0) =>
+                    {
+                        Some((*x, *y))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let pixels = op_platform_win::render_display_list_to_bgra(&page, 240, 140).unwrap();
+            let pixel = |x, y| rgb_at(&pixels, 240, left + x, top + y);
+            assert_eq!(pixel(50, shift - 1), (240, 0, 0), "{alignment}");
+            assert_eq!(pixel(110, shift - 1), (255, 255, 255), "{alignment}");
+            assert_eq!(pixel(110, shift), (0, 0, 240), "{alignment}");
+        }
+    }
+
+    #[test]
     fn flex_cross_alignment_and_stretch_paint_native_pixels() {
         let page = Engine::new().render_html(
             "<body style='margin:0'><div style='display:flex;width:180px;height:100px;align-items:center'>\

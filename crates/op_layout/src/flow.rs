@@ -1,6 +1,6 @@
 use super::inline::{
     FirstLinePaint, InlineAtomic, InlineBoxStyle, InlineBoxes, InlineChar, InlineFragment,
-    InlineImage, InlineStyle, Item, Lines,
+    InlineImage, InlineStyle, Item, LineBaselines, Lines,
 };
 use super::*;
 use op_css::{
@@ -67,7 +67,7 @@ pub(super) fn layout(
         inline_fragments: Vec::new(),
         deferred_inline: Vec::new(),
         block_epoch: 0,
-        last_line_baseline: None,
+        line_baselines: None,
         floats: Vec::new(),
         decorations: Vec::new(),
         text: Vec::new(),
@@ -228,7 +228,7 @@ struct Context<'a, 'm> {
     inline_fragments: Vec<InlineFragment>,
     deferred_inline: Vec<DeferredInlinePositioned<'a>>,
     block_epoch: usize,
-    last_line_baseline: Option<i32>,
+    line_baselines: Option<LineBaselines>,
     floats: Vec<FloatBox>,
     decorations: Vec<BoxDecoration>,
     text: Vec<TextBox>,
@@ -505,6 +505,99 @@ struct FlexItem<'a> {
     shrink: f32,
 }
 
+impl FlexItem<'_> {
+    fn alignment(&self, parent: AlignItems) -> AlignItems {
+        if self.node.is_some() {
+            self.style.align_self.unwrap_or(parent)
+        } else {
+            parent
+        }
+    }
+}
+
+/// A row can have independent first- and last-baseline groups. The
+/// tallest ascender and deepest descender can come from different items.
+#[derive(Clone, Copy)]
+struct BaselineGroup {
+    above: i32,
+    below: i32,
+}
+
+impl BaselineGroup {
+    fn include(group: &mut Option<Self>, above: i32, height: i32) -> i32 {
+        let below = height.saturating_sub(above);
+        let metrics = group.get_or_insert(Self { above, below });
+        metrics.above = metrics.above.max(above);
+        metrics.below = metrics.below.max(below);
+        metrics.above.saturating_add(metrics.below)
+    }
+
+    fn offset(self, baseline: i32, height: i32, reversed: bool, last: bool, free: i32) -> i32 {
+        let from_top = self.above.saturating_sub(baseline);
+        let from_bottom = self.below.saturating_sub(height.saturating_sub(baseline));
+        let (start, end) = if reversed {
+            (from_bottom, from_top)
+        } else {
+            (from_top, from_bottom)
+        };
+        if last {
+            free.saturating_sub(end).max(start)
+        } else {
+            start
+        }
+    }
+}
+
+#[derive(Default)]
+struct FlexLineMetrics {
+    size: i32,
+    first: Option<BaselineGroup>,
+    last: Option<BaselineGroup>,
+}
+
+impl FlexLineMetrics {
+    fn measure(line: &[FlexItem<'_>], cross: FlexAxis, align: AlignItems) -> Self {
+        let mut metrics = Self::default();
+        for item in line {
+            let height = cross.size(item);
+            metrics.size = metrics.size.max(height);
+            if cross != FlexAxis::Vertical || cross.auto_margins(item, false) != (false, false) {
+                continue;
+            }
+            let (group, baseline) = match item.alignment(align) {
+                AlignItems::Baseline => (&mut metrics.first, item.atomic.first_baseline()),
+                AlignItems::LastBaseline => (&mut metrics.last, item.atomic.last_baseline()),
+                _ => continue,
+            };
+            metrics.size = metrics
+                .size
+                .max(BaselineGroup::include(group, baseline, height));
+        }
+        metrics
+    }
+
+    fn baseline_offset(&self, child: &FlexItem<'_>, last: bool, reversed: bool, free: i32) -> i32 {
+        let (group, baseline) = if last {
+            (self.last, child.atomic.last_baseline())
+        } else {
+            (self.first, child.atomic.first_baseline())
+        };
+        if let Some(group) = group {
+            group.offset(baseline, child.atomic.height, reversed, last, free)
+        } else {
+            // In a column the text baselines run along the cross axis.
+            // Fall back to the item's own inline start/end edge.
+            let right = (child.style.direction == Direction::Rtl) ^ last;
+            let physical = if right { free.max(0) } else { 0 };
+            if reversed {
+                free.saturating_sub(physical)
+            } else {
+                physical
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum TableCellSource {
     Element(NodeId),
@@ -731,8 +824,8 @@ impl<'a> Context<'a, '_> {
         .with_first_line(first_line_paint)
         .layout(std::mem::take(items));
         self.y = lines.bottom();
-        if let Some(baseline) = lines.last_baseline {
-            self.last_line_baseline = Some(baseline);
+        if let Some(baselines) = lines.baselines {
+            baselines.append_to(&mut self.line_baselines);
         }
         self.order.extend(
             lines
@@ -948,6 +1041,7 @@ impl<'a> Context<'a, '_> {
     ) {
         let (static_x, static_y, static_width) = static_position;
         self.flush_pending_margin();
+        let saved_baselines = self.line_baselines.take();
         let saved_y = self.y;
         let saved_margin = self.pending_margin.take();
         let saved_floats = std::mem::take(&mut self.floats);
@@ -1171,6 +1265,7 @@ impl<'a> Context<'a, '_> {
         // Non-auto positioned descendants participate in foreground painting.
         self.mark_positioned_outputs_since(output_start, self.paint_group(id, style));
 
+        self.line_baselines = saved_baselines;
         self.y = saved_y;
         self.pending_margin = saved_margin;
         self.floats = saved_floats;
@@ -1375,6 +1470,11 @@ impl<'a> Context<'a, '_> {
                 false,
             );
             let height = flex.height;
+            if let Some(baselines) = flex.baselines {
+                baselines
+                    .translated(content_top)
+                    .append_to(&mut self.line_baselines);
+            }
             self.append_atomic_output(flex, content_x, content_top);
             self.y = content_top.saturating_add(height);
         } else {
@@ -1739,7 +1839,7 @@ impl<'a> Context<'a, '_> {
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
             block_epoch: 0,
-            last_line_baseline: None,
+            line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
             text: Vec::new(),
@@ -1775,9 +1875,11 @@ impl<'a> Context<'a, '_> {
                 .saturating_add(metrics.height)
                 .saturating_add(margin_bottom)
                 .max(0),
-            baseline: margin_top
-                .saturating_add(metrics.baseline)
-                .clamp(0, margin_top.saturating_add(metrics.height).max(0)),
+            baselines: Some(LineBaselines::single(
+                margin_top
+                    .saturating_add(metrics.baseline)
+                    .clamp(0, margin_top.saturating_add(metrics.height).max(0)),
+            )),
             decorations: local.decorations,
             text_boxes: local.text,
             image_boxes: local.images_out,
@@ -1921,7 +2023,7 @@ impl<'a> Context<'a, '_> {
             hit_node: Some(id),
             width,
             height,
-            baseline: height,
+            baselines: None,
             decorations: Vec::new(),
             text_boxes,
             image_boxes: Vec::new(),
@@ -2054,7 +2156,7 @@ impl<'a> Context<'a, '_> {
             hit_node: Some(id),
             width,
             height,
-            baseline: height,
+            baselines: None,
             decorations: Vec::new(),
             text_boxes,
             image_boxes: Vec::new(),
@@ -2112,7 +2214,7 @@ impl<'a> Context<'a, '_> {
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
             block_epoch: 0,
-            last_line_baseline: None,
+            line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
             text: Vec::new(),
@@ -2140,7 +2242,7 @@ impl<'a> Context<'a, '_> {
         }
 
         let border_height = local.y.max(0);
-        let baseline = local.last_line_baseline.unwrap_or(border_height);
+        let baseline = local.line_baselines.map_or(border_height, |b| b.last);
         InlineAtomic {
             hit_node: None,
             width: margin_left
@@ -2151,7 +2253,9 @@ impl<'a> Context<'a, '_> {
                 .saturating_add(border_height)
                 .saturating_add(margin_bottom)
                 .max(0),
-            baseline: margin_top.saturating_add(baseline).max(0),
+            baselines: Some(LineBaselines::single(
+                margin_top.saturating_add(baseline).max(0),
+            )),
             decorations: local.decorations,
             text_boxes: local.text,
             image_boxes: local.images_out,
@@ -2218,7 +2322,7 @@ impl<'a> Context<'a, '_> {
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
             block_epoch: 0,
-            last_line_baseline: None,
+            line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
             text: Vec::new(),
@@ -2256,7 +2360,12 @@ impl<'a> Context<'a, '_> {
                 .saturating_add(content_height)
                 .saturating_add(margin_bottom)
                 .max(0),
-            baseline: margin_top.saturating_add(content_height).max(0),
+            baselines: Some(
+                local
+                    .line_baselines
+                    .unwrap_or(LineBaselines::single(content_height))
+                    .translated(margin_top),
+            ),
             decorations: local.decorations,
             text_boxes: local.text,
             image_boxes: local.images_out,
@@ -2318,7 +2427,7 @@ impl<'a> Context<'a, '_> {
             hit_node: None,
             width: 0,
             height: 0,
-            baseline: 0,
+            baselines: None,
             decorations: Vec::new(),
             text_boxes: Vec::new(),
             image_boxes: Vec::new(),
@@ -2360,14 +2469,14 @@ impl<'a> Context<'a, '_> {
             }
         }
         let line_count = lines.len();
-        let natural_sizes: Vec<i32> = lines
+        let line_metrics: Vec<_> = lines
             .iter()
-            .map(|line| line.iter().map(|item| cross.size(item)).max().unwrap_or(0))
+            .map(|line| FlexLineMetrics::measure(line, cross, style.align_items))
             .collect();
         let gaps = cross_gap.saturating_mul(line_count.saturating_sub(1) as i32);
-        let natural_cross = natural_sizes
+        let natural_cross = line_metrics
             .iter()
-            .copied()
+            .map(|metrics| metrics.size)
             .fold(gaps, i32::saturating_add);
         let available_cross = if wrap {
             cross_limit.map_or(0, |size| size.saturating_sub(natural_cross))
@@ -2397,7 +2506,8 @@ impl<'a> Context<'a, '_> {
             let mut allocated_margins = 0usize;
             let justify_free = if auto_margin_count > 0 { 0 } else { remaining };
             let mut main_cursor = 0i32;
-            let natural_line_size = natural_sizes[line_index];
+            let metrics = &line_metrics[line_index];
+            let natural_line_size = metrics.size;
             let positive_free = i64::from(available_cross.max(0));
             let stretch = if style.align_content == AlignContent::Stretch && line_count > 0 {
                 (positive_free * (line_index + 1) as i64 / line_count as i64
@@ -2432,12 +2542,10 @@ impl<'a> Context<'a, '_> {
             } else {
                 0
             };
+            let mut first = None;
+            let mut last = None;
             for (i, mut child) in line.into_iter().enumerate() {
-                let align = if child.node.is_some() {
-                    child.style.align_self.unwrap_or(style.align_items)
-                } else {
-                    style.align_items
-                };
+                let align = child.alignment(style.align_items);
                 let (cross_before, cross_after) = cross.auto_margins(&child, cross_reversed);
                 if align == AlignItems::Stretch
                     && !cross_before
@@ -2480,6 +2588,12 @@ impl<'a> Context<'a, '_> {
                         AlignItems::PhysicalStart if wrap_reverse => free_cross,
                         AlignItems::PhysicalEnd if !wrap_reverse => free_cross,
                         AlignItems::Center => free_cross / 2,
+                        AlignItems::Baseline | AlignItems::LastBaseline => metrics.baseline_offset(
+                            &child,
+                            align == AlignItems::LastBaseline,
+                            cross_reversed,
+                            free_cross,
+                        ),
                         _ => 0,
                     }
                 };
@@ -2538,6 +2652,20 @@ impl<'a> Context<'a, '_> {
                     main_pos = limit.saturating_sub(main_pos).saturating_sub(size);
                 }
                 let (x, y) = main.orient(main_pos, cross_pos);
+                // Export the shared baseline, or use the item at the corresponding
+                // logical edge if there is no participating group on this line.
+                let participates = !cross_before && !cross_after;
+                let logical_index = if reverse { count - 1 - i } else { i };
+                if (metrics.first.is_some() && participates && align == AlignItems::Baseline)
+                    || (metrics.first.is_none() && logical_index == 0)
+                {
+                    first = Some(y.saturating_add(child.atomic.first_baseline()));
+                }
+                if (metrics.last.is_some() && participates && align == AlignItems::LastBaseline)
+                    || (metrics.last.is_none() && logical_index == count - 1)
+                {
+                    last = Some(y.saturating_add(child.atomic.last_baseline()));
+                }
                 append_atomic(&mut output, child.atomic, x, y);
                 main_cursor = main_cursor.saturating_add(size);
                 if after_auto {
@@ -2546,10 +2674,17 @@ impl<'a> Context<'a, '_> {
                 }
                 main_extent = main_extent.max(main_cursor.saturating_add(offset));
             }
+            if let (Some(first), Some(last)) = (first, last) {
+                let baselines = LineBaselines { first, last };
+                if wrap_reverse {
+                    output.baselines.get_or_insert(baselines).first = first;
+                } else {
+                    baselines.append_to(&mut output.baselines);
+                }
+            }
             cross_cursor = cross_cursor.saturating_add(line_size);
         }
         (output.width, output.height) = main.orient(main_extent, cross_cursor);
-        output.baseline = output.height;
         output
     }
 
@@ -2854,7 +2989,7 @@ impl<'a> Context<'a, '_> {
                 hit_node: None,
                 width,
                 height,
-                baseline: height,
+                baselines: lines.baselines,
                 decorations: lines.decorations,
                 text_boxes: lines.text_boxes,
                 image_boxes: lines.image_boxes,
@@ -2882,12 +3017,8 @@ impl<'a> Context<'a, '_> {
         let stretch = constraints.stretches_width(style);
         style = flex_item_zero_auto_margins(style);
         if style.width.is_none() && !stretch {
-            let mut text = String::new();
-            for child in self.document.children(id) {
-                self.collect_table_intrinsic_text(*child, &mut text);
-            }
             let (minimum, mut preferred_text) =
-                self.measure_table_intrinsic_text(&text, style.inline);
+                self.flex_intrinsic_text_widths(id, style.inline, containing_width);
             let metrics = resolve_block_horizontal(style, containing_width);
             if constraints.main == FlexAxis::Vertical {
                 preferred_text = preferred_text.min(metrics.content_width).max(minimum);
@@ -2938,7 +3069,7 @@ impl<'a> Context<'a, '_> {
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
             block_epoch: 0,
-            last_line_baseline: None,
+            line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
             text: Vec::new(),
@@ -2971,7 +3102,13 @@ impl<'a> Context<'a, '_> {
                 .saturating_add(margin_right)
                 .max(1),
             height,
-            baseline: height,
+            // Synthesize at the bottom border edge, excluding the bottom margin.
+            baselines: Some(local.line_baselines.unwrap_or_else(|| {
+                LineBaselines::single(height.saturating_sub(resolve_vertical_margin(
+                    style.margin.bottom,
+                    containing_width,
+                )))
+            })),
             decorations: local.decorations,
             text_boxes: local.text,
             image_boxes: local.images_out,
@@ -3308,6 +3445,10 @@ impl<'a> Context<'a, '_> {
             let mut final_row_top = self.y.saturating_add(vertical_spacing);
             for (row, &height) in row_heights.iter().enumerate() {
                 row_offsets[row] = final_row_top.saturating_sub(row_origins[row]);
+                if let Some(baseline) = row_baselines[row] {
+                    LineBaselines::single(final_row_top.saturating_add(baseline))
+                        .append_to(&mut self.line_baselines);
+                }
                 final_row_top = final_row_top
                     .saturating_add(height)
                     .saturating_add(vertical_spacing);
@@ -4199,11 +4340,84 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    /// Measure forced lines independently. Raw source newlines collapse
+    /// in normal/nowrap, whereas a br still ends the current line.
+    fn flex_intrinsic_text_widths(
+        &mut self,
+        id: NodeId,
+        style: InlineStyle,
+        width: i32,
+    ) -> (i32, i32) {
+        let collapse_source = matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::NoWrap);
+        let mut text = String::new();
+        let mut minimum = 0;
+        let mut preferred = 0;
+        let mut line_width = 0i32;
+        // Flush the current text run at an inline flex boundary and once at
+        // the end. Breaks inside the atomic box do not break its parent's line.
+        let children = self.document.children(id);
+        for child in children.iter().copied().map(Some).chain([None]) {
+            let inline_flex = if let Some(node) = child {
+                let Some(item) = self
+                    .computed_styles
+                    .style_for(node)
+                    .filter(|s| s.display == Display::InlineFlex)
+                else {
+                    self.collect_intrinsic_text(node, &mut text, collapse_source);
+                    continue;
+                };
+                Some((node, computed_style(*item)))
+            } else {
+                None
+            };
+            for run in text.split_inclusive('\n') {
+                let (min, max) = self.measure_table_intrinsic_text(run, style);
+                minimum = minimum.max(min);
+                line_width = line_width.saturating_add(max);
+                preferred = preferred.max(line_width);
+                if run.ends_with('\n') {
+                    line_width = 0;
+                }
+            }
+            text.clear();
+            if let Some((node, mut item)) = inline_flex {
+                if item.width.is_none() {
+                    // Estimate the atomic width without recursively laying out
+                    // its subtree during this intrinsic pass.
+                    self.collect_table_intrinsic_text(node, &mut text);
+                    let (_, content) = self.measure_table_intrinsic_text(&text, item.inline);
+                    let metrics = resolve_block_horizontal(item, width);
+                    item.width = Some(metrics.specified_width(item.box_sizing, content));
+                    text.clear();
+                }
+                let metrics = resolve_block_horizontal(flex_item_zero_auto_margins(item), width);
+                let outer = metrics
+                    .margin_left
+                    .saturating_add(metrics.border_width)
+                    .saturating_add(metrics.margin_right);
+                minimum = minimum.max(outer);
+                line_width = line_width.saturating_add(outer);
+                preferred = preferred.max(line_width);
+            }
+        }
+        (minimum, preferred)
+    }
+
     fn collect_table_intrinsic_text(&self, node: NodeId, output: &mut String) {
+        self.collect_intrinsic_text(node, output, false);
+    }
+
+    fn collect_intrinsic_text(&self, node: NodeId, output: &mut String, collapse_source: bool) {
         let Some(node_data) = self.document.node(node) else {
             return;
         };
         match &node_data.kind {
+            NodeKind::Text(text) if collapse_source && text.contains(['\n', '\r']) => {
+                output.extend(text.chars().map(|ch| match ch {
+                    '\n' | '\r' => ' ',
+                    _ => ch,
+                }));
+            }
             NodeKind::Text(text) => output.push_str(text),
             NodeKind::Element(element) => {
                 let display = self.element_display(node, &element.tag_name);
@@ -4225,13 +4439,19 @@ impl<'a> Context<'a, '_> {
 
                 let block_boundary =
                     is_block_level_display(display) || is_table_internal_display(display);
-                if block_boundary && !output.ends_with([' ', '\n']) {
+                if block_boundary
+                    && !output.ends_with('\n')
+                    && (collapse_source || !output.ends_with(' '))
+                {
                     output.push('\n');
                 }
                 for child in self.document.children(node) {
-                    self.collect_table_intrinsic_text(*child, output);
+                    self.collect_intrinsic_text(*child, output, collapse_source);
                 }
-                if block_boundary && !output.ends_with([' ', '\n']) {
+                if block_boundary
+                    && !output.ends_with('\n')
+                    && (collapse_source || !output.ends_with(' '))
+                {
                     output.push('\n');
                 }
             }
@@ -4554,6 +4774,7 @@ impl<'a> Context<'a, '_> {
         let text_start = self.text.len();
         let image_start = self.images_out.len();
 
+        let saved_baselines = self.line_baselines.take();
         let saved_y = self.y;
         let saved_margin = self.pending_margin.take();
         let content_x = x
@@ -4668,6 +4889,7 @@ impl<'a> Context<'a, '_> {
             .saturating_add(border.bottom.width);
         let natural_height = target_content_height.saturating_add(vertical_extras).max(1);
 
+        self.line_baselines = saved_baselines;
         self.y = saved_y;
         self.pending_margin = saved_margin;
 
@@ -4782,6 +5004,7 @@ impl<'a> Context<'a, '_> {
             .max(1);
 
         let outer_floats = std::mem::take(&mut self.floats);
+        let saved_baselines = self.line_baselines.take();
         let saved_pending_margin = self.pending_margin.take();
         self.y = normal_y;
         style.inline.boxes = None;
@@ -4813,6 +5036,7 @@ impl<'a> Context<'a, '_> {
         let float_bottom = self.y.max(descendant_float_bottom);
         self.floats = outer_floats;
         self.y = normal_y;
+        self.line_baselines = saved_baselines;
         self.pending_margin = saved_pending_margin;
         self.floats.push(FloatBox {
             x: float_containing_x,

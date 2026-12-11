@@ -2308,6 +2308,175 @@ mod tests {
         assert_eq!(test.text_boxes, reference.text_boxes);
     }
 
+    mod flex_baselines {
+        use super::*;
+
+        fn render(style: &str, items: &str) -> LayoutTree {
+            let html = format!(
+                "<body style='margin:0'><div style='display:flex;align-items:baseline;\
+                 width:300px;font-size:16px;line-height:20px;{style}'>{items}</div>\
+                 <div style='height:1px;background:#0f0'></div></body>"
+            );
+            let doc = op_html::parse_document(&html);
+            let styles = op_css::collect_author_styles(&doc);
+            let computed = op_css::compute_styles(&doc, &styles.styles);
+            layout_document_with_computed_styles_and_metrics(
+                &doc,
+                800,
+                &ImageResources::new(),
+                &computed,
+                &mut ApproximateTextMeasurer,
+            )
+        }
+
+        fn baseline(tree: &LayoutTree, text: &str) -> i32 {
+            let t = tree.text_boxes.iter().find(|t| t.text == text).unwrap();
+            let metrics = ApproximateTextMeasurer.measure(&t.text, t.font_size, t.weight, t.style);
+            t.y + metrics.ascent
+        }
+
+        fn rect(tree: &LayoutTree, rgb: (u8, u8, u8)) -> &BoxDecoration {
+            tree.box_decorations
+                .iter()
+                .find(|d| (d.background.red, d.background.green, d.background.blue) == rgb)
+                .unwrap()
+        }
+
+        #[test]
+        fn first_baseline_tracks_mixed_fonts_anonymous_text_and_auto_margins() {
+            let tree = render(
+                "height:100px;align-items:first baseline",
+                "A<div style='font-size:30px;line-height:38px;padding-top:3px'>B</div>\
+                 <div style='align-self:baseline;margin-top:auto;padding-top:50px'>C</div>",
+            );
+            assert_eq!(baseline(&tree, "A"), baseline(&tree, "B"));
+            let marker = rect(&tree, (0, 255, 0));
+            assert_eq!(
+                tree.text_boxes.iter().find(|t| t.text == "B").unwrap().y - (marker.y - 100),
+                7
+            );
+            assert!(baseline(&tree, "C") > baseline(&tree, "A") + 50);
+        }
+
+        #[test]
+        fn wrapped_rows_reserve_both_sides_of_each_shared_baseline() {
+            for wrap in ["wrap", "wrap-reverse"] {
+                let tree = render(
+                    &format!("width:100px;flex-wrap:{wrap};row-gap:7px"),
+                    "<div style='width:50px;padding-top:18px;background:red'>A</div>\
+                     <div style='width:50px;padding-bottom:25px;background:blue'>B</div>\
+                     <div style='width:50px;background:#ff0'>C</div>\
+                     <div style='width:50px;padding-top:4px;background:black'>D</div>",
+                );
+                let red = rect(&tree, (255, 0, 0));
+                let blue = rect(&tree, (0, 0, 255));
+                let black = rect(&tree, (0, 0, 0));
+                assert_eq!(baseline(&tree, "A"), baseline(&tree, "B"));
+                assert_eq!(baseline(&tree, "C"), baseline(&tree, "D"));
+                assert_eq!(blue.y - red.y, 18);
+                assert_eq!(black.y - red.y, if wrap == "wrap" { 70 } else { -31 });
+                assert_eq!(rect(&tree, (0, 255, 0)).y - red.y.min(black.y), 63 + 7 + 24);
+            }
+        }
+
+        #[test]
+        fn first_and_last_groups_are_independent_within_a_tall_row() {
+            let tree = render(
+                "height:120px;align-items:flex-start",
+                "<div style='align-self:baseline;padding-top:5px;background:red'>A<br>B</div>\
+                 <div style='align-self:first baseline'>C</div>\
+                 <div style='align-self:last baseline;padding-bottom:8px'>D<br>E</div>\
+                 <div style='align-self:last baseline;background:blue'>F</div>",
+            );
+            assert_eq!(baseline(&tree, "A"), baseline(&tree, "C"));
+            assert_eq!(baseline(&tree, "E"), baseline(&tree, "F"));
+            assert_eq!(rect(&tree, (0, 0, 255)).y - rect(&tree, (255, 0, 0)).y, 92);
+        }
+
+        #[test]
+        fn empty_item_synthesizes_baseline_at_bottom_border_edge() {
+            let tree = render(
+                "",
+                "<div style='width:30px;height:40px;border-bottom:3px solid black;\
+                 margin:6px 0 14px;background:red'></div><div>B</div>",
+            );
+            let red = rect(&tree, (255, 0, 0));
+            assert_eq!(baseline(&tree, "B"), red.y + red.height);
+            assert_eq!(rect(&tree, (0, 255, 0)).y, red.y + red.height + 14);
+        }
+
+        #[test]
+        fn flex_width_distinguishes_forced_breaks_from_source_whitespace() {
+            let tree = render(
+                "",
+                "<div style='background:red'>Alpha<br>Bravo</div>\
+                 <div style='background:blue'>Alpha\nBravo</div>",
+            );
+            let forced = rect(&tree, (255, 0, 0));
+            let collapsed = rect(&tree, (0, 0, 255));
+            assert_eq!(forced.height, 40);
+            assert_eq!(collapsed.height, 20);
+            assert!(forced.width * 2 < collapsed.width);
+        }
+
+        #[test]
+        fn last_baseline_uses_the_final_line_after_flex_shrink() {
+            let tree = render(
+                "align-items:last baseline;width:100px",
+                "<div style='width:120px'>word next</div>\
+                 <div style='width:50px;flex-shrink:0'>C</div>",
+            );
+            assert!(baseline(&tree, "word") < baseline(&tree, "next"));
+            assert_eq!(baseline(&tree, "next"), baseline(&tree, "C"));
+        }
+
+        #[test]
+        fn nested_flex_exports_placed_line_baselines_to_outer_row() {
+            for (alignment, label) in [("baseline", "A"), ("last baseline", "B")] {
+                let tree = render(
+                    &format!("align-items:{alignment}"),
+                    "<div style='display:flex;align-items:center;height:80px;padding:4px;width:100px'>\
+                     <div style='width:50px'>A<br>B</div></div><div>C</div>",
+                );
+                assert_eq!(baseline(&tree, label), baseline(&tree, "C"));
+            }
+        }
+
+        #[test]
+        fn inline_flex_uses_shared_first_baseline_in_surrounding_text() {
+            let tree = render(
+                "",
+                "<div>A<span style='display:inline-flex;align-items:baseline;padding:5px'>\
+                 <span style='padding-top:8px'>B<br>C</span><span>D</span></span></div>",
+            );
+            assert_eq!(baseline(&tree, "A"), baseline(&tree, "B"));
+            assert_eq!(baseline(&tree, "A"), baseline(&tree, "D"));
+        }
+
+        #[test]
+        fn absolute_descendant_cannot_supply_a_flex_items_last_baseline() {
+            let tree = render(
+                "align-items:last baseline",
+                "<div style='position:relative;width:100px;padding:8px'>A<br>B\
+                 <span style='position:absolute;top:80px'>C</span></div><div>D</div>",
+            );
+            assert_eq!(baseline(&tree, "B"), baseline(&tree, "D"));
+            assert!(baseline(&tree, "C") > baseline(&tree, "D"));
+        }
+
+        #[test]
+        fn columns_use_item_direction_for_baseline_fallback_edges() {
+            for direction in ["ltr", "rtl"] {
+                let tree = render(
+                    &format!("direction:{direction};flex-direction:column"),
+                    "<div style='width:40px;background:red;direction:rtl'>A</div>\
+                     <div style='width:40px;background:blue;direction:rtl;align-self:last baseline'>B</div>",
+                );
+                assert_eq!(rect(&tree, (255, 0, 0)).x - rect(&tree, (0, 0, 255)).x, 260);
+            }
+        }
+    }
+
     mod flex_columns {
         use super::*;
 

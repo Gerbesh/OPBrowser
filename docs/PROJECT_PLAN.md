@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - First and last flex baselines (R2d partial)
+
+Row flex items can share their first or last line baseline with `align-items` and `align-self`. Each flex line reserves room above and below each group after width reflow. Nested flex boxes export placed baselines. Preferred widths now account for forced text breaks and direct inline flex children. The [offline example](../examples/css/flex-baselines.html) compares both choices.
+
+Column items use inline edge fallback in horizontal writing mode. Baseline content distribution, vertical writing, percentage gaps and full automatic sizing remain open. No live-site comparison was run.
+
 ## 12 December 2026 - Flex columns and independent gaps (R2d partial)
 
 The shared flex algorithm now handles `column` and `column-reverse` in horizontal writing mode. It sizes and wraps items by height, resolves cross-axis width and RTL placement, and applies `row-gap` and `column-gap` independently. The [offline example](../examples/css/flex-columns.html) covers automatic margins, reversed placement and wrapping. Tests cover cascade, geometry, text reflow, nested columns and Windows pixels.

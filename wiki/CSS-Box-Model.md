@@ -24,7 +24,13 @@ In `gap:10px 24px` the first value sets the row gap and the second sets the colu
 
 Main-axis automatic margins divide positive free space on each line after flex sizing, before `justify-content`. Cross-axis auto margins take precedence over `align-items` and `align-self`. Wrapped lines use `align-content` for positioning and stretch.
 
-The engine supports horizontal writing mode. Baseline alignment, percentage gaps, complex intrinsic sizes and the effects of min/max-only container constraints are incomplete.
+### Text baselines
+
+Use `align-items:baseline` or `align-items:first baseline` to line up the first text lines in a row. Use `align-items:last baseline` to line up the final lines after wrapping. An item can select its own group with `align-self`. Each wrapped row aligns separately. A box without text or another in-flow baseline uses its bottom border edge.
+
+The [text alignment example](../examples/css/flex-baselines.html) places a day and time next to a two-line title. In columns, items fall back to their own inline start or end. See [Inline layout](Inline-Layout.md) for how the engine tracks the line coordinates.
+
+The engine supports horizontal writing mode. Baseline content distribution, percentage gaps, complex intrinsic sizes and the effects of min/max-only container constraints are incomplete.
 
 ## Image sizing
 

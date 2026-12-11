@@ -86,6 +86,8 @@ pub enum AlignItems {
     PhysicalStart,
     PhysicalEnd,
     Center,
+    Baseline,
+    LastBaseline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2554,13 +2556,30 @@ fn parse_align_content(tokens: &[TokenKind]) -> Option<Specified<AlignContent>> 
 }
 
 fn parse_align_items(tokens: &[TokenKind]) -> Option<Specified<AlignItems>> {
-    match single_ident(tokens)?.to_ascii_lowercase().as_str() {
+    let mut values = significant_tokens(tokens);
+    let TokenKind::Ident(first) = values.next()? else {
+        return None;
+    };
+    if let Some(second) = values.next() {
+        if !matches!(second, TokenKind::Ident(word) if word.eq_ignore_ascii_case("baseline"))
+            || values.next().is_some()
+        {
+            return None;
+        }
+        return match first.to_ascii_lowercase().as_str() {
+            "first" => Some(Specified::Value(AlignItems::Baseline)),
+            "last" => Some(Specified::Value(AlignItems::LastBaseline)),
+            _ => None,
+        };
+    }
+    match first.to_ascii_lowercase().as_str() {
         "stretch" | "normal" => Some(Specified::Value(AlignItems::Stretch)),
         "flex-start" => Some(Specified::Value(AlignItems::Start)),
         "flex-end" => Some(Specified::Value(AlignItems::End)),
         "start" | "self-start" => Some(Specified::Value(AlignItems::PhysicalStart)),
         "end" | "self-end" => Some(Specified::Value(AlignItems::PhysicalEnd)),
         "center" => Some(Specified::Value(AlignItems::Center)),
+        "baseline" => Some(Specified::Value(AlignItems::Baseline)),
         "inherit" => Some(Specified::Inherit),
         "initial" => Some(Specified::Initial),
         "unset" => Some(Specified::Unset),
@@ -2569,15 +2588,10 @@ fn parse_align_items(tokens: &[TokenKind]) -> Option<Specified<AlignItems>> {
 }
 
 fn parse_align_self(tokens: &[TokenKind]) -> Option<Specified<Option<AlignItems>>> {
-    if single_ident(tokens)?.eq_ignore_ascii_case("auto") {
+    if single_ident(tokens).is_some_and(|word| word.eq_ignore_ascii_case("auto")) {
         return Some(Specified::Value(None));
     }
-    parse_align_items(tokens).map(|value| match value {
-        Specified::Value(value) => Specified::Value(Some(value)),
-        Specified::Inherit => Specified::Inherit,
-        Specified::Initial => Specified::Initial,
-        Specified::Unset => Specified::Unset,
-    })
+    parse_align_items(tokens).map(|value| value.map(Some))
 }
 
 fn parse_flex_grow(tokens: &[TokenKind]) -> Option<Specified<f32>> {
@@ -5011,6 +5025,33 @@ mod tests {
         assert_eq!(style("priority").align_self, Some(AlignItems::Start));
         assert_eq!(style("invalid").align_items, AlignItems::Stretch);
         assert_eq!(style("invalid").align_self, None);
+    }
+
+    #[test]
+    fn flex_baseline_alignment_handles_both_edges_and_cascade() {
+        let document = parse_document(
+            "<div id='parent' style='align-items:baseline;align-self:Last BASELINE'>\
+             <i id='explicit' style='align-items:first baseline;align-self:baseline'></i>\
+             <i id='other' style='align-items:last baseline;align-self:first baseline'></i>\
+             <i id='inherit' style='align-items:inherit;align-self:inherit'></i>\
+             <i id='reset' style='align-items:baseline;align-items:unset;align-self:last baseline;align-self:initial'></i>\
+             <i id='priority' style='align-items:last baseline!important;align-items:center;align-self:baseline;align-self:auto'></i>\
+             <i id='invalid' style='align-items:end;align-items:last;align-items:baseline first;\
+                align-self:center;align-self:first stretch;align-self:last baseline extra'></i></div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let alignment = |id| {
+            let style = computed.style_for(find_by_id(&document, id)).unwrap();
+            (style.align_items, style.align_self)
+        };
+        use AlignItems::{Baseline, Center, LastBaseline, PhysicalEnd, Stretch};
+        assert_eq!(alignment("parent"), (Baseline, Some(LastBaseline)));
+        assert_eq!(alignment("explicit"), (Baseline, Some(Baseline)));
+        assert_eq!(alignment("other"), (LastBaseline, Some(Baseline)));
+        assert_eq!(alignment("inherit"), (Baseline, Some(LastBaseline)));
+        assert_eq!(alignment("reset"), (Stretch, None));
+        assert_eq!(alignment("priority"), (LastBaseline, None));
+        assert_eq!(alignment("invalid"), (PhysicalEnd, Some(Center)));
     }
 
     #[test]

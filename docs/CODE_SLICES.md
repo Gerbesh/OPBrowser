@@ -1,5 +1,14 @@
 # OPBrowser Code Slices
 
+## S140 - Flex text baselines to Windows pixels
+
+1. Resolve `baseline` and `first baseline` to the same alignment. Keep `last baseline` separate for the container default or an individual override.
+2. Measure forced lines separately when estimating the preferred width. Keep the first and last in-flow line coordinates after flexible sizing and wrapping. Synthesize the bottom border edge for a flex item with no line.
+3. For each row, exclude items with automatic cross margins. Measure the greatest extent above and below each group's baseline. Reserve the larger group height or the tallest other item, then place the whole item including its background.
+4. Feed placed baselines to surrounding inline or flex layout. The [fixture](../examples/css/flex-baselines.html) shows both alignments. Native tests compare text coordinates and sample the background edges above and below each shift.
+
+This covers row self-alignment in horizontal writing mode. Columns fall back to item start or end. Baseline values for `align-content` remain unsupported.
+
 ## S139 - Flex columns and independent gaps to Windows pixels
 
 1. CSS resolves `flex-direction` and the winning gap for each axis.
@@ -7,7 +16,7 @@
 3. Each line resolves growth or shrinkage before sharing positive space among automatic margins. RTL flips the horizontal axis. `column-reverse` flips the vertical axis. The result feeds the existing display list and GDI renderer.
 4. Layout tests cover text reflow, nested columns, width constraints, ordering, auto margins and reversed wrapping. The native test samples all 100 vertical positions and the left edge of each right-aligned item in both directions. [Open the fixture](../examples/css/flex-columns.html).
 
-This slice covers horizontal writing mode. Percentage gaps, baseline alignment and complete intrinsic sizing remain open.
+This slice covers horizontal writing mode. Percentage gaps and complete intrinsic sizing remain open.
 
 ## Flex row automatic main-axis margins
 
@@ -31,12 +40,12 @@ CSS `flex-wrap:wrap-reverse` and alignment values -> computed flex style -> row 
 
 ## Wrapped flex line distribution
 
-CSS `align-content` cascade -> computed line distribution -> flex line main-axis reflow -> measured line heights and row gaps -> cross-axis distribution or stretch -> per-item alignment -> display list -> native GDI pixels. Handles negative free-space fallbacks for the supported values. Baseline and min/max-only container cross sizing remain incomplete.
+CSS `align-content` cascade -> computed line distribution -> flex line main-axis reflow -> measured line heights and row gaps -> cross-axis distribution or stretch -> per-item alignment -> display list -> native GDI pixels. Handles negative free-space fallbacks for the supported values. Min/max-only container cross sizing remains incomplete.
 
 
 ## Flex row cross-axis alignment
 
-CSS `align-items`/`align-self` cascade -> computed alignment -> flex row sizing and per-item offset or auto-height stretch reflow -> original box and text geometry -> display list -> Windows BGRA pixels. Tests cover nowrap definite height, wrapped natural lines, margins, box sizing, max-height and flex growth. Baseline alignment remains open.
+CSS `align-items`/`align-self` cascade -> computed alignment -> flex row sizing and per-item offset or auto-height stretch reflow -> original box and text geometry -> display list -> Windows BGRA pixels. Tests cover nowrap definite height, wrapped natural lines, margins, box sizing, max-height and flex growth. See S140 for baseline alignment.
 
 
 ## Document fetch to page performance clock

@@ -335,16 +335,51 @@ pub(super) struct InlineImage {
     pub href: Option<String>,
 }
 
+/// In-flow baseline coordinates in the same space as the line boxes.
+/// A missing pair means that the box has no line to export.
+#[derive(Clone, Copy)]
+pub(super) struct LineBaselines {
+    pub first: i32,
+    pub last: i32,
+}
+
+impl LineBaselines {
+    pub fn single(y: i32) -> Self {
+        Self { first: y, last: y }
+    }
+
+    pub fn translated(self, dy: i32) -> Self {
+        Self {
+            first: self.first.saturating_add(dy),
+            last: self.last.saturating_add(dy),
+        }
+    }
+
+    pub fn append_to(self, target: &mut Option<Self>) {
+        target.get_or_insert(self).last = self.last;
+    }
+}
+
 pub(super) struct InlineAtomic {
     /// Whole control hit target, including the empty area beyond its glyphs.
     pub hit_node: Option<op_dom::NodeId>,
     pub width: i32,
     pub height: i32,
-    pub baseline: i32,
+    pub baselines: Option<LineBaselines>,
     pub decorations: Vec<BoxDecoration>,
     pub text_boxes: Vec<TextBox>,
     pub image_boxes: Vec<ImageBox>,
     pub order: Vec<LayoutItem>,
+}
+
+impl InlineAtomic {
+    pub fn first_baseline(&self) -> i32 {
+        self.baselines.map_or(self.height, |b| b.first)
+    }
+
+    pub fn last_baseline(&self) -> i32 {
+        self.baselines.map_or(self.height, |b| b.last)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -433,7 +468,7 @@ pub(super) struct Lines<'a, 'm> {
     pub fragments: Vec<InlineFragment>,
     pub hit_regions: Vec<ClickRegion>,
     /// Baseline of the final line in local layout coordinates.
-    pub last_baseline: Option<i32>,
+    pub baselines: Option<LineBaselines>,
     first_line_paint: Option<FirstLinePaint>,
 }
 
@@ -465,7 +500,7 @@ impl<'a, 'm> Lines<'a, 'm> {
             positioned: Vec::new(),
             fragments: Vec::new(),
             hit_regions: Vec::new(),
-            last_baseline: None,
+            baselines: None,
             first_line_paint: None,
         }
     }
@@ -958,7 +993,7 @@ impl<'a, 'm> Lines<'a, 'm> {
             return;
         }
 
-        let first_line_paint = if self.last_baseline.is_none() {
+        let first_line_paint = if self.baselines.is_none() {
             self.first_line_paint
         } else {
             None
@@ -1016,7 +1051,7 @@ impl<'a, 'm> Lines<'a, 'm> {
                     .saturating_add(self.inline_boxes.top(style.boxes)),
                 PreparedBox::Atomic(atomic, style, vertical_align) => match vertical_align {
                     VerticalAlign::Baseline => atomic
-                        .baseline
+                        .first_baseline()
                         .saturating_add(self.inline_boxes.top(style.boxes)),
                     VerticalAlign::Middle => atomic
                         .height
@@ -1040,7 +1075,7 @@ impl<'a, 'm> Lines<'a, 'm> {
                 PreparedBox::Atomic(atomic, style, vertical_align) => match vertical_align {
                     VerticalAlign::Baseline => atomic
                         .height
-                        .saturating_sub(atomic.baseline)
+                        .saturating_sub(atomic.first_baseline())
                         .saturating_add(self.inline_boxes.bottom(style.boxes)),
                     VerticalAlign::Middle => atomic
                         .height
@@ -1077,7 +1112,14 @@ impl<'a, 'm> Lines<'a, 'm> {
         }
 
         let baseline = self.y.saturating_add(ascent);
-        self.last_baseline = Some(baseline);
+        // A static-position marker alone does not contribute a text line.
+        if forced
+            || prepared
+                .iter()
+                .any(|b| !matches!(b, PreparedBox::Positioned(..)))
+        {
+            LineBaselines::single(baseline).append_to(&mut self.baselines);
+        }
         let remaining = self.width.saturating_sub(self.line_width).max(0);
         let offset = match self.text_align {
             TextAlign::Start | TextAlign::Left => 0,
@@ -1259,7 +1301,7 @@ impl<'a, 'm> Lines<'a, 'm> {
                         }
                     }
                     let top = match vertical_align {
-                        VerticalAlign::Baseline => baseline.saturating_sub(atomic.baseline),
+                        VerticalAlign::Baseline => baseline.saturating_sub(atomic.first_baseline()),
                         VerticalAlign::Top => self.y,
                         VerticalAlign::Bottom => self
                             .y
