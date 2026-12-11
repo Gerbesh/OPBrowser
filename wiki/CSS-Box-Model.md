@@ -14,11 +14,13 @@ Items sort by integer `order` before wrapping. Equal values keep their flattened
 
 ### Sizing
 
-A column uses height for `flex-basis`, growth and shrinkage. With a definite content height, percentage bases resolve against that height and items can wrap. With automatic height, the column grows with its contents and gaps. A single column stretches eligible items to the available width before measuring text.
+A column uses height for `flex-basis`, growth and shrinkage. With a definite content height, percentage bases resolve against that height and items can wrap. With automatic height, the column grows with its contents and gaps within the declared `min-height` and `max-height`. A maximum can cause wrapping or shrinkage. A minimum can make room for growth and alignment. A single column stretches eligible items to the available width before measuring text.
 
 ### Spacing
 
-In `gap:10px 24px` the first value sets the row gap and the second sets the column gap. In a column this gives 10px between items and 24px between wrapped columns. `row-gap` and `column-gap` override their own component according to the cascade. Supported lengths range from 0 to 4096 CSS pixels after conversion. `normal` resolves to zero.
+In `gap:10px 24px` the first value sets the row gap and the second sets the column gap. In a column this gives 10px between items and 24px between wrapped columns. `row-gap` and `column-gap` override their own component according to the cascade. Absolute and font-relative lengths range from 0 to 4096 CSS pixels after conversion. `normal` resolves to zero.
+
+A percentage row gap uses the content height. A percentage column gap uses the content width. Padding and borders are outside both measurements. In the example, `gap:12.5% 16px` on a 224px-tall stack leaves 28px between rows and 16px between columns. If the height depends on the contents, a percentage row gap resolves to zero even with a minimum height. An auto-width inline flex box also treats its cyclic percentage column gap as zero.
 
 ### Alignment
 
@@ -30,7 +32,7 @@ Use `align-items:baseline` or `align-items:first baseline` to line up the first 
 
 The [text alignment example](../examples/css/flex-baselines.html) places a day and time next to a two-line title. In columns, items fall back to their own inline start or end. See [Inline layout](Inline-Layout.md) for how the engine tracks the line coordinates.
 
-The engine supports horizontal writing mode. Baseline content distribution, percentage gaps, complex intrinsic sizes and the effects of min/max-only container constraints are incomplete.
+The engine supports horizontal writing mode. Baseline content distribution, automatic minimum sizes of individual items and complex intrinsic sizes remain incomplete.
 
 ## Image sizing
 

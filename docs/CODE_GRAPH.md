@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Flex gaps and content height
+
+`op_css::FlexGap` stores row and column values as `LengthPercentage` in `ComputedStyle`. Table spacing retains its separate `BorderSpacing` representation. `op_layout::flow::FlexConstraints::gaps` resolves the percentages against physical content dimensions before mapping them to main and cross axes.
+
+`ContentHeight` shares definite height and minimum and maximum content limits across block and flex layout. Only a definite height supplies a percentage basis. `Context::flex_atomic` uses the constrained height for column line breaking and row cross-axis distribution. No new dependencies.
+
 ## 12 December 2026 - Flex baseline metrics
 
 `op_css::AlignItems::{Baseline, LastBaseline}` select first or last baseline alignment. `op_layout::inline::Lines` records in-flow coordinates in `LineBaselines`. `Context` merges these across blocks, isolates positioned and floating subtrees, and exports both coordinates through `InlineAtomic`.
@@ -762,7 +768,7 @@ The earlier frozen WPT results were 194/200 for Static and 54/100 for Positionin
 The original op_css::ComputedStyle stores flex-wrap and gap as
 non-inherited flex properties. Layout supports nowrap, wrap and
 wrap-reverse and non-negative absolute and font-relative gap lengths.
-Percentage gaps and the flex-flow shorthand remain open.
+S141 covers percentage gaps. The flex-flow shorthand remains open.
 
 op_layout::flow::Style carries these values through to flex_atomic:
 row-direction items keep their intrinsic widths, wrap when the next

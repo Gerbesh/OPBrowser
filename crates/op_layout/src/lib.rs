@@ -1728,6 +1728,27 @@ mod tests {
     }
 
     #[test]
+    fn block_height_limits_keep_percentages_tied_to_definite_content() {
+        let document = op_html::parse_document(
+            "<div style='height:140px;min-height:100px;max-height:80px;box-sizing:border-box;\
+             padding:10px;background:red'><div style='height:50%;background:blue'></div></div>\
+             <div style='min-height:100px;background:red'>\
+             <div style='height:50%;background:blue'><div style='height:12px'></div></div></div>",
+        );
+        let styles = op_css::collect_author_styles(&document);
+        let computed = op_css::compute_styles(&document, &styles.styles);
+        let tree = layout_document_with_computed_styles_and_metrics(
+            &document,
+            800,
+            &ImageResources::new(),
+            &computed,
+            &mut ApproximateTextMeasurer,
+        );
+        let heights: Vec<_> = tree.box_decorations.iter().map(|d| d.height).collect();
+        assert_eq!(heights, [100, 40, 100, 12]);
+    }
+
+    #[test]
     fn bare_form_controls_keep_ancestor_blocks_from_collapsing() {
         for markup in [
             "<body><input value='Solo😊'><script>let a=1;</script></body>",
@@ -2513,6 +2534,92 @@ mod tests {
             let origin = find((0, 0, 0));
             let d = find(rgb);
             (d.x - origin.x, d.y - origin.y, d.width, d.height)
+        }
+
+        #[test]
+        fn flex_min_height_controls_spacing_without_making_percentage_gaps_definite() {
+            let tree = render(
+                "min-height:120px;box-sizing:border-box;padding:10px;justify-content:center;gap:25%",
+                "<div style='height:20px;background:red'></div>\
+                 <div style='height:20px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, RED), (10, 40, 100, 20));
+            assert_eq!(rect(&tree, BLUE), (10, 60, 100, 20));
+            assert_eq!(rect(&tree, LIME).1, 120);
+        }
+
+        #[test]
+        fn flex_min_height_distributes_wrapped_lines_and_stretches_nowrap_items() {
+            let tree = render(
+                "flex-direction:row;flex-wrap:wrap;min-height:100px;align-content:space-between",
+                "<div style='width:80px;height:20px;background:red'></div>\
+                 <div style='width:80px;height:30px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, BLUE).1, 70);
+            let row = render(
+                "flex-direction:row;min-height:80px",
+                "<div style='width:40px;background:red'>A</div>",
+            );
+            assert_eq!(rect(&row, RED).3, 80);
+        }
+
+        #[test]
+        fn flex_max_height_constrains_wrapping_and_shrinkage() {
+            let items = "<div style='height:60px;width:40px;background:red'></div>\
+                         <div style='height:60px;width:40px;background:blue'></div>";
+            let wrapped = render(
+                "max-height:90px;flex-wrap:wrap;align-content:flex-start;column-gap:10%",
+                items,
+            );
+            assert_eq!(rect(&wrapped, BLUE), (52, 0, 40, 60));
+            assert_eq!(rect(&wrapped, LIME).1, 90);
+            let single = render("max-height:90px", items);
+            assert_eq!(rect(&single, BLUE), (0, 45, 40, 45));
+            let conflict = render("min-height:110px;max-height:90px", items);
+            assert_eq!(rect(&conflict, LIME).1, 110);
+            assert_eq!(rect(&conflict, BLUE), (0, 55, 40, 55));
+        }
+
+        #[test]
+        fn flex_percentage_gaps_follow_physical_axes_before_column_wrapping() {
+            let tree = render(
+                "box-sizing:border-box;width:160px;height:120px;padding:10px;\
+                 flex-wrap:wrap;align-content:flex-start;gap:10% 25%",
+                "<div style='width:30px;height:45px;background:red'></div>\
+                 <div style='width:30px;height:45px;background:blue'></div>\
+                 <div style='width:30px;height:45px;background:#ff0'></div>",
+            );
+            assert_eq!(rect(&tree, RED), (10, 10, 30, 45));
+            assert_eq!(rect(&tree, BLUE), (10, 65, 30, 45));
+            assert_eq!(rect(&tree, (255, 255, 0)), (75, 10, 30, 45));
+        }
+
+        #[test]
+        fn flex_percentage_gaps_do_not_feed_back_into_automatic_dimensions() {
+            let items = "<div style='width:40px;height:20px;background:red'></div>\
+                         <div style='width:40px;height:20px;background:blue'></div>";
+            let column = render("row-gap:50%", items);
+            assert_eq!(rect(&column, BLUE).1, 20);
+            assert_eq!(rect(&column, LIME).1, 40);
+            let inline = render(
+                "display:inline-flex;flex-direction:row;width:auto;gap:25%",
+                items,
+            );
+            assert_eq!(rect(&inline, BLUE), (40, 0, 40, 20));
+            assert_eq!(rect(&inline, (0, 0, 0)).2, 80);
+            let definite = render("display:inline-flex;flex-direction:row;gap:25%", items);
+            assert_eq!(rect(&definite, BLUE).0, 70);
+        }
+
+        #[test]
+        fn percentage_gap_precedes_growth_in_reversed_columns() {
+            let tree = render(
+                "height:200px;flex-direction:column-reverse;gap:12.5% 2px",
+                "<div style='height:25px;flex-grow:1;background:red'></div>\
+                 <div style='height:50px;flex-grow:1;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, RED), (0, 125, 120, 75));
+            assert_eq!(rect(&tree, BLUE), (0, 0, 120, 100));
         }
 
         #[test]

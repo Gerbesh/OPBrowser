@@ -4160,3 +4160,10 @@ This file is append-only project history.
 - The [offline example](../examples/css/flex-baselines.html) exposed unwanted breaks in the day and time. Preferred flex widths now measure forced lines independently. Direct inline flex boxes contribute an atomic width, preserving the surrounding line even when their own text wraps.
 - Added 13 tests across CSS, layout and Windows rendering. Verified 1,097 workspace tests, strict Clippy, formatting, startup, local example loading and repeated native bitmap output.
 - Column alignment falls back to item edges. Complex intrinsic sizing, vertical writing, baseline content distribution and live-site verification remain open.
+
+## 2026-12-12 - Percentage gaps and constrained flex heights
+
+- Kept the two flex gaps as lengths or percentages in `FlexGap` until layout knows the content box. Resolved cyclic gaps to zero so a gap cannot enlarge its own basis.
+- Shared the content height calculation across blocks and flex containers. A minimum wins over a conflicting maximum. Automatic heights can now constrain wrapping, growth, shrinkage, stretching and line distribution without supplying a percentage basis for descendants.
+- Added nine regression tests including a padded Windows pixel case. Verified 1,106 workspace tests, strict Clippy, formatting, startup and both offline examples. Inspected the [column fixture](../examples/css/flex-columns.html) with the 28px row gap and 16px column gap.
+- Automatic flex item minimums and full intrinsic sizing remain incomplete. Live pages were not evaluated.

@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Percentage gaps and flex height constraints (R2d partial)
+
+The cascade keeps percentages until layout can resolve each gap against its own content dimension. Columns and rows now use min/max-height bounds during flex sizing and alignment. The [column fixture](../examples/css/flex-columns.html) shows an auto-height column with a minimum and a wrapped column with mixed percentage and pixel gaps.
+
+Automatic minimum sizes of individual flex items, complex nested intrinsic sizing, vertical writing modes and positioned stacking order remain open. No live-site compatibility claim.
+
 ## 12 December 2026 - First and last flex baselines (R2d partial)
 
 Row flex items can share their first or last line baseline with `align-items` and `align-self`. Each flex line reserves room above and below each group after width reflow. Nested flex boxes export placed baselines. Preferred widths now account for forced text breaks and direct inline flex children. The [offline example](../examples/css/flex-baselines.html) compares both choices.

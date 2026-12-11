@@ -451,13 +451,26 @@ impl BorderSpacing {
     };
 }
 
+/// Keep percentages relative until layout knows the flex container's content size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlexGap {
+    pub row: LengthPercentage,
+    pub column: LengthPercentage,
+}
+
+impl FlexGap {
+    pub const ZERO: Self = Self {
+        row: LengthPercentage::ZERO,
+        column: LengthPercentage::ZERO,
+    };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
     pub flex_wrap: FlexWrap,
     pub flex_direction: FlexDirection,
-    /// Flex row/column gaps in CSS pixels; stored as horizontal/vertical spacing.
-    pub flex_gap: BorderSpacing,
+    pub flex_gap: FlexGap,
     pub justify_content: JustifyContent,
     pub align_items: AlignItems,
     pub align_content: AlignContent,
@@ -600,7 +613,7 @@ impl ComputedStyle {
             display: Display::Inline,
             flex_wrap: FlexWrap::NoWrap,
             flex_direction: FlexDirection::Row,
-            flex_gap: BorderSpacing::ZERO,
+            flex_gap: FlexGap::ZERO,
             justify_content: JustifyContent::Start,
             align_items: AlignItems::Stretch,
             align_content: AlignContent::Stretch,
@@ -2711,16 +2724,16 @@ fn parse_flex_shorthand(tokens: &[TokenKind], font_px: f32) -> Option<Specified<
 
 fn resolve_flex_gap(
     declarations: &[MatchedDeclaration],
-    parent: Option<BorderSpacing>,
+    parent: Option<FlexGap>,
     font_px: f32,
-) -> BorderSpacing {
+) -> FlexGap {
     let shorthand = winning_value(declarations, "gap", |tokens| {
         parse_flex_gap(tokens, font_px)
     });
-    let axis = |property, component: fn(BorderSpacing) -> f32| {
+    let axis = |property, component: fn(FlexGap) -> LengthPercentage| {
         let longhand = winning_value(declarations, property, |tokens| {
             if let Some(keyword) = global_keyword(tokens) {
-                return Some(keyword.map(|()| 0.0));
+                return Some(keyword.map(|()| LengthPercentage::ZERO));
             }
             parse_gap_token(single_significant_token(tokens)?, font_px).map(Specified::Value)
         });
@@ -2729,30 +2742,30 @@ fn resolve_flex_gap(
             .into_iter()
             .chain(longhand)
             .max_by_key(|(rule, _)| cascade_key(rule));
-        value.map_or(0.0, |(_, value)| {
-            resolve_non_inherited(value, parent.map(component), 0.0)
+        value.map_or(LengthPercentage::ZERO, |(_, value)| {
+            resolve_non_inherited(value, parent.map(component), LengthPercentage::ZERO)
         })
     };
-    BorderSpacing {
-        vertical_px: axis("row-gap", |gap| gap.vertical_px),
-        horizontal_px: axis("column-gap", |gap| gap.horizontal_px),
+    FlexGap {
+        row: axis("row-gap", |gap| gap.row),
+        column: axis("column-gap", |gap| gap.column),
     }
 }
 
-fn parse_gap_token(token: &TokenKind, font_px: f32) -> Option<f32> {
+fn parse_gap_token(token: &TokenKind, font_px: f32) -> Option<LengthPercentage> {
     if matches!(token, TokenKind::Ident(word) if word.eq_ignore_ascii_case("normal")) {
-        return Some(0.0);
+        return Some(LengthPercentage::ZERO);
     }
-    match parse_length_percentage_token(token, font_px, false, false)? {
-        LengthPercentage::Px(px) if (0.0..=4096.0).contains(&px) => Some(px),
-        _ => None,
+    match parse_length_percentage_token(token, font_px, false, true)? {
+        LengthPercentage::Px(px) if px > 4096.0 => None,
+        value => Some(value),
     }
 }
 
 /// CSS gap shorthand: first length is row gap, optional second is column gap.
-fn parse_flex_gap(tokens: &[TokenKind], font_px: f32) -> Option<Specified<BorderSpacing>> {
+fn parse_flex_gap(tokens: &[TokenKind], font_px: f32) -> Option<Specified<FlexGap>> {
     if let Some(keyword) = global_keyword(tokens) {
-        return Some(keyword.map(|()| BorderSpacing::ZERO));
+        return Some(keyword.map(|()| FlexGap::ZERO));
     }
     let mut values = significant_tokens(tokens);
     let row = parse_gap_token(values.next()?, font_px)?;
@@ -2763,10 +2776,7 @@ fn parse_flex_gap(tokens: &[TokenKind], font_px: f32) -> Option<Specified<Border
     if values.next().is_some() {
         return None;
     }
-    Some(Specified::Value(BorderSpacing {
-        horizontal_px: column,
-        vertical_px: row,
-    }))
+    Some(Specified::Value(FlexGap { row, column }))
 }
 
 fn parse_overflow(tokens: &[TokenKind]) -> Option<Specified<Overflow>> {
@@ -4928,25 +4938,58 @@ mod tests {
              <i id='invalid' style='gap:3px 7px;row-gap:-1px;column-gap:4px 2px;gap:1px 2px 3px'></i></div>",
         );
         let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let assert_gap_px = |id, row, column| {
+            let gap = computed
+                .style_for(find_by_id(&document, id))
+                .unwrap()
+                .flex_gap;
+            assert_eq!(gap.row, LengthPercentage::Px(row), "{id} row");
+            assert_eq!(gap.column, LengthPercentage::Px(column), "{id} column");
+        };
+        assert_gap_px("parent", 6.0, 9.0);
+        assert_gap_px("plain", 0.0, 0.0);
+        assert_gap_px("after", 3.0, 2.0);
+        assert_gap_px("before", 4.0, 4.0);
+        assert_gap_px("priority", 2.0, 7.0);
+        assert_gap_px("both", 3.0, 6.0);
+        assert_gap_px("inherit", 6.0, 9.0);
+        assert_gap_px("reset", 0.0, 0.0);
+        assert_gap_px("mixed", 0.0, 8.0);
+        assert_gap_px("normal", 5.0, 0.0);
+        assert_gap_px("units", 18.0, 4.0);
+        assert_gap_px("invalid", 3.0, 7.0);
+    }
+
+    #[test]
+    fn flex_gap_preserves_percentages_until_layout() {
+        use LengthPercentage::{Percent, Px};
+
+        let document = parse_document(
+            "<div id='parent' style='gap:12.5% 25%'>\
+             <i id='single' style='gap:150%'></i>\
+             <i id='mixed' style='gap:2em 5%;font-size:10px'></i>\
+             <i id='priority' style='row-gap:30%!important;gap:4px;column-gap:0%'></i>\
+             <i id='inherit' style='gap:inherit;column-gap:normal'></i>\
+             <i id='axes' style='row-gap:initial;column-gap:inherit'></i>\
+             <i id='reset' style='gap:10%;gap:unset'></i>\
+             <i id='invalid' style='gap:4% 2px;gap:10% -3%;row-gap:-8%;column-gap:1e90%;row-gap:4097px'></i></div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
         let gap = |id| {
             let gap = computed
                 .style_for(find_by_id(&document, id))
                 .unwrap()
                 .flex_gap;
-            (gap.vertical_px, gap.horizontal_px)
+            (gap.row, gap.column)
         };
-        assert_eq!(gap("parent"), (6.0, 9.0));
-        assert_eq!(gap("plain"), (0.0, 0.0));
-        assert_eq!(gap("after"), (3.0, 2.0));
-        assert_eq!(gap("before"), (4.0, 4.0));
-        assert_eq!(gap("priority"), (2.0, 7.0));
-        assert_eq!(gap("both"), (3.0, 6.0));
-        assert_eq!(gap("inherit"), (6.0, 9.0));
-        assert_eq!(gap("reset"), (0.0, 0.0));
-        assert_eq!(gap("mixed"), (0.0, 8.0));
-        assert_eq!(gap("normal"), (5.0, 0.0));
-        assert_eq!(gap("units"), (18.0, 4.0));
-        assert_eq!(gap("invalid"), (3.0, 7.0));
+        assert_eq!(gap("parent"), (Percent(0.125), Percent(0.25)));
+        assert_eq!(gap("single"), (Percent(1.5), Percent(1.5)));
+        assert_eq!(gap("mixed"), (Px(20.0), Percent(0.05)));
+        assert_eq!(gap("priority"), (Percent(0.3), Percent(0.0)));
+        assert_eq!(gap("inherit"), (Percent(0.125), Px(0.0)));
+        assert_eq!(gap("axes"), (Px(0.0), Percent(0.25)));
+        assert_eq!(gap("reset"), (Px(0.0), Px(0.0)));
+        assert_eq!(gap("invalid"), (Percent(0.04), Px(2.0)));
     }
 
     #[test]

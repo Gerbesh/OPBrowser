@@ -2,6 +2,22 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S141",
+      "title": "Percentage flex gaps and constrained container heights to native pixels",
+      "status": "Independent percentage axes, cyclic gaps, height limits, wrapping and GDI edges tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "struct FlexGap"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn resolve_flex_gap"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "struct ContentHeight"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn gaps"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_min_height_controls_spacing_without_making_percentage_gaps_definite"},
+        {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_percentage_gaps_follow_physical_axes_before_column_wrapping"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels"}
+      ],
+      "limitation": "Integer pixel layout. Intrinsic sizing of nested items and automatic minimum item sizes remain approximate."
+    },
+    {
       "id": "S140",
       "title": "Flex row first and last text baselines to Windows pixels",
       "status": "Cascade, mixed fonts, separate groups, reflow, wrap, nested flex and native backgrounds tested",
@@ -33,7 +49,7 @@
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_column_wrap_orders_items_before_sizing_each_line"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels"}
       ],
-      "limitation": "Horizontal writing mode only. Percentage gaps and full intrinsic sizing remain open."
+      "limitation": "Horizontal writing mode only. See S141 for percentage gaps and height limits."
     },
     {
       "id": "S138",
@@ -96,7 +112,7 @@
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_align_content_stretches_wrapped_lines_in_native_pixels"}
       ],
-      "limitation": "Min/max-only cross sizing remains open."
+      "limitation": "See S141 for constrained row heights."
     },
     {
       "id": "S133",
@@ -691,7 +707,7 @@
         {"path": "crates/op_paint/src/lib.rs", "symbol": "build_display_list"},
         {"path": "crates/op_platform_win/src/lib.rs", "symbol": "render_display_list_to_bgra"}
       ],
-      "limitation": "Percentage gaps and complete intrinsic sizing remain open."
+      "limitation": "See S141 for percentage gaps. Complete intrinsic sizing remains open."
     },
     {
       "id": "S52",

@@ -1062,6 +1062,41 @@ mod overflow_tests {
     }
 
     #[test]
+    fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels() {
+        let page = Engine::new().render_html(
+            "<body style='margin:0'><div style='display:flex;flex-wrap:wrap;align-content:flex-start;\
+             gap:10% 20%;width:100px;height:80px;padding:10px;background:#00f000'>\
+             <div style='width:40px;height:20px;background:#f00000'></div>\
+             <div style='width:40px;height:20px;background:#0000f0'></div>\
+             <div style='width:40px;height:20px;background:#0000f0'></div></div></body>",
+            240,
+            140,
+        );
+        let (left, top) = page
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                op_paint::PaintCommand::FillRect { x, y, color, .. }
+                    if (color.r, color.g, color.b) == (0, 240, 0) =>
+                {
+                    Some((*x + 10, *y + 10))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let pixels = op_platform_win::render_display_list_to_bgra(&page, 240, 140).unwrap();
+        let pixel = |x, y| rgb_at(&pixels, 240, left + x, top + y);
+        assert_eq!(pixel(39, 10), (240, 0, 0));
+        assert_eq!(pixel(40, 10), (0, 240, 0));
+        assert_eq!(pixel(59, 10), (0, 240, 0));
+        assert_eq!(pixel(60, 10), (0, 0, 240));
+        assert_eq!(pixel(10, 19), (240, 0, 0));
+        assert_eq!(pixel(10, 20), (0, 240, 0));
+        assert_eq!(pixel(10, 27), (0, 240, 0));
+        assert_eq!(pixel(10, 28), (0, 0, 240));
+    }
+
+    #[test]
     fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels() {
         let engine = Engine::new();
         for (direction, justify, red_y, blue_y) in [

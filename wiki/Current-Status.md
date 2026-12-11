@@ -2,9 +2,9 @@
 
 ## Flexbox in horizontal writing mode (12 December 2026)
 
-Rows and columns support both directions, stable item order, wrapping and reverse wrapping. Items share space through growth, shrinkage, automatic margins and alignment. The layout engine uses the cascade to resolve `gap`, `row-gap` and `column-gap` per axis.
+Rows and columns support both directions, stable item order, wrapping and reverse wrapping. Items share space through growth, shrinkage, automatic margins and alignment. The layout engine resolves percentage gaps against the corresponding content dimension. Minimum and maximum heights affect flex sizing and alignment.
 
-Row items can also share the first or last text baseline. The [box model guide](CSS-Box-Model.md) links to offline examples. CSS, geometry and native Windows pixel tests cover the supported subset. Percentage gaps, full intrinsic sizing and vertical writing modes remain open.
+Row items can also share the first or last text baseline. The [box model guide](CSS-Box-Model.md) links to offline examples. CSS, geometry and native Windows pixel tests cover the supported subset. Automatic minimum sizes of individual items, full intrinsic sizing and vertical writing modes remain open.
 
 The performance clock for loaded documents starts before document loading, so fetch time is included. This does not yet provide `performance.timing.responseStart` or complete Navigation Timing.
 

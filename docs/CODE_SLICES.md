@@ -1,5 +1,12 @@
 # OPBrowser Code Slices
 
+## S141 - Percentage gaps and height limits to Windows pixels
+
+1. Preserve each declared percentage in the CSS cascade, including mixed units and explicit inheritance.
+2. Resolve `column-gap` against content width and `row-gap` against definite content height. A gap that depends on its own automatic dimension contributes zero. Map physical gaps to the flex axes after resolution.
+3. Apply min/max content bounds to a column before wrapping or flexing, and to row cross sizes before alignment or stretch. A minimum wins over a conflicting maximum.
+4. Geometry tests cover both directions, mixed units, cyclic percentages, padding, border-box sizing and height conflicts. The native test checks the edges of 8px and 20px gaps in a padded 100px by 80px content box. The [column fixture](../examples/css/flex-columns.html) uses a 12.5% row gap.
+
 ## S140 - Flex text baselines to Windows pixels
 
 1. Resolve `baseline` and `first baseline` to the same alignment. Keep `last baseline` separate for the container default or an individual override.
@@ -16,7 +23,7 @@ This covers row self-alignment in horizontal writing mode. Columns fall back to 
 3. Each line resolves growth or shrinkage before sharing positive space among automatic margins. RTL flips the horizontal axis. `column-reverse` flips the vertical axis. The result feeds the existing display list and GDI renderer.
 4. Layout tests cover text reflow, nested columns, width constraints, ordering, auto margins and reversed wrapping. The native test samples all 100 vertical positions and the left edge of each right-aligned item in both directions. [Open the fixture](../examples/css/flex-columns.html).
 
-This slice covers horizontal writing mode. Percentage gaps and complete intrinsic sizing remain open.
+This slice covers horizontal writing mode. See S141 for percentage gaps. Complete intrinsic sizing remains open.
 
 ## Flex row automatic main-axis margins
 
@@ -40,7 +47,7 @@ CSS `flex-wrap:wrap-reverse` and alignment values -> computed flex style -> row 
 
 ## Wrapped flex line distribution
 
-CSS `align-content` cascade -> computed line distribution -> flex line main-axis reflow -> measured line heights and row gaps -> cross-axis distribution or stretch -> per-item alignment -> display list -> native GDI pixels. Handles negative free-space fallbacks for the supported values. Min/max-only container cross sizing remains incomplete.
+CSS `align-content` cascade -> computed line distribution -> flex line main-axis reflow -> measured line heights and row gaps -> cross-axis distribution or stretch -> per-item alignment -> display list -> native GDI pixels. Handles negative free-space fallbacks for the supported values. S141 covers constrained container heights.
 
 
 ## Flex row cross-axis alignment
@@ -717,7 +724,7 @@ reflect the revised geometry automatically. Tests cover narrow/wide,
 nowrap, row/column gap, following block, and RGB pixel positions.
 Fixture: examples/css/flex-wrap-cards.html.
 
-See S139 for column wrapping and gap longhands. Percentage gaps remain open.
+See S139 for column wrapping and gap longhands and S141 for percentage gaps.
 
 
 ## S52 - Native thumb drag to bounded original scrollTop (R1.2c)

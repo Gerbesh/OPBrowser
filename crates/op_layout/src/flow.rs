@@ -6,9 +6,10 @@ use super::*;
 use op_css::{
     AlignContent, AlignItems, BorderCollapse, BorderEdges, BorderSpacing, BorderStyle, BoxSizing,
     CaptionSide, Clear, ComputedFontWeight, ComputedLineHeight, ComputedStyle, ComputedStyleMap,
-    Direction, Display, FlexDirection, FlexWrap, FloatSide, FontStyle as CssFontStyle, InsetEdges,
-    JustifyContent, LengthPercentage, MarginEdges, MarginValue, Overflow, PaddingEdges, Position,
-    PseudoElement, TableLayout, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    Direction, Display, FlexDirection, FlexGap, FlexWrap, FloatSide, FontStyle as CssFontStyle,
+    InsetEdges, JustifyContent, LengthPercentage, MarginEdges, MarginValue, Overflow, PaddingEdges,
+    Position, PseudoElement, TableLayout, TextAlign, TextTransform, VerticalAlign, Visibility,
+    WhiteSpace,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -369,7 +370,7 @@ struct Style {
     inline: InlineStyle,
     flex_wrap: FlexWrap,
     flex_direction: FlexDirection,
-    flex_gap: BorderSpacing,
+    flex_gap: FlexGap,
     justify_content: JustifyContent,
     align_items: AlignItems,
     align_content: AlignContent,
@@ -451,6 +452,15 @@ struct FlexConstraints {
 }
 
 impl FlexConstraints {
+    fn gaps(self, gap: FlexGap) -> (i32, i32) {
+        // Resolve physical dimensions before swapping axes for a column.
+        // An indefinite height cannot provide a basis for its own row gap.
+        self.main.orient(
+            resolve_length(gap.column, self.width).max(0),
+            resolve_length(gap.row, self.height.unwrap_or(0)).max(0),
+        )
+    }
+
     fn stretches_width(self, style: Style) -> bool {
         self.column_align.is_some_and(|align| {
             style.align_self.unwrap_or(align) == AlignItems::Stretch
@@ -1162,13 +1172,15 @@ impl<'a> Context<'a, '_> {
                 let border = resolve_border_edges(style.border);
                 let padding_top = resolve_length(style.padding.top, positioning.width).max(0);
                 let padding_bottom = resolve_length(style.padding.bottom, positioning.width).max(0);
-                if let Some(content_height) = resolve_definite_content_height(
+                if let Some(content_height) = ContentHeight::resolve(
                     style,
                     positioning.height,
                     padding_top,
                     padding_bottom,
                     border,
-                ) {
+                )
+                .definite
+                {
                     let border_height = content_height
                         .saturating_add(padding_top)
                         .saturating_add(padding_bottom)
@@ -1368,13 +1380,14 @@ impl<'a> Context<'a, '_> {
         let margin_bottom = resolve_vertical_margin(style.margin.bottom, containing_width);
         let padding_top = used.padding.top;
         let padding_bottom = used.padding.bottom;
-        let definite_content_height = resolve_definite_content_height(
+        let height_limits = ContentHeight::resolve(
             style,
             containing_height,
             padding_top,
             padding_bottom,
             used.border,
         );
+        let definite_content_height = height_limits.definite;
 
         self.apply_collapsed_margin(margin_top);
         let border_x = containing_x.saturating_add(used.margin_left);
@@ -1461,14 +1474,7 @@ impl<'a> Context<'a, '_> {
         if let BlockContent::Element(id) = content
             && matches!(display, Display::Flex | Display::InlineFlex)
         {
-            let flex = self.flex_atomic(
-                id,
-                href,
-                style,
-                content_width,
-                definite_content_height,
-                false,
-            );
+            let flex = self.flex_atomic(id, href, style, content_width, height_limits, false);
             let height = flex.height;
             if let Some(baselines) = flex.baselines {
                 baselines
@@ -1551,14 +1557,7 @@ impl<'a> Context<'a, '_> {
         }
 
         let natural_content_height = self.y.saturating_sub(content_top).max(0);
-        let target_content_height = resolve_block_content_height(
-            style,
-            natural_content_height,
-            padding_top,
-            padding_bottom,
-            used.border,
-            containing_height,
-        );
+        let target_content_height = height_limits.used(natural_content_height);
         // Scroll offset moves only descendant ink/hit regions, not the
         // box's own background or its ordinary document flow height.
         let vertical_scrollable = matches!(
@@ -2282,13 +2281,18 @@ impl<'a> Context<'a, '_> {
         let parent_height = self.flow_height_stack.last().copied().flatten();
         if style.width.is_none() {
             let metrics = resolve_block_horizontal(style, available);
-            let height = resolve_definite_content_height(
+            let height = ContentHeight::resolve(
                 style,
                 parent_height,
                 metrics.padding.top,
                 metrics.padding.bottom,
                 metrics.border,
             );
+            // An auto-width inline flex box depends on its contents. A cyclic
+            // percentage gap stays zero during both measurement and placement.
+            if matches!(style.flex_gap.column, LengthPercentage::Percent(_)) {
+                style.flex_gap.column = LengthPercentage::ZERO;
+            }
             let intrinsic = self.flex_atomic(id, None, style, available, height, true);
             style.width = Some(metrics.specified_width(style.box_sizing, intrinsic.width.max(1)));
         }
@@ -2379,7 +2383,7 @@ impl<'a> Context<'a, '_> {
         href: Option<&'a str>,
         style: Style,
         containing_width: i32,
-        definite_height: Option<i32>,
+        height: ContentHeight,
         intrinsic: bool,
     ) -> InlineAtomic {
         let (main, cross) = match style.flex_direction {
@@ -2396,11 +2400,9 @@ impl<'a> Context<'a, '_> {
         let constraints = FlexConstraints {
             main,
             width,
-            height: definite_height,
+            height: height.definite,
             column_align: (column && !wrap && !intrinsic).then_some(style.align_items),
         };
-        let (main_limit, cross_limit) =
-            main.orient((!(column && intrinsic)).then_some(width), definite_height);
         let children = self.document.children(id).to_vec();
         let mut pending = Vec::new();
         let mut children_out = Vec::new();
@@ -2441,19 +2443,29 @@ impl<'a> Context<'a, '_> {
         let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
         let main_reversed = reverse ^ (!column && rtl);
         let cross_reversed = wrap_reverse ^ (column && rtl);
-        let (main_gap, cross_gap) = main.orient(
-            style.flex_gap.horizontal_px.round().clamp(0.0, 4096.0) as i32,
-            style.flex_gap.vertical_px.round().clamp(0.0, 4096.0) as i32,
-        );
+        let (main_gap, cross_gap) = constraints.gaps(style.flex_gap);
         let mut lines = Vec::new();
         let mut current = Vec::new();
         let mut occupied = 0i32;
-        // An auto-height column has no line-breaking limit. It grows to
-        // fit the items and gaps, including in the reversed direction.
+        // The container can acquire a used height through min/max constraints
+        // without providing a definite basis for percentage gaps or children.
+        let limit = if column {
+            height.definite.unwrap_or_else(|| {
+                let gaps = main_gap.saturating_mul(children_out.len().saturating_sub(1) as i32);
+                height.used(
+                    children_out
+                        .iter()
+                        .map(|item| main.size(item))
+                        .fold(gaps, i32::saturating_add),
+                )
+            })
+        } else {
+            width
+        };
         for child in children_out {
             let size = main.size(&child);
             let next = occupied.saturating_add(main_gap).saturating_add(size);
-            if wrap && !current.is_empty() && main_limit.is_some_and(|limit| next > limit) {
+            if wrap && !current.is_empty() && next > limit {
                 lines.push(std::mem::take(&mut current));
             }
             occupied = if current.is_empty() { size } else { next };
@@ -2462,11 +2474,8 @@ impl<'a> Context<'a, '_> {
         if !current.is_empty() {
             lines.push(current);
         }
-        let limit = main_limit.unwrap_or(occupied);
-        if main_limit.is_some() {
-            for line in &mut lines {
-                self.resolve_flex_line(line, limit, main_gap, constraints);
-            }
+        for line in &mut lines {
+            self.resolve_flex_line(line, limit, main_gap, constraints);
         }
         let line_count = lines.len();
         let line_metrics: Vec<_> = lines
@@ -2478,13 +2487,18 @@ impl<'a> Context<'a, '_> {
             .iter()
             .map(|metrics| metrics.size)
             .fold(gaps, i32::saturating_add);
+        let cross_limit = if column {
+            if intrinsic { natural_cross } else { width }
+        } else {
+            height.used(natural_cross)
+        };
         let available_cross = if wrap {
-            cross_limit.map_or(0, |size| size.saturating_sub(natural_cross))
+            cross_limit.saturating_sub(natural_cross)
         } else {
             0
         };
         let mut cross_cursor = 0i32;
-        let mut main_extent = 0i32;
+        let mut main_extent = if column { limit } else { 0 };
         for (line_index, line) in lines.into_iter().enumerate() {
             if line_index > 0 {
                 cross_cursor = cross_cursor.saturating_add(cross_gap);
@@ -2516,7 +2530,7 @@ impl<'a> Context<'a, '_> {
                 0
             };
             let line_size = if !wrap {
-                cross_limit.unwrap_or(natural_line_size)
+                cross_limit
             } else {
                 natural_line_size.saturating_add(stretch)
             };
@@ -2643,7 +2657,6 @@ impl<'a> Context<'a, '_> {
                     .saturating_add(cross_offset);
                 if cross_reversed {
                     cross_pos = cross_limit
-                        .unwrap_or(natural_cross)
                         .saturating_sub(cross_pos)
                         .saturating_sub(cross.size(&child));
                 }
@@ -6994,55 +7007,61 @@ fn resolve_block_content_height(
     border: UsedBorderEdges,
     containing_height: Option<i32>,
 ) -> i32 {
-    let vertical_extras = padding_top
-        .saturating_add(padding_bottom)
-        .saturating_add(border.top.width)
-        .saturating_add(border.bottom.width);
-    let to_content = |value: LengthPercentage| {
-        size_to_content_height(value, style.box_sizing, containing_height, vertical_extras)
-    };
-
-    let mut target = style.height.and_then(to_content).unwrap_or(natural_height);
-    if let Some(min_height) = to_content(style.min_height) {
-        target = target.max(min_height);
-    }
-    if let Some(max_height) = style.max_height.and_then(to_content) {
-        target = target.min(max_height);
-    }
-    target.max(0)
+    ContentHeight::resolve(
+        style,
+        containing_height,
+        padding_top,
+        padding_bottom,
+        border,
+    )
+    .used(natural_height)
 }
 
-fn resolve_definite_content_height(
-    style: Style,
-    containing_height: Option<i32>,
-    padding_top: i32,
-    padding_bottom: i32,
-    border: UsedBorderEdges,
-) -> Option<i32> {
-    let vertical_extras = padding_top
-        .saturating_add(padding_bottom)
-        .saturating_add(border.top.width)
-        .saturating_add(border.bottom.width);
-    let mut target = size_to_content_height(
-        style.height?,
-        style.box_sizing,
-        containing_height,
-        vertical_extras,
-    )?;
-    if let Some(min_height) = size_to_content_height(
-        style.min_height,
-        style.box_sizing,
-        containing_height,
-        vertical_extras,
-    ) {
-        target = target.max(min_height);
+/// Keep an explicit content height separate from bounds on automatic height.
+/// A minimum or maximum alone does not resolve percentage descendants.
+#[derive(Clone, Copy)]
+struct ContentHeight {
+    definite: Option<i32>,
+    minimum: i32,
+    maximum: i32,
+}
+
+impl ContentHeight {
+    fn resolve(
+        style: Style,
+        containing_height: Option<i32>,
+        padding_top: i32,
+        padding_bottom: i32,
+        border: UsedBorderEdges,
+    ) -> Self {
+        let vertical_extras = padding_top
+            .saturating_add(padding_bottom)
+            .saturating_add(border.top.width)
+            .saturating_add(border.bottom.width);
+        let to_content = |value| {
+            size_to_content_height(value, style.box_sizing, containing_height, vertical_extras)
+        };
+        let minimum = to_content(style.min_height).unwrap_or(0);
+        let maximum = style
+            .max_height
+            .and_then(to_content)
+            .unwrap_or(i32::MAX)
+            .max(minimum);
+        let definite = style
+            .height
+            .and_then(to_content)
+            .map(|height| height.clamp(minimum, maximum));
+        Self {
+            definite,
+            minimum,
+            maximum,
+        }
     }
-    if let Some(max_height) = style.max_height.and_then(|value| {
-        size_to_content_height(value, style.box_sizing, containing_height, vertical_extras)
-    }) {
-        target = target.min(max_height);
+
+    fn used(self, natural: i32) -> i32 {
+        self.definite
+            .unwrap_or_else(|| natural.clamp(self.minimum, self.maximum))
     }
-    Some(target.max(0))
 }
 
 fn size_to_content_height(
@@ -7252,7 +7271,7 @@ fn default_style() -> Style {
     Style {
         flex_wrap: FlexWrap::NoWrap,
         flex_direction: FlexDirection::Row,
-        flex_gap: BorderSpacing::ZERO,
+        flex_gap: FlexGap::ZERO,
         justify_content: JustifyContent::Start,
         align_items: AlignItems::Stretch,
         align_content: AlignContent::Stretch,
@@ -7329,7 +7348,7 @@ fn fallback_style(tag: &str, inherited: Style) -> Style {
     Style {
         flex_wrap: FlexWrap::NoWrap,
         flex_direction: FlexDirection::Row,
-        flex_gap: BorderSpacing::ZERO,
+        flex_gap: FlexGap::ZERO,
         justify_content: JustifyContent::Start,
         align_items: AlignItems::Stretch,
         align_content: AlignContent::Stretch,

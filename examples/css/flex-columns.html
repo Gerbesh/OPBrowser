@@ -16,12 +16,13 @@ h2 { font-size: 20px; margin: 0 0 14px; }
 .two { background: #bcd8f7; }
 .three { background: #ffd2ad; }
 .four { background: #d7cefa; }
+.minimum { height: auto; min-height: 224px; }
 .push { margin-top: auto; }
 .reverse { flex-direction: column-reverse; justify-content: center; align-items: flex-end; }
 .reverse .one { width: 96px; }
 .reverse .two { width: 142px; }
 .reverse .three { width: 182px; }
-.wrap { flex-wrap: wrap; column-gap: 16px; }
+.wrap { flex-wrap: wrap; gap: 12.5% 16px; }
 .wrap .item { width: 80px; flex-basis: 60px; flex-grow: 1; }
 p { margin: 16px 0 0; font-size: 15px; color: #42586c; }
 </style>
@@ -33,7 +34,7 @@ p { margin: 16px 0 0; font-size: 15px; color: #42586c; }
   <div class="examples">
     <div class="card">
       <h2>Column</h2>
-      <div class="stack">
+      <div class="stack minimum">
         <div class="item one">01</div>
         <div class="item two">02</div>
         <div class="item three push">03</div>
@@ -57,7 +58,7 @@ p { margin: 16px 0 0; font-size: 15px; color: #42586c; }
         <div class="item three">03</div>
         <div class="item four">04</div>
       </div>
-      <p>Items grow in pairs with a 16px gap between columns.</p>
+      <p>The row gap is 12.5% of 224px. Columns stay 16px apart.</p>
     </div>
   </div>
 </main>

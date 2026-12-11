@@ -15,7 +15,7 @@ pub use computed::{
     AlignContent, AlignItems, BorderCollapse, BorderEdges, BorderSpacing, BorderStyle, BoxSizing,
     CaptionSide, Clear, ComputedBorder, ComputedFontWeight, ComputedLineHeight,
     ComputedPseudoStyle, ComputedQuotes, ComputedStyle, ComputedStyleMap, CssColor,
-    CustomPropertyMap, Direction, Display, FlexDirection, FlexWrap, FloatSide, FontStyle,
+    CustomPropertyMap, Direction, Display, FlexDirection, FlexGap, FlexWrap, FloatSide, FontStyle,
     GeneratedContentItem, InsetEdges, JustifyContent, LengthPercentage, MarginEdges, MarginValue,
     Overflow, PaddingEdges, PointerEvents, Position, TableLayout, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, Visibility, WhiteSpace, compute_styles,
