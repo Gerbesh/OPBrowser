@@ -4146,3 +4146,10 @@ This file is append-only project history.
 
 - Treat flex item horizontal auto margins as zero throughout sizing/reflow, then divide positive free space among them independently per line, before justification. Physical sides work with RTL and row-reverse.
 - Verified multiple auto margins, flex-grow, overflow, wrapped rows and native GDI pixels. Flex columns and full flex sizing remain incomplete; real-site rendering is unverified.
+
+## 2026-12-12 - Vertical flex layout and gap longhands
+
+- Added `column` and `column-reverse` to the CSS cascade and shared the row sizing and placement code across both main axes. This lets a column stack items by height, wrap into adjacent columns and keep text measurements tied to physical width.
+- Resolved `row-gap` and `column-gap` independently against `gap` after font sizing. Accounted for explicit child widths and border-box padding when estimating nested and inline flex widths.
+- Added 13 CSS, layout and native pixel tests plus [an offline example](../examples/css/flex-columns.html). Verified formatting, strict Clippy, 1,084 workspace tests, startup and example smoke runs, and the original GDI output. An initial 4 ms interval check failed once, then passed in isolation and on two full runs. No timer changes were made.
+- Full intrinsic sizing, percentage gaps, baseline alignment and vertical writing modes remain open. No live-site compatibility claim.

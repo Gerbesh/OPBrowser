@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Flex columns and independent gaps (R2d partial)
+
+The shared flex algorithm now handles `column` and `column-reverse` in horizontal writing mode. It sizes and wraps items by height, resolves cross-axis width and RTL placement, and applies `row-gap` and `column-gap` independently. The [offline example](../examples/css/flex-columns.html) covers automatic margins, reversed placement and wrapping. Tests cover cascade, geometry, text reflow, nested columns and Windows pixels.
+
+Remaining work includes automatic minimum sizes, min/max-only container sizing, baseline alignment, percentage gaps, vertical writing modes and positioned stacking order. Live-site rendering has not been assessed for this change.
+
 ## 14 November 2026: flex row main-axis auto margins
 
 Row flex items treat horizontal auto margins as zero during sizing and distribute positive remaining line space among them after flexing, before `justify-content`. Physical left/right margins account for RTL and row-reverse; each wrapped line is independent. Geometry and native pixel tests cover multiple margins, growth, overflow and reversed directions. Flex columns, baseline, positioned stacking order and full flex sizing remain incomplete; real-site compatibility remains unverified.

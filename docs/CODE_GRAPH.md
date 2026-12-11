@@ -1,33 +1,39 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Axis-aware flex sizing
+
+`op_css::FlexDirection` selects row or column placement. `resolve_flex_gap` combines the shorthand and both longhands into `ComputedStyle::flex_gap` after resolving the font size. No new crate dependencies.
+
+In `op_layout::flow`, `FlexAxis` maps physical dimensions and margins onto main and cross axes. `FlexConstraints` carries the container width, optional definite height and single-column stretch alignment through item collection and reflow, including `display:contents`. `Context::flex_atomic` orders the items and builds lines. `resolve_flex_line` assigns flexible lengths and `reflow_flex_main` selects width or height reflow. `UsedBlockHorizontal` converts assigned widths back to CSS box sizes. Placement converts logical offsets back to x and y before the existing paint path.
+
 ## 14 November 2026: flex row auto margins
 
-`op_layout::flow::flex_item_zero_auto_margins` prevents block auto-margin resolution during item sizing; `Context::flex_row_atomic` distributes each line's remaining main-axis space across the physical auto margins before normal item placement and paint. No dependency changes.
+`op_layout::flow::flex_item_zero_auto_margins` prevents block auto-margin resolution during item sizing; `Context::flex_atomic` distributes each line's remaining main-axis space across the physical auto margins before normal item placement and paint. No dependency changes.
 
 
 ## 14 November 2026: reversed flex main axis
 
-`op_css::FlexDirection` and distinct `JustifyContent` edge variants flow into `op_layout::flow::Style`. `Context::flex_row_atomic` derives the main-axis direction from flex direction and text direction and translates ordered items before normal paint.
+`op_css::FlexDirection` and distinct `JustifyContent` edge variants flow into `op_layout::flow::Style`. `Context::flex_atomic` derives the main-axis direction from flex direction and text direction and translates ordered items before normal paint.
 
 
 ## 14 November 2026: flex item order
 
-`op_css::ComputedStyle::order` flows to `op_layout::flow::Style` and is applied by stable sorting in `Context::flex_row_atomic` before flex line construction. Anonymous items use zero; DOM ownership and source tree are unchanged. Existing paint consumes the ordered layout.
+`op_css::ComputedStyle::order` flows to `op_layout::flow::Style` and is applied by stable sorting in `Context::flex_atomic` before flex line construction. Anonymous items use zero; DOM ownership and source tree are unchanged. Existing paint consumes the ordered layout.
 
 
 ## 14 November 2026: reversed flex wrapping
 
-`op_css::FlexWrap::WrapReverse` and distinct start/end alignment variants flow through computed style to `op_layout::flow::Context::flex_row_atomic`; line and item cross positions are mirrored with physical auto-margin handling before normal paint. No new crate dependency.
+`op_css::FlexWrap::WrapReverse` and distinct start/end alignment variants flow through computed style to `op_layout::flow::Context::flex_atomic`; line and item cross positions are mirrored with physical auto-margin handling before normal paint. No new crate dependency.
 
 
 ## 14 November 2026: Flexbox line distribution
 
-`op_css::AlignContent` flows from CSS cascade through `ComputedStyle` into `op_layout::flow::Style`; `Context::flex_row_atomic` resolves main-axis flexing, measures lines, distributes cross-axis free space, then aligns and stretches item geometry. Existing paint and native raster consume these boxes.
+`op_css::AlignContent` flows from CSS cascade through `ComputedStyle` into `op_layout::flow::Style`; `Context::flex_atomic` resolves main-axis flexing, measures lines, distributes cross-axis free space, then aligns and stretches item geometry. Existing paint and native raster consume these boxes.
 
 
 ## 14 November 2026: Flexbox cross-axis alignment
 
-`op_css::AlignItems` and computed `align_items`/`align_self` values flow into `op_layout::flow::Style`; `Context::flex_row_atomic` measures line cross sizes and aligns or reflows items through `stretch_flex_item_to_outer_height`, preserving flexible widths. Existing paint and Windows raster paths consume the resulting geometry. No new crate dependencies.
+`op_css::AlignItems` and computed `align_items`/`align_self` values flow into `op_layout::flow::Style`; `Context::flex_atomic` measures line cross sizes and aligns or reflows items through `reflow_flex_item_to_outer_height`, preserving flexible widths. Existing paint and Windows raster paths consume the resulting geometry. No new crate dependencies.
 
 
 ## 14 November 2026: document-load clock propagation
@@ -720,11 +726,9 @@ flex-basis override, percent basis, flex:1 and zero-shrink overflow.
 Cascade tests verify shorthand precedence, keywords and invalid input.
 Fixture: examples/css/flex-sizing.html.
 
-LIMITS: horizontal row direction only, approximate CSS sizing based
-on outer-width weights; full automatic min-content constraints,
-flex-basis:content, align-items, column direction, ordering and
-CSS Grid are still missing. This is not full Flexbox conformance.
-Static/Positioning frozen WPT stay 194/200 and 54/100.
+Shrink weights use outer sizes. Full automatic minimum constraints,
+`flex-basis:content` and CSS Grid remain open. S139 extends sizing to columns.
+The earlier frozen WPT results were 194/200 for Static and 54/100 for Positioning.
 
 ## R2b: proportional flex growth and distributed row positions
 
@@ -742,20 +746,17 @@ Render lists and native GDI pixels contain the final item widths and
 text positions. Tests cover CSS keywords, proportional widths,
 all supported justify modes and true native RGB sample pixels.
 
-LIMITS: positive grow only, row direction only; no negative shrink,
-basis, shorthand flex, flex-direction, cross-axis alignment, item
-order or full min-content/bidi behavior. WPT Static and Positioning
-frozen sets remain 194/200 and 54/100; no broad Flexbox compliance.
+S55 covers shrinkage and the flex shorthand. S139 covers column directions.
+The earlier frozen WPT results were 194/200 for Static and 54/100 for Positioning.
 
 ## R2a: computed flex-wrap and gap to multi-line native pixels
 
-The original op_css::ComputedStyle parses flex-wrap:wrap and the gap
-shorthand as non-inherited flex properties. Length parsing currently
-accepts non-negative absolute/font-relative pixel values, not
-percentage gaps. flex-wrap defaults to nowrap; unsupported wrap-reverse
-and broader flex-flow shorthand remain unimplemented.
+The original op_css::ComputedStyle stores flex-wrap and gap as
+non-inherited flex properties. Layout supports nowrap, wrap and
+wrap-reverse and non-negative absolute and font-relative gap lengths.
+Percentage gaps and the flex-flow shorthand remain open.
 
-op_layout::flow::Style carries these values through to flex_row_atomic:
+op_layout::flow::Style carries these values through to flex_atomic:
 row-direction items keep their intrinsic widths, wrap when the next
 item plus column gap would exceed the container, and advance by the
 tallest line item plus row gap. No-wrap preserves its old behavior.
@@ -767,10 +768,7 @@ block placement and wider-container non-wrapping. The original GDI
 pixel regression confirms painted RGB rectangles on distinct rows.
 A manual offline example is examples/css/flex-wrap-cards.html.
 
-Limitations: no grow/shrink, justify-content/align-items, ordering,
-column-direction flex, min-content algorithm or CSS Grid. This is
-a bounded row flex implementation, not general Flexbox conformance.
-
+S139 extends this path to columns and independent gap longhands.
 
 ## R1.2c: native thumb capture to the original layout scroll offset
 

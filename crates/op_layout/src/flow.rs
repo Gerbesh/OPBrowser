@@ -337,6 +337,33 @@ struct UsedBlockHorizontal {
     border_width: i32,
 }
 
+impl UsedBlockHorizontal {
+    fn horizontal_extras(self) -> i32 {
+        self.padding
+            .left
+            .saturating_add(self.padding.right)
+            .saturating_add(self.border.left.width)
+            .saturating_add(self.border.right.width)
+    }
+
+    fn specified_width(self, sizing: BoxSizing, content: i32) -> LengthPercentage {
+        let width = match sizing {
+            BoxSizing::ContentBox => content,
+            BoxSizing::BorderBox => content.saturating_add(self.horizontal_extras()),
+        };
+        LengthPercentage::Px(width as f32)
+    }
+
+    fn flex_width(self, sizing: BoxSizing, outer: i32) -> LengthPercentage {
+        let content = outer
+            .saturating_sub(self.margin_left)
+            .saturating_sub(self.margin_right)
+            .saturating_sub(self.horizontal_extras())
+            .clamp(0, 100_000);
+        self.specified_width(sizing, content)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Style {
     inline: InlineStyle,
@@ -382,8 +409,93 @@ struct Style {
     overflow_y: Overflow,
 }
 
-/// An atomic flex item retains its element source so growth can reflow
-/// its text and decoration at the assigned width, not merely stretch ink.
+/// Flex sizing uses logical axes. Text, padding and percentage margins
+/// still resolve against the physical containing block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlexAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl FlexAxis {
+    fn orient<T>(self, horizontal: T, vertical: T) -> (T, T) {
+        match self {
+            Self::Horizontal => (horizontal, vertical),
+            Self::Vertical => (vertical, horizontal),
+        }
+    }
+
+    fn size(self, item: &FlexItem<'_>) -> i32 {
+        self.orient(item.atomic.width, item.atomic.height).0.max(0)
+    }
+
+    fn auto_margins(self, item: &FlexItem<'_>, reversed: bool) -> (bool, bool) {
+        if item.node.is_none() {
+            return (false, false);
+        }
+        let m = item.style.margin;
+        let (first, last) = self.orient((m.left, m.right), (m.top, m.bottom)).0;
+        let auto = (first == MarginValue::Auto, last == MarginValue::Auto);
+        if reversed { (auto.1, auto.0) } else { auto }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FlexConstraints {
+    main: FlexAxis,
+    width: i32,
+    height: Option<i32>,
+    // A single column with a known width can stretch before measuring
+    // text, so wrapping contributes to the initial main size.
+    column_align: Option<AlignItems>,
+}
+
+impl FlexConstraints {
+    fn stretches_width(self, style: Style) -> bool {
+        self.column_align.is_some_and(|align| {
+            style.align_self.unwrap_or(align) == AlignItems::Stretch
+                && style.margin.left != MarginValue::Auto
+                && style.margin.right != MarginValue::Auto
+        })
+    }
+
+    fn minimum_main_size(self, item: &FlexItem<'_>) -> i32 {
+        if item.node.is_none() {
+            return self.main.size(item);
+        }
+        let mut zero = flex_item_zero_auto_margins(item.style);
+        zero.width = Some(LengthPercentage::Px(0.0));
+        zero.height = Some(LengthPercentage::Px(0.0));
+        let metrics = resolve_block_horizontal(zero, self.width);
+        match self.main {
+            FlexAxis::Horizontal => metrics
+                .margin_left
+                .saturating_add(metrics.border_width)
+                .saturating_add(metrics.margin_right)
+                .max(0),
+            FlexAxis::Vertical => {
+                let content = resolve_block_content_height(
+                    zero,
+                    0,
+                    metrics.padding.top,
+                    metrics.padding.bottom,
+                    metrics.border,
+                    self.height,
+                );
+                content
+                    .saturating_add(metrics.padding.top)
+                    .saturating_add(metrics.padding.bottom)
+                    .saturating_add(metrics.border.top.width)
+                    .saturating_add(metrics.border.bottom.width)
+                    .saturating_add(resolve_vertical_margin(zero.margin.top, self.width))
+                    .saturating_add(resolve_vertical_margin(zero.margin.bottom, self.width))
+                    .max(0)
+            }
+        }
+    }
+}
+
+/// Keep each element source so a changed flex size can reflow its contents.
 struct FlexItem<'a> {
     atomic: InlineAtomic,
     node: Option<NodeId>,
@@ -1254,10 +1366,17 @@ impl<'a> Context<'a, '_> {
         if let BlockContent::Element(id) = content
             && matches!(display, Display::Flex | Display::InlineFlex)
         {
-            let row = self.flex_row_atomic(id, href, style, content_width, definite_content_height);
-            let row_height = row.height;
-            self.append_atomic_output(row, content_x, content_top);
-            self.y = content_top.saturating_add(row_height);
+            let flex = self.flex_atomic(
+                id,
+                href,
+                style,
+                content_width,
+                definite_content_height,
+                false,
+            );
+            let height = flex.height;
+            self.append_atomic_output(flex, content_x, content_top);
+            self.y = content_top.saturating_add(height);
         } else {
             let first_letter_host = match content {
                 BlockContent::Element(id) => Some(id),
@@ -2056,9 +2175,18 @@ impl<'a> Context<'a, '_> {
             .saturating_sub(margin_right)
             .max(1);
 
+        let parent_height = self.flow_height_stack.last().copied().flatten();
         if style.width.is_none() {
-            let intrinsic = self.flex_row_atomic(id, None, style, available, None);
-            style.width = Some(LengthPercentage::Px(intrinsic.width.max(1) as f32));
+            let metrics = resolve_block_horizontal(style, available);
+            let height = resolve_definite_content_height(
+                style,
+                parent_height,
+                metrics.padding.top,
+                metrics.padding.bottom,
+                metrics.border,
+            );
+            let intrinsic = self.flex_atomic(id, None, style, available, height, true);
+            style.width = Some(metrics.specified_width(style.box_sizing, intrinsic.width.max(1)));
         }
 
         style.margin = MarginEdges::ZERO;
@@ -2085,7 +2213,7 @@ impl<'a> Context<'a, '_> {
             y: 0,
             pending_margin: None,
             positioning_stack: Vec::new(),
-            flow_height_stack: vec![None],
+            flow_height_stack: vec![parent_height],
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
@@ -2136,14 +2264,34 @@ impl<'a> Context<'a, '_> {
         }
     }
 
-    fn flex_row_atomic(
+    fn flex_atomic(
         &mut self,
         id: NodeId,
         href: Option<&'a str>,
         style: Style,
         containing_width: i32,
         definite_height: Option<i32>,
+        intrinsic: bool,
     ) -> InlineAtomic {
+        let (main, cross) = match style.flex_direction {
+            FlexDirection::Row | FlexDirection::RowReverse => {
+                (FlexAxis::Horizontal, FlexAxis::Vertical)
+            }
+            FlexDirection::Column | FlexDirection::ColumnReverse => {
+                (FlexAxis::Vertical, FlexAxis::Horizontal)
+            }
+        };
+        let column = main == FlexAxis::Vertical;
+        let wrap = style.flex_wrap != FlexWrap::NoWrap;
+        let width = containing_width.max(1);
+        let constraints = FlexConstraints {
+            main,
+            width,
+            height: definite_height,
+            column_align: (column && !wrap && !intrinsic).then_some(style.align_items),
+        };
+        let (main_limit, cross_limit) =
+            main.orient((!(column && intrinsic)).then_some(width), definite_height);
         let children = self.document.children(id).to_vec();
         let mut pending = Vec::new();
         let mut children_out = Vec::new();
@@ -2151,11 +2299,11 @@ impl<'a> Context<'a, '_> {
             &children,
             href,
             style,
-            containing_width,
+            constraints,
             &mut pending,
             &mut children_out,
         );
-        self.flush_anonymous_flex_item(&mut pending, style, &mut children_out);
+        self.flush_anonymous_flex_item(&mut pending, style, constraints, &mut children_out);
         // Stable ordering is visual only: anonymous items have the initial
         // order of zero and equal values retain their flattened tree order.
         children_out.sort_by_key(|item| {
@@ -2166,7 +2314,7 @@ impl<'a> Context<'a, '_> {
             }
         });
 
-        let mut row = InlineAtomic {
+        let mut output = InlineAtomic {
             hit_node: None,
             width: 0,
             height: 0,
@@ -2176,192 +2324,80 @@ impl<'a> Context<'a, '_> {
             image_boxes: Vec::new(),
             order: Vec::new(),
         };
-        let limit = containing_width.max(1);
-        let inline_reversed = style.direction == Direction::Rtl;
-        let main_reversed = inline_reversed ^ (style.flex_direction == FlexDirection::RowReverse);
-        let row_gap = style.flex_gap.vertical_px.round().clamp(0.0, 4096.0) as i32;
-        let column_gap = style.flex_gap.horizontal_px.round().clamp(0.0, 4096.0) as i32;
-        let mut lines: Vec<Vec<FlexItem<'a>>> = Vec::new();
-        let mut current: Vec<FlexItem<'a>> = Vec::new();
-        let mut current_width = 0i32;
-        // Break flex lines using hypothetical item widths before growth.
+        let rtl = style.direction == Direction::Rtl;
+        let reverse = matches!(
+            style.flex_direction,
+            FlexDirection::RowReverse | FlexDirection::ColumnReverse
+        );
+        let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
+        let main_reversed = reverse ^ (!column && rtl);
+        let cross_reversed = wrap_reverse ^ (column && rtl);
+        let (main_gap, cross_gap) = main.orient(
+            style.flex_gap.horizontal_px.round().clamp(0.0, 4096.0) as i32,
+            style.flex_gap.vertical_px.round().clamp(0.0, 4096.0) as i32,
+        );
+        let mut lines = Vec::new();
+        let mut current = Vec::new();
+        let mut occupied = 0i32;
+        // An auto-height column has no line-breaking limit. It grows to
+        // fit the items and gaps, including in the reversed direction.
         for child in children_out {
-            let width = child.atomic.width.max(0);
-            let next = current_width
-                .saturating_add(if current.is_empty() { 0 } else { column_gap })
-                .saturating_add(width);
-            if style.flex_wrap != FlexWrap::NoWrap && !current.is_empty() && next > limit {
+            let size = main.size(&child);
+            let next = occupied.saturating_add(main_gap).saturating_add(size);
+            if wrap && !current.is_empty() && main_limit.is_some_and(|limit| next > limit) {
                 lines.push(std::mem::take(&mut current));
-                current_width = 0;
             }
-            if !current.is_empty() {
-                current_width = current_width.saturating_add(column_gap);
-            }
-            current_width = current_width.saturating_add(width);
+            occupied = if current.is_empty() { size } else { next };
             current.push(child);
         }
         if !current.is_empty() {
             lines.push(current);
         }
-
-        // Resolve each line's main-axis flexing before measuring cross sizes.
-        for line in &mut lines {
-            let count = line.len();
-            let gap_total = column_gap.saturating_mul(count.saturating_sub(1) as i32);
-            let occupied = line
-                .iter()
-                .map(|item| item.atomic.width.max(0))
-                .fold(gap_total, i32::saturating_add);
-            let free = limit.saturating_sub(occupied).max(0);
-            let total_grow: f64 = line.iter().map(|item| f64::from(item.grow)).sum();
-            if free > 0 && total_grow > 0.0 {
-                let mut granted = 0i32;
-                let last = line
-                    .iter()
-                    .rposition(|item| item.grow > 0.0 && item.node.is_some());
-                for (i, item) in line.iter_mut().enumerate() {
-                    if item.node.is_none() {
-                        continue;
-                    }
-                    if item.grow <= 0.0 {
-                        continue;
-                    }
-                    let extra = if Some(i) == last {
-                        free.saturating_sub(granted)
-                    } else {
-                        ((f64::from(free) * f64::from(item.grow) / total_grow).floor() as i32)
-                            .clamp(0, free.saturating_sub(granted))
-                    };
-                    granted = granted.saturating_add(extra);
-                    if extra > 0 {
-                        self.reflow_flex_item_to_outer_width(
-                            item,
-                            item.atomic.width.saturating_add(extra),
-                            limit,
-                        );
-                    }
-                }
-            }
-            if occupied > limit {
-                // CSS flex-shrink distributes negative free space by each
-                // item's shrink factor multiplied by its initial base width.
-                // Redistribute any amount blocked by min-width to remaining
-                // eligible items rather than allowing overlap silently.
-                let mut widths: Vec<i32> =
-                    line.iter().map(|item| item.atomic.width.max(0)).collect();
-                let minimums: Vec<i32> = line
-                    .iter()
-                    .map(|item| {
-                        if item.node.is_none() {
-                            return item.atomic.width.max(0);
-                        }
-                        let mut zero = flex_item_zero_auto_margins(item.style);
-                        zero.width = Some(LengthPercentage::Px(0.0));
-                        let metrics = resolve_block_horizontal(zero, limit);
-                        metrics
-                            .margin_left
-                            .saturating_add(metrics.border_width)
-                            .saturating_add(metrics.margin_right)
-                            .max(0)
-                    })
-                    .collect();
-                let weights: Vec<f64> = line
-                    .iter()
-                    .map(|item| {
-                        if item.node.is_some() {
-                            f64::from(item.shrink) * f64::from(item.atomic.width.max(0))
-                        } else {
-                            0.0
-                        }
-                    })
-                    .collect();
-                let mut deficit = occupied.saturating_sub(limit);
-                for _ in 0..line.len() {
-                    if deficit == 0 {
-                        break;
-                    }
-                    let eligible: Vec<bool> = (0..line.len())
-                        .map(|i| weights[i] > 0.0 && widths[i] > minimums[i])
-                        .collect();
-                    let total: f64 = (0..line.len())
-                        .filter(|&i| eligible[i])
-                        .map(|i| weights[i])
-                        .sum();
-                    if total <= 0.0 {
-                        break;
-                    }
-                    let last = (0..line.len()).rfind(|&i| eligible[i]);
-                    let mut reduced = 0i32;
-                    for i in 0..line.len() {
-                        if !eligible[i] {
-                            continue;
-                        }
-                        let share = if Some(i) == last {
-                            deficit.saturating_sub(reduced)
-                        } else {
-                            ((f64::from(deficit) * weights[i] / total).floor() as i32)
-                                .clamp(0, deficit.saturating_sub(reduced))
-                        };
-                        let actual = share.min(widths[i].saturating_sub(minimums[i]));
-                        widths[i] = widths[i].saturating_sub(actual);
-                        reduced = reduced.saturating_add(actual);
-                    }
-                    if reduced == 0 {
-                        break;
-                    }
-                    deficit = deficit.saturating_sub(reduced);
-                }
-                for (item, width) in line.iter_mut().zip(widths) {
-                    if item.node.is_some() && width != item.atomic.width {
-                        self.reflow_flex_item_to_outer_width(item, width, limit);
-                    }
-                }
+        let limit = main_limit.unwrap_or(occupied);
+        if main_limit.is_some() {
+            for line in &mut lines {
+                self.resolve_flex_line(line, limit, main_gap, constraints);
             }
         }
         let line_count = lines.len();
-        let natural_heights: Vec<i32> = lines
+        let natural_sizes: Vec<i32> = lines
             .iter()
-            .map(|line| {
-                line.iter()
-                    .map(|item| item.atomic.height)
-                    .max()
-                    .unwrap_or(0)
-            })
+            .map(|line| line.iter().map(|item| cross.size(item)).max().unwrap_or(0))
             .collect();
-        let gaps = row_gap.saturating_mul(line_count.saturating_sub(1) as i32);
-        let natural_height = natural_heights
+        let gaps = cross_gap.saturating_mul(line_count.saturating_sub(1) as i32);
+        let natural_cross = natural_sizes
             .iter()
             .copied()
             .fold(gaps, i32::saturating_add);
-        let available_cross = if style.flex_wrap != FlexWrap::NoWrap {
-            definite_height.map_or(0, |height| height.saturating_sub(natural_height))
+        let available_cross = if wrap {
+            cross_limit.map_or(0, |size| size.saturating_sub(natural_cross))
         } else {
             0
         };
-        let mut y = 0i32;
+        let mut cross_cursor = 0i32;
+        let mut main_extent = 0i32;
         for (line_index, line) in lines.into_iter().enumerate() {
             if line_index > 0 {
-                y = y.saturating_add(row_gap);
+                cross_cursor = cross_cursor.saturating_add(cross_gap);
             }
             let count = line.len();
-            let gap_total = column_gap.saturating_mul(count.saturating_sub(1) as i32);
+            let gap_total = main_gap.saturating_mul(count.saturating_sub(1) as i32);
             let used = line
                 .iter()
-                .map(|item| item.atomic.width.max(0))
+                .map(|item| main.size(item))
                 .fold(gap_total, i32::saturating_add);
             let remaining = limit.saturating_sub(used).max(0);
             let auto_margin_count = line
                 .iter()
-                .filter(|item| item.node.is_some())
                 .map(|item| {
-                    usize::from(item.style.margin.left == MarginValue::Auto)
-                        + usize::from(item.style.margin.right == MarginValue::Auto)
+                    let (before, after) = main.auto_margins(item, main_reversed);
+                    usize::from(before) + usize::from(after)
                 })
                 .sum::<usize>();
             let mut allocated_margins = 0usize;
             let justify_free = if auto_margin_count > 0 { 0 } else { remaining };
-            let mut x = 0i32;
-            let natural_line_height = natural_heights[line_index];
+            let mut main_cursor = 0i32;
+            let natural_line_size = natural_sizes[line_index];
             let positive_free = i64::from(available_cross.max(0));
             let stretch = if style.align_content == AlignContent::Stretch && line_count > 0 {
                 (positive_free * (line_index + 1) as i64 / line_count as i64
@@ -2369,20 +2405,16 @@ impl<'a> Context<'a, '_> {
             } else {
                 0
             };
-            let line_height = if style.flex_wrap == FlexWrap::NoWrap {
-                definite_height.unwrap_or(natural_line_height)
+            let line_size = if !wrap {
+                cross_limit.unwrap_or(natural_line_size)
             } else {
-                natural_line_height.saturating_add(stretch)
+                natural_line_size.saturating_add(stretch)
             };
-            let distribution_offset = if style.flex_wrap != FlexWrap::NoWrap {
+            let distribution_offset = if wrap {
                 match style.align_content {
                     AlignContent::End => available_cross,
-                    AlignContent::PhysicalStart if style.flex_wrap == FlexWrap::WrapReverse => {
-                        available_cross
-                    }
-                    AlignContent::PhysicalEnd if style.flex_wrap != FlexWrap::WrapReverse => {
-                        available_cross
-                    }
+                    AlignContent::PhysicalStart if wrap_reverse => available_cross,
+                    AlignContent::PhysicalEnd if !wrap_reverse => available_cross,
                     AlignContent::Center => available_cross / 2,
                     AlignContent::SpaceBetween if available_cross > 0 && line_count > 1 => {
                         (positive_free * line_index as i64 / (line_count - 1) as i64) as i32
@@ -2406,62 +2438,77 @@ impl<'a> Context<'a, '_> {
                 } else {
                     style.align_items
                 };
-                let top_auto = child.node.is_some() && child.style.margin.top == MarginValue::Auto;
-                let bottom_auto =
-                    child.node.is_some() && child.style.margin.bottom == MarginValue::Auto;
+                let (cross_before, cross_after) = cross.auto_margins(&child, cross_reversed);
                 if align == AlignItems::Stretch
-                    && !top_auto
-                    && !bottom_auto
-                    && child.style.height.is_none()
+                    && !cross_before
+                    && !cross_after
                     && child.node.is_some()
                 {
-                    self.stretch_flex_item_to_outer_height(&mut child, line_height, limit);
+                    match cross {
+                        FlexAxis::Vertical if child.style.height.is_none() => {
+                            self.reflow_flex_item_to_outer_height(
+                                &mut child,
+                                line_size,
+                                constraints,
+                            );
+                        }
+                        FlexAxis::Horizontal
+                            if child.style.width.is_none()
+                                && wrap
+                                && !intrinsic
+                                && child.atomic.width != line_size =>
+                        {
+                            self.reflow_flex_item_to_outer_width(
+                                &mut child,
+                                line_size,
+                                constraints,
+                            );
+                        }
+                        _ => {}
+                    }
                 }
-                let free_cross = line_height.saturating_sub(child.atomic.height);
-                let reversed = style.flex_wrap == FlexWrap::WrapReverse;
-                let cross_offset = if top_auto || bottom_auto {
-                    if top_auto && bottom_auto {
-                        free_cross.max(0) / 2
-                    } else if top_auto != reversed {
-                        free_cross.max(0)
-                    } else {
-                        0
+                let free_cross = line_size.saturating_sub(cross.size(&child));
+                let cross_offset = if cross_before || cross_after {
+                    match (cross_before, cross_after) {
+                        (true, true) => free_cross.max(0) / 2,
+                        (true, false) => free_cross.max(0),
+                        _ => 0,
                     }
                 } else {
                     match align {
                         AlignItems::End => free_cross,
-                        AlignItems::PhysicalStart if reversed => free_cross,
-                        AlignItems::PhysicalEnd if !reversed => free_cross,
+                        AlignItems::PhysicalStart if wrap_reverse => free_cross,
+                        AlignItems::PhysicalEnd if !wrap_reverse => free_cross,
                         AlignItems::Center => free_cross / 2,
                         _ => 0,
                     }
                 };
                 if i > 0 {
-                    x = x.saturating_add(column_gap);
+                    main_cursor = main_cursor.saturating_add(main_gap);
                 }
-                let left_auto =
-                    child.node.is_some() && child.style.margin.left == MarginValue::Auto;
-                let right_auto =
-                    child.node.is_some() && child.style.margin.right == MarginValue::Auto;
-                let (before_auto, after_auto) = if main_reversed {
-                    (right_auto, left_auto)
-                } else {
-                    (left_auto, right_auto)
-                };
+                let (before_auto, after_auto) = main.auto_margins(&child, main_reversed);
                 let share = |index: usize| -> i32 {
                     let free = i64::from(remaining);
                     (free * (index + 1) as i64 / auto_margin_count as i64
                         - free * index as i64 / auto_margin_count as i64) as i32
                 };
                 if before_auto {
-                    x = x.saturating_add(share(allocated_margins));
+                    main_cursor = main_cursor.saturating_add(share(allocated_margins));
                     allocated_margins += 1;
                 }
                 let offset = match style.justify_content {
                     JustifyContent::Start => 0,
                     JustifyContent::End => justify_free,
-                    JustifyContent::InlineStart if main_reversed != inline_reversed => justify_free,
-                    JustifyContent::InlineEnd if main_reversed == inline_reversed => justify_free,
+                    JustifyContent::InlineStart if reverse => justify_free,
+                    JustifyContent::InlineEnd if !reverse => justify_free,
+                    // Both physical keywords fall back to logical start in a column.
+                    JustifyContent::Left | JustifyContent::Right if column => {
+                        if reverse {
+                            justify_free
+                        } else {
+                            0
+                        }
+                    }
                     JustifyContent::Left if main_reversed => justify_free,
                     JustifyContent::Right if !main_reversed => justify_free,
                     JustifyContent::Center => justify_free / 2,
@@ -2476,67 +2523,165 @@ impl<'a> Context<'a, '_> {
                     }
                     _ => 0,
                 };
-                let width = child.atomic.width.max(0);
-                let logical_y = y
+                let size = main.size(&child);
+                let mut cross_pos = cross_cursor
                     .saturating_add(distribution_offset)
                     .saturating_add(cross_offset);
-                let child_y = if reversed {
-                    definite_height
-                        .unwrap_or(natural_height)
-                        .saturating_sub(logical_y)
-                        .saturating_sub(child.atomic.height)
-                } else {
-                    logical_y
-                };
-                let logical_x = x.saturating_add(offset);
-                let child_x = if main_reversed {
-                    limit.saturating_sub(logical_x).saturating_sub(width)
-                } else {
-                    logical_x
-                };
-                append_atomic(&mut row, child.atomic, child_x, child_y);
-                x = x.saturating_add(width);
+                if cross_reversed {
+                    cross_pos = cross_limit
+                        .unwrap_or(natural_cross)
+                        .saturating_sub(cross_pos)
+                        .saturating_sub(cross.size(&child));
+                }
+                let mut main_pos = main_cursor.saturating_add(offset);
+                if main_reversed {
+                    main_pos = limit.saturating_sub(main_pos).saturating_sub(size);
+                }
+                let (x, y) = main.orient(main_pos, cross_pos);
+                append_atomic(&mut output, child.atomic, x, y);
+                main_cursor = main_cursor.saturating_add(size);
                 if after_auto {
-                    x = x.saturating_add(share(allocated_margins));
+                    main_cursor = main_cursor.saturating_add(share(allocated_margins));
                     allocated_margins += 1;
                 }
-                row.width = row.width.max(x.saturating_add(offset));
+                main_extent = main_extent.max(main_cursor.saturating_add(offset));
             }
-            y = y.saturating_add(line_height);
+            cross_cursor = cross_cursor.saturating_add(line_size);
         }
-        row.height = y;
-        row.baseline = y;
-        row
+        (output.width, output.height) = main.orient(main_extent, cross_cursor);
+        output.baseline = output.height;
+        output
     }
 
-    /// Re-layout auto-height items at the assigned line height, preserving
-    /// their width after flex growth/shrink and resolving border-box extras.
-    fn stretch_flex_item_to_outer_height(
+    /// Resolve flexible lengths before measuring line cross sizes.
+    fn resolve_flex_line(
+        &mut self,
+        line: &mut [FlexItem<'a>],
+        limit: i32,
+        main_gap: i32,
+        constraints: FlexConstraints,
+    ) {
+        let main = constraints.main;
+        let count = line.len();
+        let gap_total = main_gap.saturating_mul(count.saturating_sub(1) as i32);
+        let occupied = line
+            .iter()
+            .map(|item| main.size(item))
+            .fold(gap_total, i32::saturating_add);
+        let free = limit.saturating_sub(occupied).max(0);
+        let total_grow: f64 = line.iter().map(|item| f64::from(item.grow)).sum();
+        if free > 0 && total_grow > 0.0 {
+            let mut granted = 0i32;
+            let last = line
+                .iter()
+                .rposition(|item| item.grow > 0.0 && item.node.is_some());
+            for (i, item) in line.iter_mut().enumerate() {
+                if item.node.is_none() {
+                    continue;
+                }
+                if item.grow <= 0.0 {
+                    continue;
+                }
+                let extra = if Some(i) == last {
+                    free.saturating_sub(granted)
+                } else {
+                    ((f64::from(free) * f64::from(item.grow) / total_grow).floor() as i32)
+                        .clamp(0, free.saturating_sub(granted))
+                };
+                granted = granted.saturating_add(extra);
+                if extra > 0 {
+                    self.reflow_flex_main(item, main.size(item).saturating_add(extra), constraints);
+                }
+            }
+        }
+        if occupied > limit {
+            // CSS flex-shrink distributes negative free space by each
+            // item's shrink factor multiplied by its initial base size.
+            // Redistribute any amount blocked by minimum sizes to remaining
+            // eligible items rather than allowing overlap silently.
+            let mut sizes: Vec<i32> = line.iter().map(|item| main.size(item)).collect();
+            let minimums: Vec<i32> = line
+                .iter()
+                .map(|item| constraints.minimum_main_size(item))
+                .collect();
+            let weights: Vec<f64> = line
+                .iter()
+                .map(|item| {
+                    if item.node.is_some() {
+                        f64::from(item.shrink) * f64::from(main.size(item))
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let mut deficit = occupied.saturating_sub(limit);
+            for _ in 0..line.len() {
+                if deficit == 0 {
+                    break;
+                }
+                let eligible: Vec<bool> = (0..line.len())
+                    .map(|i| weights[i] > 0.0 && sizes[i] > minimums[i])
+                    .collect();
+                let total: f64 = (0..line.len())
+                    .filter(|&i| eligible[i])
+                    .map(|i| weights[i])
+                    .sum();
+                if total <= 0.0 {
+                    break;
+                }
+                let last = (0..line.len()).rfind(|&i| eligible[i]);
+                let mut reduced = 0i32;
+                for i in 0..line.len() {
+                    if !eligible[i] {
+                        continue;
+                    }
+                    let share = if Some(i) == last {
+                        deficit.saturating_sub(reduced)
+                    } else {
+                        ((f64::from(deficit) * weights[i] / total).floor() as i32)
+                            .clamp(0, deficit.saturating_sub(reduced))
+                    };
+                    let actual = share.min(sizes[i].saturating_sub(minimums[i]));
+                    sizes[i] = sizes[i].saturating_sub(actual);
+                    reduced = reduced.saturating_add(actual);
+                }
+                if reduced == 0 {
+                    break;
+                }
+                deficit = deficit.saturating_sub(reduced);
+            }
+            for (item, size) in line.iter_mut().zip(sizes) {
+                if item.node.is_some() && size != main.size(item) {
+                    self.reflow_flex_main(item, size, constraints);
+                }
+            }
+        }
+    }
+
+    fn reflow_flex_main(
+        &mut self,
+        item: &mut FlexItem<'a>,
+        size: i32,
+        constraints: FlexConstraints,
+    ) {
+        match constraints.main {
+            FlexAxis::Horizontal => self.reflow_flex_item_to_outer_width(item, size, constraints),
+            FlexAxis::Vertical => self.reflow_flex_item_to_outer_height(item, size, constraints),
+        }
+    }
+
+    /// Keep the measured width when flexing a column or stretching a row.
+    fn reflow_flex_item_to_outer_height(
         &mut self,
         item: &mut FlexItem<'a>,
         outer_height: i32,
-        containing_width: i32,
+        constraints: FlexConstraints,
     ) {
         let Some(node) = item.node else { return };
+        let containing_width = constraints.width;
         let mut resized = flex_item_zero_auto_margins(item.style);
         let metrics = resolve_block_horizontal(resized, containing_width);
-        let horizontal_extras = metrics
-            .padding
-            .left
-            .saturating_add(metrics.padding.right)
-            .saturating_add(metrics.border.left.width)
-            .saturating_add(metrics.border.right.width);
-        let content_width = item
-            .atomic
-            .width
-            .saturating_sub(metrics.margin_left)
-            .saturating_sub(metrics.margin_right)
-            .saturating_sub(horizontal_extras)
-            .max(0);
-        resized.width = Some(LengthPercentage::Px(match resized.box_sizing {
-            BoxSizing::BorderBox => content_width.saturating_add(horizontal_extras),
-            BoxSizing::ContentBox => content_width,
-        } as f32));
+        resized.width = Some(metrics.flex_width(resized.box_sizing, item.atomic.width));
         let margins = resolve_vertical_margin(resized.margin.top, containing_width).saturating_add(
             resolve_vertical_margin(resized.margin.bottom, containing_width),
         );
@@ -2552,7 +2697,9 @@ impl<'a> Context<'a, '_> {
             BoxSizing::ContentBox => border_height.saturating_sub(vertical_extras).max(0),
         };
         resized.height = Some(LengthPercentage::Px(specified_height as f32));
-        item.atomic = self.flex_element_atomic(node, item.href, resized, containing_width);
+        // A later stretch across a wrapped column must keep its flexed height.
+        item.style.height = resized.height;
+        item.atomic = self.flex_element_atomic(node, item.href, resized, constraints);
     }
 
     /// Convert an assigned outer flex width back into a content/border
@@ -2561,31 +2708,14 @@ impl<'a> Context<'a, '_> {
         &mut self,
         item: &mut FlexItem<'a>,
         outer_width: i32,
-        containing_width: i32,
+        constraints: FlexConstraints,
     ) {
         let Some(node) = item.node else { return };
-        let mut zero = flex_item_zero_auto_margins(item.style);
-        zero.width = Some(LengthPercentage::Px(0.0));
-        let metrics = resolve_block_horizontal(zero, containing_width);
-        let extras = metrics
-            .padding
-            .left
-            .saturating_add(metrics.padding.right)
-            .saturating_add(metrics.border.left.width)
-            .saturating_add(metrics.border.right.width);
-        let content = outer_width
-            .saturating_sub(metrics.margin_left)
-            .saturating_sub(metrics.margin_right)
-            .saturating_sub(extras)
-            .clamp(0, 100_000);
-        let specified = if item.style.box_sizing == BoxSizing::BorderBox {
-            content.saturating_add(extras)
-        } else {
-            content
-        };
+        let containing_width = constraints.width;
         let mut resized = flex_item_zero_auto_margins(item.style);
-        resized.width = Some(LengthPercentage::Px(specified as f32));
-        item.atomic = self.flex_element_atomic(node, item.href, resized, containing_width);
+        let metrics = resolve_block_horizontal(resized, containing_width);
+        resized.width = Some(metrics.flex_width(resized.box_sizing, outer_width));
+        item.atomic = self.flex_element_atomic(node, item.href, resized, constraints);
     }
 
     fn collect_flex_nodes(
@@ -2593,7 +2723,7 @@ impl<'a> Context<'a, '_> {
         nodes: &[NodeId],
         href: Option<&'a str>,
         inherited: Style,
-        containing_width: i32,
+        constraints: FlexConstraints,
         pending: &mut Vec<Item<'a>>,
         output: &mut Vec<FlexItem<'a>>,
     ) {
@@ -2627,27 +2757,26 @@ impl<'a> Context<'a, '_> {
                             &children,
                             current_href,
                             current,
-                            containing_width,
+                            constraints,
                             pending,
                             output,
                         );
                     } else {
-                        self.flush_anonymous_flex_item(pending, inherited, output);
-                        // flex-basis overrides CSS width during initial item sizing.
+                        self.flush_anonymous_flex_item(pending, inherited, constraints, output);
+                        // Keep the container's axis across display:contents wrappers.
                         let mut base_style = current;
                         if let Some(basis) = current.flex_basis {
-                            base_style.width = Some(basis);
+                            match constraints.main {
+                                FlexAxis::Horizontal => base_style.width = Some(basis),
+                                FlexAxis::Vertical => base_style.height = Some(basis),
+                            }
                         }
-                        let atomic = self.flex_element_atomic(
-                            *id,
-                            current_href,
-                            base_style,
-                            containing_width,
-                        );
+                        let atomic =
+                            self.flex_element_atomic(*id, current_href, base_style, constraints);
                         output.push(FlexItem {
                             atomic,
                             node: Some(*id),
-                            style: current,
+                            style: base_style,
                             href: current_href,
                             grow: current.flex_grow,
                             shrink: current.flex_shrink,
@@ -2660,7 +2789,7 @@ impl<'a> Context<'a, '_> {
                         &children,
                         href,
                         inherited,
-                        containing_width,
+                        constraints,
                         pending,
                         output,
                     );
@@ -2674,6 +2803,7 @@ impl<'a> Context<'a, '_> {
         &mut self,
         items: &mut Vec<Item<'a>>,
         style: Style,
+        constraints: FlexConstraints,
         output: &mut Vec<FlexItem<'a>>,
     ) {
         if items.is_empty() {
@@ -2687,7 +2817,10 @@ impl<'a> Context<'a, '_> {
             style.text_align,
             0,
             0,
-            1_000_000,
+            match constraints.main {
+                FlexAxis::Horizontal => 1_000_000,
+                FlexAxis::Vertical => constraints.width,
+            },
         )
         .layout(std::mem::take(items));
         if lines.text_boxes.is_empty()
@@ -2740,20 +2873,40 @@ impl<'a> Context<'a, '_> {
         id: NodeId,
         href: Option<&'a str>,
         mut style: Style,
-        containing_width: i32,
+        constraints: FlexConstraints,
     ) -> InlineAtomic {
+        let containing_width = constraints.width;
+        let display = self.document.element(id).map_or(Display::Block, |element| {
+            self.element_display(id, &element.tag_name)
+        });
+        let stretch = constraints.stretches_width(style);
         style = flex_item_zero_auto_margins(style);
-        if style.width.is_none() {
+        if style.width.is_none() && !stretch {
             let mut text = String::new();
             for child in self.document.children(id) {
                 self.collect_table_intrinsic_text(*child, &mut text);
             }
-            let preferred_text = self.measure_table_intrinsic_text(&text, style.inline).1;
+            let (minimum, mut preferred_text) =
+                self.measure_table_intrinsic_text(&text, style.inline);
+            let metrics = resolve_block_horizontal(style, containing_width);
+            if constraints.main == FlexAxis::Vertical {
+                preferred_text = preferred_text.min(metrics.content_width).max(minimum);
+            }
             let preferred_image =
                 self.table_intrinsic_image_width(id, style, containing_width.max(1));
-            style.width = Some(LengthPercentage::Px(
-                preferred_text.max(preferred_image).max(1) as f32,
-            ));
+            // Include explicit child widths without recursively laying out a
+            // nested column just to estimate its intrinsic width.
+            let child_width = if matches!(display, Display::Flex | Display::InlineFlex)
+                && matches!(
+                    style.flex_direction,
+                    FlexDirection::Column | FlexDirection::ColumnReverse
+                ) {
+                self.table_cell_explicit_descendant_width(&TableCellSource::Element(id))
+            } else {
+                0
+            };
+            let preferred = preferred_text.max(preferred_image).max(child_width).max(1);
+            style.width = Some(metrics.specified_width(style.box_sizing, preferred));
         }
 
         let used = resolve_block_horizontal(style, containing_width);
@@ -2780,7 +2933,7 @@ impl<'a> Context<'a, '_> {
             y: 0,
             pending_margin: None,
             positioning_stack: Vec::new(),
-            flow_height_stack: vec![None],
+            flow_height_stack: vec![constraints.height],
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
@@ -2796,12 +2949,6 @@ impl<'a> Context<'a, '_> {
             scroll_containers: Vec::new(),
         };
 
-        let display = local
-            .document
-            .element(id)
-            .map_or(Display::Block, |element| {
-                local.element_display(id, &element.tag_name)
-            });
         if matches!(display, Display::Table | Display::InlineTable) {
             local.table(id, style, 0, containing_width.max(1));
         } else {

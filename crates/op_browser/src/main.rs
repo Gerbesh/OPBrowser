@@ -1062,6 +1062,52 @@ mod overflow_tests {
     }
 
     #[test]
+    fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels() {
+        let engine = Engine::new();
+        for (direction, justify, red_y, blue_y) in [
+            ("column", "center", 20, 60),
+            ("column-reverse", "flex-start", 70, 40),
+        ] {
+            let html = format!(
+                "<body style='margin:0'><div style='display:flex;flex-direction:{direction};\
+                 justify-content:{justify};direction:rtl;align-items:flex-start;row-gap:10px;column-gap:24px;\
+                 width:100px;height:100px;background:#00f000'>\
+                 <div style='width:20px;height:30px;background:#f00000'></div>\
+                 <div style='width:40px;height:20px;background:#0000f0'></div></div></body>"
+            );
+            let page = engine.render_html(&html, 240, 140);
+            let (left, top) = page
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    op_paint::PaintCommand::FillRect { x, y, color, .. }
+                        if (color.r, color.g, color.b) == (0, 240, 0) =>
+                    {
+                        Some((*x, *y))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let pixels = op_platform_win::render_display_list_to_bgra(&page, 240, 140).unwrap();
+            let pixel = |x, y| rgb_at(&pixels, 240, left + x, top + y);
+            for y in 0..100 {
+                let expected = if (red_y..red_y + 30).contains(&y) {
+                    (240, 0, 0)
+                } else if (blue_y..blue_y + 20).contains(&y) {
+                    (0, 0, 240)
+                } else {
+                    (0, 240, 0)
+                };
+                assert_eq!(pixel(90, y), expected, "{direction} at y={y}");
+            }
+            assert_eq!(pixel(79, red_y), (0, 240, 0));
+            assert_eq!(pixel(80, red_y), (240, 0, 0));
+            assert_eq!(pixel(59, blue_y), (0, 240, 0));
+            assert_eq!(pixel(60, blue_y), (0, 0, 240));
+        }
+    }
+
+    #[test]
     fn flex_row_reverse_paints_from_the_right() {
         let page = Engine::new().render_html(
             "<body style='margin:0'><div style='display:flex;flex-direction:row-reverse;width:100px'>\

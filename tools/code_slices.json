@@ -2,16 +2,32 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S139",
+      "title": "Flex columns and independent gaps to native Windows pixels",
+      "status": "Column and column-reverse cascade, sizing, wrapping, RTL, auto margins and GDI pixels tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_flex_direction"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn resolve_flex_gap"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "struct FlexConstraints"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn resolve_flex_line"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn reflow_flex_item_to_outer_height"},
+        {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_column_wrap_orders_items_before_sizing_each_line"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels"}
+      ],
+      "limitation": "Horizontal writing mode only. Percentage gaps, baselines and full intrinsic sizing remain open."
+    },
+    {
       "id": "S138",
       "title": "Flex row auto margins to native pixels",
       "status": "Multiple margins, flex growth, overflow, wrapping, RTL and Windows pixels tested",
       "steps": [
         {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_item_zero_auto_margins"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_row_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_row_auto_margins_consume_free_space_after_growth"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_auto_margin_pushes_item_to_edge_in_native_pixels"}
       ],
-      "limitation": "Row direction only; column flex and full flex sizing remain incomplete."
+      "limitation": "This slice tests horizontal auto margins. S139 covers the column path."
     },
     {
       "id": "S137",
@@ -20,11 +36,11 @@
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_flex_direction"},
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_justify_content"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_row_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_row_reverse_respects_rtl_and_justify_edges"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_row_reverse_paints_from_the_right"}
       ],
-      "limitation": "Column flex, main-axis auto margins, vertical writing and complete flex sizing remain incomplete."
+      "limitation": "Vertical writing modes and complete flex sizing remain open."
     },
     {
       "id": "S136",
@@ -32,12 +48,12 @@
       "status": "CSS cascade, stable wrapped layout, DOM order and native pixels tested",
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_order"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_row_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_order_is_stable_and_applied_before_wrapping"},
         {"path": "crates/op_engine/tests/scripts.rs", "symbol": "fn flex_order_changes_visual_order_without_reordering_dom_children"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_order_changes_native_pixel_positions"}
       ],
-      "limitation": "Row flex only; positioned stacking-context ordering and full flex sizing remain incomplete."
+      "limitation": "Positioned stacking-context ordering and full flex sizing remain open."
     },
     {
       "id": "S135",
@@ -45,11 +61,11 @@
       "status": "CSS cascade, alignment, auto margins, natural heights and Windows pixels tested",
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_flex_wrap"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_row_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_wrap_reverse_paints_rows_bottom_to_top"}
       ],
-      "limitation": "Horizontal writing mode and row direction only; baseline, column flex and full sizing remain incomplete."
+      "limitation": "The pixel test covers horizontal writing mode. S139 exercises wrapped columns."
     },
     {
       "id": "S134",
@@ -57,12 +73,12 @@
       "status": "CSS cascade, seven line distributions, overflow fallbacks and native pixels tested",
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_align_content"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_row_atomic"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn stretch_flex_item_to_outer_height"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn reflow_flex_item_to_outer_height"},
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_align_content_stretches_wrapped_lines_in_native_pixels"}
       ],
-      "limitation": "No baseline, wrap-reverse, vertical writing modes, min/max-only cross sizing or full flex sizing."
+      "limitation": "Baseline alignment and min/max-only cross sizing remain open."
     },
     {
       "id": "S133",
@@ -71,12 +87,12 @@
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_align_items"},
         {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_align_self"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_row_atomic"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn stretch_flex_item_to_outer_height"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn reflow_flex_item_to_outer_height"},
         {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_margin"},
         {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_cross_alignment_and_stretch_paint_native_pixels"}
       ],
-      "limitation": "No baseline alignment, align-content, wrapped line distribution for definite-height containers, flex column/order or complete flex sizing."
+      "limitation": "This slice tests row cross sizing. Baseline alignment remains open."
     },
     {
       "id": "S132",
@@ -623,15 +639,15 @@
     {
       "id": "S55",
       "title": "Original flex basis, weighted shrinking and shorthand to native pixels",
-      "status": "R2c row-only flex-shrink, flex-basis, shorthand cascade and min-width redistribution",
+      "status": "R2c row flex-shrink, flex-basis, shorthand cascade and min-width redistribution",
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "parse_flex_shorthand"},
         {"path": "crates/op_css/src/computed.rs", "symbol": "parse_flex_basis"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "flex_row_atomic"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "reflow_flex_item_to_outer_width"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn reflow_flex_item_to_outer_width"},
         {"path": "crates/op_platform_win/src/lib.rs", "symbol": "render_display_list_to_bgra"}
       ],
-      "limitation": "Horizontal row flex only, no full automatic min-content, column direction, cross-axis alignment/order, Grid or complete Flexbox conformance."
+      "limitation": "The shrink weights use outer sizes. Automatic minimum sizes and intrinsic constraints remain approximate."
     },
     {
       "id": "S54",
@@ -640,11 +656,11 @@
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "parse_flex_grow"},
         {"path": "crates/op_css/src/computed.rs", "symbol": "parse_justify_content"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "flex_row_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
         {"path": "crates/op_paint/src/lib.rs", "symbol": "build_display_list"},
         {"path": "crates/op_platform_win/src/lib.rs", "symbol": "render_display_list_to_bgra"}
       ],
-      "limitation": "Positive growth and row-direction alignment only; no shrink/basis/shorthand/vertical alignment/direction/order/full min-content."
+      "limitation": "Coverage here focuses on positive growth and row justification. See S139 for column sizing."
     },
     {
       "id": "S53",
@@ -653,11 +669,11 @@
       "steps": [
         {"path": "crates/op_css/src/computed.rs", "symbol": "parse_flex_wrap"},
         {"path": "crates/op_css/src/computed.rs", "symbol": "parse_flex_gap"},
-        {"path": "crates/op_layout/src/flow.rs", "symbol": "flex_row_atomic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
         {"path": "crates/op_paint/src/lib.rs", "symbol": "build_display_list"},
         {"path": "crates/op_platform_win/src/lib.rs", "symbol": "render_display_list_to_bgra"}
       ],
-      "limitation": "Intrinsic-width row flex only; no grow/shrink, direction, item order, alignment, percent gap, Grid or general Flexbox conformance."
+      "limitation": "Percentage gaps and complete intrinsic sizing remain open."
     },
     {
       "id": "S52",

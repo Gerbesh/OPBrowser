@@ -1,22 +1,10 @@
 # Current Project Status
 
-Row flex main-axis auto margins now absorb remaining line space after flexible sizing, including RTL and row-reverse. Flex columns and full sizing remain open.
+## Flexbox in horizontal writing mode (12 December 2026)
 
+Rows and columns support both directions, stable item order, wrapping and reverse wrapping. Items share space through growth, shrinkage, automatic margins and alignment. The layout engine uses the cascade to resolve `gap`, `row-gap` and `column-gap` per axis.
 
-Row Flexbox supports `row-reverse` and RTL-aware main-axis placement. Column direction, main-axis auto margins and full Flexbox compliance remain open.
-
-
-Row Flexbox now applies stable `order` before wrapping, without reordering the DOM. Positioned stacking-context ordering and column flex remain open.
-
-
-Row Flexbox supports reverse wrapping with cross-axis alignment and auto margins in the current horizontal writing mode. Column flex, baseline alignment and full Flexbox remain incomplete.
-
-
-Wrapped row Flexbox supports a bounded `align-content` subset, including distribution and default stretch within a definite-height container. Baseline, wrap-reverse, column direction and general Flexbox compliance remain open.
-
-
-Row Flexbox now supports a bounded cross-axis alignment subset, including start/end/center/stretch, per-item overrides and cross-axis auto margins. Multi-line `align-content`, baseline alignment and column direction remain open; no real-site visual acceptance is claimed.
-
+The [box model guide](CSS-Box-Model.md) includes an offline example. CSS, geometry and native Windows pixel tests cover the supported subset. Baselines, percentage gaps, full intrinsic sizing and vertical writing modes remain open.
 
 The performance clock for loaded documents starts before document loading, so fetch time is included. This does not yet provide `performance.timing.responseStart` or complete Navigation Timing.
 

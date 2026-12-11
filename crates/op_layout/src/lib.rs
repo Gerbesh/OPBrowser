@@ -2308,6 +2308,181 @@ mod tests {
         assert_eq!(test.text_boxes, reference.text_boxes);
     }
 
+    mod flex_columns {
+        use super::*;
+
+        const RED: (u8, u8, u8) = (255, 0, 0);
+        const BLUE: (u8, u8, u8) = (0, 0, 255);
+        const LIME: (u8, u8, u8) = (0, 255, 0);
+
+        fn render(container: &str, items: &str) -> LayoutTree {
+            let html = format!(
+                "<body style='margin:0'><div style='display:flex;flex-direction:column;\
+                 width:120px;background:black;{container}'>{items}</div>\
+                 <div style='height:1px;background:#0f0'></div></body>"
+            );
+            let document = op_html::parse_document(&html);
+            let styles = op_css::collect_author_styles(&document);
+            let computed = op_css::compute_styles(&document, &styles.styles);
+            layout_document_with_computed_styles_and_metrics(
+                &document,
+                800,
+                &ImageResources::new(),
+                &computed,
+                &mut ApproximateTextMeasurer,
+            )
+        }
+
+        // Measure from the container's border box, independent of page insets.
+        fn rect(tree: &LayoutTree, rgb: (u8, u8, u8)) -> (i32, i32, i32, i32) {
+            let find = |rgb| {
+                tree.box_decorations
+                    .iter()
+                    .find(|d| (d.background.red, d.background.green, d.background.blue) == rgb)
+                    .unwrap()
+            };
+            let origin = find((0, 0, 0));
+            let d = find(rgb);
+            (d.x - origin.x, d.y - origin.y, d.width, d.height)
+        }
+
+        #[test]
+        fn flex_column_natural_height_includes_gaps_and_margins() {
+            let tree = render(
+                "flex-direction:column-reverse;flex-wrap:wrap;gap:7px 30px",
+                "<div style='height:20px;flex-grow:1;margin:3px 5px;background:red'></div>\
+                 <div style='height:15px;max-width:70px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, BLUE), (0, 0, 70, 15));
+            assert_eq!(rect(&tree, RED), (5, 25, 110, 20));
+            assert_eq!(rect(&tree, LIME).1, 48);
+        }
+
+        #[test]
+        fn flex_column_grows_from_percentage_basis_through_contents() {
+            let tree = render(
+                "height:200px;row-gap:10px",
+                "<div style='display:contents'>\
+                 <div style='flex-basis:25%;height:90px;flex-grow:1;width:40px;background:red'></div>\
+                 </div><div style='height:40%;flex-grow:2;background:blue'></div>",
+            );
+            // Bases 50 and 80 leave 60px to share after the 10px gap.
+            assert_eq!(rect(&tree, RED), (0, 0, 40, 70));
+            assert_eq!(rect(&tree, BLUE), (0, 80, 120, 120));
+        }
+
+        #[test]
+        fn flex_column_shrink_respects_border_box_minimum_and_margins() {
+            let tree = render(
+                "height:110px",
+                "<div style='box-sizing:border-box;height:80px;min-height:60px;\
+                 padding:5px;border:2px solid black;margin:5px;background:red'></div>\
+                 <div style='height:80px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, RED), (5, 5, 110, 60));
+            assert_eq!(rect(&tree, BLUE), (0, 70, 120, 40));
+        }
+
+        #[test]
+        fn flex_column_auto_margins_override_justification_and_alignment() {
+            let items = "<div style='width:20px;height:20px;margin-top:auto;margin-left:auto;background:red'></div>\
+                         <div style='width:40px;height:20px;margin-bottom:auto;align-self:center;background:blue'></div>";
+            let tree = render("height:120px;direction:rtl;justify-content:flex-end", items);
+            assert_eq!(rect(&tree, RED), (100, 40, 20, 20));
+            assert_eq!(rect(&tree, BLUE), (40, 60, 40, 20));
+            let reversed = render("height:120px;flex-direction:column-reverse", items);
+            assert_eq!(rect(&reversed, RED).1, 100);
+            assert_eq!(rect(&reversed, BLUE).1, 0);
+        }
+
+        #[test]
+        fn flex_column_reverse_separates_logical_and_flex_edges() {
+            for (justify, y) in [
+                ("start", 0),
+                ("end", 80),
+                ("flex-start", 80),
+                ("flex-end", 0),
+                ("left", 0),
+                ("right", 0),
+                ("center", 40),
+            ] {
+                let tree = render(
+                    &format!(
+                        "flex-direction:column-reverse;height:100px;justify-content:{justify}"
+                    ),
+                    "<div style='height:20px;background:red'></div>",
+                );
+                assert_eq!(rect(&tree, RED).1, y, "{justify}");
+            }
+        }
+
+        #[test]
+        fn flex_column_wrap_orders_items_before_sizing_each_line() {
+            for (direction, wrap, first, second) in [
+                ("ltr", "wrap", 0, 70),
+                ("rtl", "wrap", 70, 0),
+                ("ltr", "wrap-reverse", 70, 0),
+                ("rtl", "wrap-reverse", 0, 70),
+            ] {
+                let tree = render(
+                    &format!("direction:{direction};flex-wrap:{wrap};height:60px;gap:5px 20px"),
+                    "<div style='flex-basis:40px;flex-grow:1;background:red'></div>\
+                     <div style='order:-1;flex-basis:35px;flex-grow:1;background:blue'></div>",
+                );
+                assert_eq!(rect(&tree, BLUE), (first, 0, 50, 60));
+                assert_eq!(rect(&tree, RED), (second, 0, 50, 60));
+            }
+        }
+
+        #[test]
+        fn flex_column_measures_wrapped_text_at_stretched_width() {
+            let tree = render(
+                "width:65px;row-gap:6px",
+                "<div style='background:red'>one two three four five</div>\
+                 <div style='height:12px;background:blue'></div>",
+            );
+            let (_, _, w, h) = rect(&tree, RED);
+            assert_eq!(w, 65);
+            assert!(tree.text_boxes.last().unwrap().y > tree.text_boxes.first().unwrap().y);
+            assert_eq!(rect(&tree, BLUE), (0, h + 6, 65, 12));
+            assert_eq!(rect(&tree, LIME).1, h + 18);
+        }
+
+        #[test]
+        fn flex_column_as_row_item_reserves_width_for_its_children() {
+            let tree = render(
+                "flex-direction:row",
+                "<div style='display:flex;flex-direction:column;box-sizing:border-box;padding:5px'>\
+                    <div style='width:60px;height:20px;background:red'></div>\
+                 </div><div style='width:30px;height:10px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, RED), (5, 5, 60, 20));
+            assert_eq!(rect(&tree, BLUE), (70, 0, 30, 10));
+        }
+
+        #[test]
+        fn flex_column_inline_border_box_adds_padding_to_intrinsic_size() {
+            let tree = render(
+                "display:inline-flex;width:auto;box-sizing:border-box;padding:5px",
+                "<div style='width:60px;height:20px;background:red'></div>\
+                 <div style='height:15px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, (0, 0, 0)), (0, 0, 70, 45));
+            assert_eq!(rect(&tree, BLUE), (5, 25, 60, 15));
+        }
+
+        #[test]
+        fn flex_column_inline_size_uses_widest_item() {
+            let tree = render(
+                "display:inline-flex;width:auto",
+                "<div style='width:75px;height:20px;background:red'></div>\
+                 <div style='height:15px;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, RED), (0, 0, 75, 20));
+            assert_eq!(rect(&tree, BLUE), (0, 20, 75, 15));
+        }
+    }
+
     #[test]
     fn flex_row_auto_margins_consume_free_space_after_growth() {
         fn geometry(container: &str, first: &str, second: &str) -> [(i32, i32); 2] {

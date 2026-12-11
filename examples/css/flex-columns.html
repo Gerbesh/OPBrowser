@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OPBrowser - Flex columns</title>
+<style>
+body { margin: 0; background: #f1f3f6; color: #172e43; font-family: Arial; font-size: 16px; }
+main { margin: 32px; }
+.label { font-size: 13px; font-weight: bold; color: #116863; }
+h1 { font-size: 34px; margin: 8px 0 24px; }
+.examples { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.card { width: 228px; padding: 18px; background: white; }
+h2 { font-size: 20px; margin: 0 0 14px; }
+.stack { display: flex; flex-direction: column; height: 224px; row-gap: 10px; background: #edf1f4; }
+.item { padding: 13px; height: 24px; background: #b7e5dc; font-weight: bold; }
+.two { background: #bcd8f7; }
+.three { background: #ffd2ad; }
+.four { background: #d7cefa; }
+.push { margin-top: auto; }
+.reverse { flex-direction: column-reverse; justify-content: center; align-items: flex-end; }
+.reverse .one { width: 96px; }
+.reverse .two { width: 142px; }
+.reverse .three { width: 182px; }
+.wrap { flex-wrap: wrap; column-gap: 16px; }
+.wrap .item { width: 80px; flex-basis: 60px; flex-grow: 1; }
+p { margin: 16px 0 0; font-size: 15px; color: #42586c; }
+</style>
+</head>
+<body>
+<main>
+  <div class="label">OPBROWSER / FLEXBOX</div>
+  <h1>Vertical layouts</h1>
+  <div class="examples">
+    <div class="card">
+      <h2>Column</h2>
+      <div class="stack">
+        <div class="item one">01</div>
+        <div class="item two">02</div>
+        <div class="item three push">03</div>
+      </div>
+      <p>An automatic top margin pushes the last item down.</p>
+    </div>
+    <div class="card">
+      <h2>Column reverse</h2>
+      <div class="stack reverse">
+        <div class="item one">01</div>
+        <div class="item two">02</div>
+        <div class="item three">03</div>
+      </div>
+      <p>Items run from bottom to top and share a right edge.</p>
+    </div>
+    <div class="card">
+      <h2>Wrapped columns</h2>
+      <div class="stack wrap">
+        <div class="item one">01</div>
+        <div class="item two">02</div>
+        <div class="item three">03</div>
+        <div class="item four">04</div>
+      </div>
+      <p>Items grow in pairs with a 16px gap between columns.</p>
+    </div>
+  </div>
+</main>
+</body>
+</html>

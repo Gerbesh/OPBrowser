@@ -1,33 +1,42 @@
 # OPBrowser Code Slices
 
+## S139 - Flex columns and independent gaps to Windows pixels
+
+1. CSS resolves `flex-direction` and the winning gap for each axis.
+2. Layout collects items in stable order. In a column the main size is height, the item gap is `row-gap` and the line gap is `column-gap`. Definite height enables wrapping and percentage bases. Auto height uses the measured items and gaps.
+3. Each line resolves growth or shrinkage before sharing positive space among automatic margins. RTL flips the horizontal axis. `column-reverse` flips the vertical axis. The result feeds the existing display list and GDI renderer.
+4. Layout tests cover text reflow, nested columns, width constraints, ordering, auto margins and reversed wrapping. The native test samples all 100 vertical positions and the left edge of each right-aligned item in both directions. [Open the fixture](../examples/css/flex-columns.html).
+
+This slice covers horizontal writing mode. Percentage gaps, baseline alignment and complete intrinsic sizing remain open.
+
 ## Flex row automatic main-axis margins
 
-CSS margin auto -> computed item margins -> zero during flex sizing -> remaining line space shared across auto sides after flex grow/shrink -> direction-aware item positions -> normal paint and Windows pixels. Tests include multiple margins, RTL, reverse, overflow and wrapping. Flex columns and full sizing remain incomplete.
+CSS margin auto -> computed item margins -> zero during flex sizing -> remaining line space shared across auto sides after flex grow/shrink -> direction-aware item positions -> normal paint and Windows pixels. Tests include multiple margins, RTL, reverse, overflow and wrapping. S139 covers the column path.
 
 
 ## Flex row direction and justification
 
-CSS flex-direction, direction and justify-content cascade -> computed flex style -> row main-axis placement with RTL/reverse and distinct flex/inline/physical edges -> ordinary paint and native Windows pixels. Tests cover ordered wraps and direction combinations; column flex and main-axis auto margins remain incomplete.
+CSS flex-direction, direction and justify-content cascade -> computed flex style -> row main-axis placement with RTL/reverse and distinct flex/inline/physical edges -> ordinary paint and native Windows pixels. Tests cover ordered wraps and direction combinations.
 
 
 ## Flex item order to visual layout
 
-CSS `order` cascade -> computed integer -> stable sort of flattened row flex items -> line breaking and layout -> display list -> Windows pixels, with the original DOM still exposed to JavaScript. Tests cover ties, negative values, anonymous text, wraps and DOM order. Full stacking-context order and non-row flex remain incomplete.
+CSS `order` cascade -> computed integer -> stable sort of flattened row flex items -> line breaking and layout -> display list -> Windows pixels, with the original DOM still exposed to JavaScript. Tests cover ties, negative values, anonymous text, wraps and DOM order. Positioned stacking order remains incomplete.
 
 
 ## Reverse wrapped flex rows
 
-CSS `flex-wrap:wrap-reverse` and alignment values -> computed flex style -> row line sizing and cross-axis distribution -> reversed line/item positions without reversing main-axis item order -> normal display list and native GDI pixels. Tests cover physical versus flex-relative start, auto margins and both definite and natural container height. Full writing modes and column flex remain incomplete.
+CSS `flex-wrap:wrap-reverse` and alignment values -> computed flex style -> row line sizing and cross-axis distribution -> reversed line/item positions without reversing main-axis item order -> normal display list and native GDI pixels. Tests cover physical versus flex-relative start, auto margins and both definite and natural container height. Vertical writing modes remain incomplete.
 
 
 ## Wrapped flex line distribution
 
-CSS `align-content` cascade -> computed line distribution -> flex line main-axis reflow -> measured line heights and row gaps -> cross-axis distribution or stretch -> per-item alignment -> display list -> native GDI pixels. Handles negative free-space fallbacks for the supported values. Flex column, wrap-reverse, baseline and min/max-only container cross sizing remain incomplete.
+CSS `align-content` cascade -> computed line distribution -> flex line main-axis reflow -> measured line heights and row gaps -> cross-axis distribution or stretch -> per-item alignment -> display list -> native GDI pixels. Handles negative free-space fallbacks for the supported values. Baseline and min/max-only container cross sizing remain incomplete.
 
 
 ## Flex row cross-axis alignment
 
-CSS `align-items`/`align-self` cascade -> computed alignment -> flex row sizing and per-item offset or auto-height stretch reflow -> original box and text geometry -> display list -> Windows BGRA pixels. Tests cover nowrap definite height, wrapped natural lines, margins, box sizing, max-height and flex growth. Baselines, align-content and full Flexbox are not implemented.
+CSS `align-items`/`align-self` cascade -> computed alignment -> flex row sizing and per-item offset or auto-height stretch reflow -> original box and text geometry -> display list -> Windows BGRA pixels. Tests cover nowrap definite height, wrapped natural lines, margins, box sizing, max-height and flex growth. Baseline alignment remains open.
 
 
 ## Document fetch to page performance clock
@@ -664,7 +673,7 @@ complex positioned clipping and independent WPT Overflow remain open.
 IMPLEMENTED. op_css::computed::parse_flex_basis and
 parse_flex_shorthand resolve row flex bases, shrink factors, common
 shorthand forms and CSS cascade conflicts. op_layout::flow::FlexItem
-keeps the base width and factor; flex_row_atomic distributes negative
+keeps the base width and factor. resolve_flex_line distributes negative
 space by scaled shrink weights with min-width freezing. Both grow
 and shrink call reflow_flex_item_to_outer_width before normal
 op_paint display list creation and original native GDI rasterization.
@@ -672,14 +681,13 @@ Tests cover basis percentages, flex:1, shrink weights, min-width
 constraints, shrink:0 overflow, shorthand priority and bitmap pixels.
 Demo: examples/css/flex-sizing.html.
 
-Still missing full flex automatic min-content, cross-axis alignment,
-column direction, ordering, complex sizing and CSS Grid.
+Automatic minimum sizes, complex intrinsic sizing and CSS Grid remain open.
 
 ## S54 - Computed justify and proportional grow to native pixels (R2b)
 
 IMPLEMENTED. op_css::computed::parse_justify_content and
 parse_flex_grow resolve noninherited CSS values. Original
-op_layout::flow::flex_row_atomic computes flex lines, distributes
+op_layout::flow::flex_atomic computes flex lines, distributes
 positive space according to grow weights, and reflows the actual
 element with the new width. Remaining free space is allocated
 according to start/end/center/between/around/evenly justification.
@@ -687,22 +695,20 @@ Display list and Win32 GDI use unchanged original paint path;
 native pixel and CSS cascade tests verify placement and sizing.
 Fixture: examples/css/flex-distribution.html.
 
-No flex shrink, basis, shorthand, direction, align-items/order,
-layout constraints or full modern web parity yet.
+See S55 for shrink and basis, and S139 for column direction.
 
 ## S53 - Computed wrap/gap to rendered multi-line flex cards (R2a)
 
 IMPLEMENTED in the original CSS/layout/paint pipeline:
 op_css::ComputedStyle::flex_wrap/flex_gap receives computed values;
-op_layout::flow::flex_row_atomic wraps intrinsic-width children,
+op_layout::flow::flex_atomic wraps intrinsic-width children,
 preserves per-line heights, applies column/row gap and places the
 following block below all rows. Paint commands and native GDI pixels
 reflect the revised geometry automatically. Tests cover narrow/wide,
 nowrap, row/column gap, following block, and RGB pixel positions.
 Fixture: examples/css/flex-wrap-cards.html.
 
-Only row-direction and limited gap lengths; grow/shrink, min-content,
-align-items, ordering, flex-direction and CSS Grid remain pending.
+See S139 for column wrapping and gap longhands. Percentage gaps remain open.
 
 
 ## S52 - Native thumb drag to bounded original scrollTop (R1.2c)

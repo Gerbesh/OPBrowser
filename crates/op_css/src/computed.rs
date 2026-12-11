@@ -32,11 +32,13 @@ pub enum Display {
     None,
 }
 
-/// Supported main-axis directions for row flex formatting.
+/// Main-axis directions for flex formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlexDirection {
     Row,
     RowReverse,
+    Column,
+    ColumnReverse,
 }
 
 /// Bounded first step toward a multi-line flex formatting context.
@@ -1870,15 +1872,6 @@ fn apply_author_declarations(
             FlexWrap::NoWrap,
         );
     }
-    if let Some((_, value)) = winning_value(declarations, "gap", |tokens| {
-        parse_flex_gap(tokens, style.font_size_px)
-    }) {
-        style.flex_gap = resolve_non_inherited(
-            value,
-            parent_style.map(|parent| parent.flex_gap),
-            BorderSpacing::ZERO,
-        );
-    }
     if let Some((_, value)) = winning_value(declarations, "justify-content", parse_justify_content)
     {
         style.justify_content = resolve_non_inherited(
@@ -1985,6 +1978,11 @@ fn apply_author_declarations(
             ComputedStyle::initial().font_size_px,
         );
     }
+    style.flex_gap = resolve_flex_gap(
+        declarations,
+        parent_style.map(|parent| parent.flex_gap),
+        style.font_size_px,
+    );
     if let Some((_, value)) = winning_value(declarations, "top", |tokens| {
         parse_inset(tokens, style.font_size_px, true)
     }) {
@@ -2497,6 +2495,8 @@ fn parse_flex_direction(tokens: &[TokenKind]) -> Option<Specified<FlexDirection>
     match single_ident(tokens)?.to_ascii_lowercase().as_str() {
         "row" => Some(Specified::Value(FlexDirection::Row)),
         "row-reverse" => Some(Specified::Value(FlexDirection::RowReverse)),
+        "column" => Some(Specified::Value(FlexDirection::Column)),
+        "column-reverse" => Some(Specified::Value(FlexDirection::ColumnReverse)),
         "inherit" => Some(Specified::Inherit),
         "initial" => Some(Specified::Initial),
         "unset" => Some(Specified::Unset),
@@ -2695,31 +2695,60 @@ fn parse_flex_shorthand(tokens: &[TokenKind], font_px: f32) -> Option<Specified<
     }))
 }
 
+fn resolve_flex_gap(
+    declarations: &[MatchedDeclaration],
+    parent: Option<BorderSpacing>,
+    font_px: f32,
+) -> BorderSpacing {
+    let shorthand = winning_value(declarations, "gap", |tokens| {
+        parse_flex_gap(tokens, font_px)
+    });
+    let axis = |property, component: fn(BorderSpacing) -> f32| {
+        let longhand = winning_value(declarations, property, |tokens| {
+            if let Some(keyword) = global_keyword(tokens) {
+                return Some(keyword.map(|()| 0.0));
+            }
+            parse_gap_token(single_significant_token(tokens)?, font_px).map(Specified::Value)
+        });
+        let value = shorthand
+            .map(|(rule, gap)| (rule, gap.map(component)))
+            .into_iter()
+            .chain(longhand)
+            .max_by_key(|(rule, _)| cascade_key(rule));
+        value.map_or(0.0, |(_, value)| {
+            resolve_non_inherited(value, parent.map(component), 0.0)
+        })
+    };
+    BorderSpacing {
+        vertical_px: axis("row-gap", |gap| gap.vertical_px),
+        horizontal_px: axis("column-gap", |gap| gap.horizontal_px),
+    }
+}
+
+fn parse_gap_token(token: &TokenKind, font_px: f32) -> Option<f32> {
+    if matches!(token, TokenKind::Ident(word) if word.eq_ignore_ascii_case("normal")) {
+        return Some(0.0);
+    }
+    match parse_length_percentage_token(token, font_px, false, false)? {
+        LengthPercentage::Px(px) if (0.0..=4096.0).contains(&px) => Some(px),
+        _ => None,
+    }
+}
+
 /// CSS gap shorthand: first length is row gap, optional second is column gap.
-/// This bounded first slice supports non-negative absolute/font-relative lengths.
 fn parse_flex_gap(tokens: &[TokenKind], font_px: f32) -> Option<Specified<BorderSpacing>> {
     if let Some(keyword) = global_keyword(tokens) {
         return Some(keyword.map(|()| BorderSpacing::ZERO));
     }
-    if single_ident(tokens).is_some_and(|word| word.eq_ignore_ascii_case("normal")) {
-        return Some(Specified::Value(BorderSpacing::ZERO));
-    }
-    let values: Vec<&TokenKind> = significant_tokens(tokens).collect();
-    if !(1..=2).contains(&values.len()) {
+    let mut values = significant_tokens(tokens);
+    let row = parse_gap_token(values.next()?, font_px)?;
+    let column = match values.next() {
+        Some(token) => parse_gap_token(token, font_px)?,
+        None => row,
+    };
+    if values.next().is_some() {
         return None;
     }
-    let parse = |token: &TokenKind| -> Option<f32> {
-        match parse_length_percentage_token(token, font_px, false, false)? {
-            LengthPercentage::Px(px) if px.is_finite() && (0.0..=4096.0).contains(&px) => Some(px),
-            _ => None,
-        }
-    };
-    let row = parse(values[0])?;
-    let column = if values.len() == 2 {
-        parse(values[1])?
-    } else {
-        row
-    };
     Some(Specified::Value(BorderSpacing {
         horizontal_px: column,
         vertical_px: row,
@@ -4840,6 +4869,70 @@ mod tests {
         assert_eq!(style("child").justify_content, JustifyContent::Start);
         assert_eq!(style("initial").flex_direction, FlexDirection::Row);
         assert_eq!(style("initial").justify_content, JustifyContent::Right);
+    }
+
+    #[test]
+    fn flex_column_direction_cascades_and_rejects_invalid_values() {
+        let document = parse_document(
+            "<div id='parent' style='flex-direction:CoLuMn-ReVeRsE'>\
+             <i id='plain'></i><i id='inherit' style='flex-direction:inherit'></i>\
+             <i id='initial' style='flex-direction:column;flex-direction:initial'></i>\
+             <i id='unset' style='flex-direction:unset'></i>\
+             <i id='invalid' style='flex-direction:column;flex-direction:columns;flex-direction:column reverse'></i>\
+             <i id='priority' style='flex-direction:column!important;flex-direction:row'></i></div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let direction = |id| {
+            computed
+                .style_for(find_by_id(&document, id))
+                .unwrap()
+                .flex_direction
+        };
+        assert_eq!(direction("parent"), FlexDirection::ColumnReverse);
+        assert_eq!(direction("plain"), FlexDirection::Row);
+        assert_eq!(direction("inherit"), FlexDirection::ColumnReverse);
+        assert_eq!(direction("initial"), FlexDirection::Row);
+        assert_eq!(direction("unset"), FlexDirection::Row);
+        assert_eq!(direction("invalid"), FlexDirection::Column);
+        assert_eq!(direction("priority"), FlexDirection::Column);
+    }
+
+    #[test]
+    fn flex_gap_longhands_compete_with_shorthand_per_axis() {
+        let document = parse_document(
+            "<div id='parent' style='gap:6px 9px'>\
+             <i id='plain'></i>\
+             <i id='after' style='gap:1px 2px;row-gap:3px'></i>\
+             <i id='before' style='column-gap:5px;gap:4px'></i>\
+             <i id='priority' style='column-gap:7px!important;gap:2px 3px'></i>\
+             <i id='both' style='gap:3px 4px!important;row-gap:5px;column-gap:6px!important'></i>\
+             <i id='inherit' style='row-gap:inherit;column-gap:inherit'></i>\
+             <i id='reset' style='gap:inherit;row-gap:initial;column-gap:unset'></i>\
+             <i id='mixed' style='gap:normal 8px'></i>\
+             <i id='normal' style='gap:5px;column-gap:normal'></i>\
+             <i id='units' style='row-gap:1.5em;column-gap:3pt;font-size:12px'></i>\
+             <i id='invalid' style='gap:3px 7px;row-gap:-1px;column-gap:4px 2px;gap:1px 2px 3px'></i></div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let gap = |id| {
+            let gap = computed
+                .style_for(find_by_id(&document, id))
+                .unwrap()
+                .flex_gap;
+            (gap.vertical_px, gap.horizontal_px)
+        };
+        assert_eq!(gap("parent"), (6.0, 9.0));
+        assert_eq!(gap("plain"), (0.0, 0.0));
+        assert_eq!(gap("after"), (3.0, 2.0));
+        assert_eq!(gap("before"), (4.0, 4.0));
+        assert_eq!(gap("priority"), (2.0, 7.0));
+        assert_eq!(gap("both"), (3.0, 6.0));
+        assert_eq!(gap("inherit"), (6.0, 9.0));
+        assert_eq!(gap("reset"), (0.0, 0.0));
+        assert_eq!(gap("mixed"), (0.0, 8.0));
+        assert_eq!(gap("normal"), (5.0, 0.0));
+        assert_eq!(gap("units"), (18.0, 4.0));
+        assert_eq!(gap("invalid"), (3.0, 7.0));
     }
 
     #[test]
