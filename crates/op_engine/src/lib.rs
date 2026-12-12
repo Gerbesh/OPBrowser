@@ -33,6 +33,7 @@ use op_paint::{Color, DisplayList, PaintCommand, build_display_list};
 mod details;
 mod forms;
 mod images;
+use submission::choices;
 mod scripts;
 mod styles;
 mod submission;
@@ -291,6 +292,7 @@ struct PreparedDocument {
     style_viewport: (i32, i32),
     interaction: StyleInteractionState,
     editor: Option<forms::TextEditor>,
+    invalid_field: Option<op_dom::NodeId>,
     /// Per-textarea visual row offsets survive blur and ordinary repaints.
     textarea_scroll_starts: std::collections::HashMap<usize, usize>,
     text_drag: Option<TextDrag>,
@@ -840,6 +842,10 @@ impl PreparedDocument {
     /// Tab order: positive tabindex first (ascending), then natural focusables
     /// and tabindex=0 in connected DOM order. Negative values are skipped.
     fn keyboard_focus_order(&self) -> Vec<op_dom::NodeId> {
+        choices::tab_stops(&self.document, self.keyboard_candidates())
+    }
+
+    fn keyboard_candidates(&self) -> Vec<op_dom::NodeId> {
         let mut ordered = Vec::new();
         let mut stack = vec![self.document.root()];
         let mut visited = 0usize;
@@ -1313,6 +1319,7 @@ impl PreparedDocument {
                 continue;
             };
             if !matches!(element.tag_name.as_str(), "input" | "textarea")
+                || element.is_checkable()
                 || hit.width <= 0
                 || hit.height <= 0
             {
@@ -1622,6 +1629,7 @@ impl PreparedDocument {
                 });
             }
         }
+        submission::validation::paint(self, &mut display_list.commands, width);
         RenderedPage {
             address: self.address.clone(),
             mime_type: self.mime_type.clone(),
@@ -1693,6 +1701,42 @@ impl Engine {
 
     pub fn request_filter_mut(&mut self) -> &mut op_net::RequestFilter {
         self.network.request_filter_mut()
+    }
+
+    /// First HTML head title in the current DOM. Preserve markup changes but
+    /// bound the text handed to native tabs and exclude body / SVG titles.
+    pub fn active_title(&self) -> Option<String> {
+        let doc = &self.active_document.as_ref()?.document;
+        let child = |parent, name: &str| {
+            doc.children(parent)
+                .iter()
+                .copied()
+                .find(|&id| doc.element(id).is_some_and(|e| e.tag_name == name))
+        };
+        let html = child(doc.root(), "html").unwrap_or(doc.root());
+        let head = child(html, "head").unwrap_or(html);
+        let title = child(head, "title")?;
+        let mut result = String::new();
+        let mut space = false;
+        for &id in doc.children(title) {
+            if let Some(op_dom::NodeKind::Text(text)) = doc.node(id).map(|n| &n.kind) {
+                for c in text.chars() {
+                    if result.len() >= 1024 {
+                        break;
+                    }
+                    if c.is_control() || c.is_ascii_whitespace() {
+                        space = !result.is_empty();
+                    } else {
+                        if space {
+                            result.push(' ');
+                        }
+                        result.push(c);
+                        space = false;
+                    }
+                }
+            }
+        }
+        (!result.is_empty()).then_some(result)
     }
 
     /// Observed on the final document response, before any resource loads.
@@ -1830,6 +1874,7 @@ impl Engine {
         let images = images::load_embedded(&self.network, &document, &computed_styles);
         let mut prepared = PreparedDocument {
             response_timing: None,
+            invalid_field: None,
             address: String::new(),
             mime_type: "text/html".into(),
             document,
@@ -1969,21 +2014,25 @@ impl Engine {
         } else {
             order[0]
         };
-        let previous = page.interaction.focused;
-        page.interaction.focused = Some(next);
-        page.interaction.focus_visible = true;
-        page.interaction.active = None;
-        if previous != Some(next)
-            && let Some(vm) = page.runtime.as_mut()
-        {
-            let (mutations, checkpoint) =
-                scripts::dispatch_focus_change(&mut page.document, vm, previous, Some(next));
-            page.scripts.mutations += mutations;
-            page.finish_gc_checkpoint(checkpoint);
-        }
-        page.refresh_styles();
+        choices::focus(page, next, true);
         self.pending_focus_bounds = page.reveal_nested_focus(next, width, height);
         Some(page.render(width, height))
+    }
+
+    /// Page-level scrolling must leave editing keys to the focused control.
+    pub fn page_scroll_keys_available(&self) -> bool {
+        !self.last_keydown_default_prevented
+            && self.active_document.as_ref().is_some_and(|page| {
+                page.interaction
+                    .focused
+                    .and_then(|id| page.document.element(id))
+                    .is_none_or(|el| {
+                        !matches!(
+                            el.tag_name.as_str(),
+                            "input" | "textarea" | "select" | "button" | "summary"
+                        )
+                    })
+            })
     }
 
     /// Whether the last trusted keydown was canceled by page JavaScript.
@@ -2091,6 +2140,7 @@ impl Engine {
                     return Some(page.render(width, height));
                 }
             }
+            page.invalid_field = None;
             if let Some(element) = page.document.element_mut(focused) {
                 if let Some(attr) = element.attributes.iter_mut().find(|a| a.name == "value") {
                     attr.value.clone_from(&next);
@@ -2184,6 +2234,34 @@ impl Engine {
         self.last_keydown_default_prevented = input.down && canceled;
         if input.down {
             self.suppress_text_input = canceled || input.ctrl;
+        }
+        if input.down
+            && !canceled
+            && !input.ctrl
+            && let Some(page) = self.active_document.as_mut()
+            && let Some(target) = page.interaction.focused
+            && choices::is_choice(&page.document, target)
+        {
+            let next = match input.key {
+                " " if !input.repeat => Some(target),
+                "ArrowRight" | "ArrowDown" | "ArrowLeft" | "ArrowUp" => choices::arrow_target(
+                    &page.document,
+                    target,
+                    page.keyboard_candidates(),
+                    matches!(input.key, "ArrowLeft" | "ArrowUp"),
+                ),
+                "Enter" => return Ok(changed.then(|| page.render(width, height))),
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.suppress_text_input = true;
+                if next != target {
+                    choices::focus(page, next, true);
+                    self.pending_focus_bounds = page.reveal_nested_focus(next, width, height);
+                }
+                self.last_click_default_prevented = choices::activate(page, next);
+                return Ok(Some(page.render(width, height)));
+            }
         }
         if input.down && !canceled {
             let edit = if input.ctrl {
@@ -2279,6 +2357,10 @@ impl Engine {
         {
             return Ok(None);
         }
+        if choices::is_choice(&page.document, target) {
+            self.last_click_default_prevented = choices::activate(page, target);
+            return Ok(Some(page.render(width, height)));
+        }
         let implicit = submission::implicit_input(&page.document, target);
         let summary = details::summary(&page.document, target);
         let activation = submission::activation(&page.document, target, implicit);
@@ -2309,7 +2391,12 @@ impl Engine {
         if !canceled && let Some(action) = activation {
             return match action.dispatch(page)? {
                 Some(submission) => self.submit_form(submission, width, height).map(Some),
-                None => Ok(Some(page.render(width, height))),
+                None => {
+                    if let Some(id) = page.invalid_field {
+                        self.pending_focus_bounds = page.reveal_nested_focus(id, width, height);
+                    }
+                    Ok(Some(page.render(width, height)))
+                }
             };
         }
         // Read href from the actual DOM after listeners have run: handlers may
@@ -2495,7 +2582,8 @@ impl Engine {
         let Some(prepared) = self.active_document.as_mut() else {
             return Ok(None);
         };
-        let was_pressed = prepared.interaction.active.take().is_some();
+        let had_error = prepared.invalid_field.take().is_some();
+        let was_pressed = prepared.interaction.active.take().is_some() || had_error;
         if was_pressed {
             prepared.refresh_styles();
         }
@@ -2644,6 +2732,11 @@ impl Engine {
         if focus_mutations > 0 {
             prepared.refresh_styles();
         }
+        if choices::is_choice(&prepared.document, target) {
+            prepared.scripts.mutations += focus_mutations;
+            self.last_click_default_prevented = choices::activate(prepared, target);
+            return Ok(Some(prepared.render(width, height)));
+        }
         let activation = submission::activation(&prepared.document, target, false);
         let (handled, canceled, changes, checkpoint) =
             if let Some(runtime) = prepared.runtime.as_mut() {
@@ -2653,6 +2746,12 @@ impl Engine {
             };
         self.last_click_default_prevented = canceled;
         prepared.finish_gc_checkpoint(checkpoint);
+        if !canceled && let Some(choice) = choices::label_target(&prepared.document, target) {
+            prepared.scripts.mutations += changes + focus_mutations;
+            choices::focus(prepared, choice, false);
+            self.last_click_default_prevented = choices::activate(prepared, choice);
+            return Ok(Some(prepared.render(width, height)));
+        }
         if !handled
             && activation.is_none()
             && summary.is_none()
@@ -2678,6 +2777,9 @@ impl Engine {
             self.last_click_default_prevented = true;
             if let Some(submission) = action.dispatch(prepared)? {
                 return self.submit_form(submission, width, height).map(Some);
+            }
+            if let Some(id) = prepared.invalid_field {
+                self.pending_focus_bounds = prepared.reveal_nested_focus(id, width, height);
             }
         }
         Ok(Some(prepared.render(width, height)))
@@ -3031,16 +3133,8 @@ impl Engine {
 
     /// Gate a native-painted link rectangle through the authoritative DOM hit
     /// target. A covered link or pointer-events:none anchor must not navigate.
-    /// When another element covers the link, dispatch its ordinary click.
-    pub fn activate_link_at(
-        &mut self,
-        href: &str,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-    ) -> Result<Option<RenderedPage>, LoadError> {
-        let is_visible_link = self.active_document.as_ref().is_some_and(|page| {
+    pub fn visible_link_at(&self, href: &str, x: i32, y: i32) -> bool {
+        self.active_document.as_ref().is_some_and(|page| {
             let Some(mut node) = page.hit_target(x, y) else {
                 return false;
             };
@@ -3064,7 +3158,19 @@ impl Engine {
                 };
                 node = parent;
             }
-        });
+        })
+    }
+
+    /// When another element covers the link, dispatch its ordinary click.
+    pub fn activate_link_at(
+        &mut self,
+        href: &str,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<Option<RenderedPage>, LoadError> {
+        let is_visible_link = self.visible_link_at(href, x, y);
         // Dispatch the cancelable, bubbling trusted click before its default
         // link activation. Script mutations are retained on both branches.
         let clicked_page = self.try_click_at(x, y, width, height)?;
@@ -3188,6 +3294,7 @@ impl Engine {
         );
         PreparedDocument {
             response_timing: loaded.http_timing,
+            invalid_field: None,
             address: loaded.address,
             mime_type: loaded.mime_type,
             document,
@@ -3223,6 +3330,22 @@ impl Default for Engine {
 mod tests {
     use super::*;
     use op_paint::PaintCommand;
+
+    #[test]
+    fn active_title_uses_first_live_head_title_and_ignores_body_content() {
+        let mut engine = Engine::new();
+        assert_eq!(engine.active_title(), None);
+        engine.set_html_page("<html><head><title id=t>One</title><title>Two</title></head><body><script>document.getElementById('t').textContent='  Первый   заголовок  ';</script></body></html>", 500, 300);
+        assert_eq!(engine.active_title().as_deref(), Some("Первый заголовок"));
+        engine.set_html_page(
+            "<title>  H&amp;M\n   Store </title><body>Hi</body>",
+            500,
+            300,
+        );
+        assert_eq!(engine.active_title().as_deref(), Some("H&M Store"));
+        engine.set_html_page("<body><svg><title>Icon</title></svg></body>", 500, 300);
+        assert_eq!(engine.active_title(), None);
+    }
 
     #[test]
     fn original_canvas_2d_rects_reach_native_image_paint_commands() {
@@ -9312,6 +9435,7 @@ mod tests {
                 .expect("painted link rect");
             (region.x + 12, region.y + 12)
         };
+        assert!(!engine.visible_link_at("destination.html", x, y));
         let page = engine
             .activate_link_at("destination.html", x, y, 600, 420)
             .unwrap()
@@ -9357,6 +9481,8 @@ mod tests {
                 .expect("painted link rect");
             (region.x + 12, region.y + 12)
         };
+        assert!(engine.visible_link_at("destination.html", x, y));
+        assert!(!engine.visible_link_at("other.html", x, y));
         let target = engine
             .activate_link_at("destination.html", x, y, 600, 420)
             .unwrap()

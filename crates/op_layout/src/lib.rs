@@ -901,13 +901,13 @@ mod tests {
 
         assert_eq!(
             (parent.x, parent.y, parent.width, parent.height),
-            (32, 28, 220, 120)
+            (0, 0, 220, 120)
         );
         assert_eq!(
             (absolute.x, absolute.y, absolute.width, absolute.height),
-            (62, 48, 40, 30)
+            (30, 20, 40, 30)
         );
-        assert_eq!((flow.x, flow.y, flow.width, flow.height), (42, 38, 50, 20));
+        assert_eq!((flow.x, flow.y, flow.width, flow.height), (10, 10, 50, 20));
     }
 
     #[test]
@@ -1090,7 +1090,7 @@ mod tests {
             (fixed.x, fixed.y, fixed.width, fixed.height),
             (10, 15, 40, 20)
         );
-        assert_eq!((flow.x, flow.y, flow.width, flow.height), (32, 28, 50, 20));
+        assert_eq!((flow.x, flow.y, flow.width, flow.height), (0, 0, 50, 20));
     }
 
     #[test]
@@ -1150,7 +1150,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (absolute.x, absolute.y, absolute.width, absolute.height),
-            (87, 40, 110, 84)
+            (55, 12, 110, 84)
         );
     }
 
@@ -1218,8 +1218,8 @@ mod tests {
             .find(|box_| box_.background == CssColor::GREEN.into())
             .unwrap();
 
-        assert_eq!((relative.x, relative.y), (47, 35));
-        assert_eq!((after.x, after.y), (32, 48));
+        assert_eq!((relative.x, relative.y), (15, 7));
+        assert_eq!((after.x, after.y), (0, 20));
     }
 
     #[test]

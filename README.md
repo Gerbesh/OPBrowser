@@ -18,8 +18,8 @@ On 12 December 2026 the native engine matched **2,000/2,000** pinned Test262
 parse expectations. The runtime samples passed **91/91** and **289/289**
 with zero skips. They measure three fixed selections. See the [method and
 limits](docs/COMPATIBILITY.md) before comparing the numbers with other suites.
-The December WPT retest matched 194/200 static references, 195/200 with upstream
-fuzzy tolerances and 39/100 positioning.
+The December WPT retest matched 197/200 static references, 198/200 with upstream
+fuzzy tolerances and 56/100 positioning.
 
 [Try HTML forms and named disclosures](wiki/Navigation.md) on the bundled
 PHP route planner. The Windows transport negotiates HTTP/3 when available.

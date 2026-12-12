@@ -933,15 +933,7 @@ fn pseudo_class_matches(
             supports_disabled_state(element) && attribute_value(element, "disabled").is_none()
         }),
         PseudoClass::Checked => document.element(node).is_some_and(|element| {
-            (element.tag_name.eq_ignore_ascii_case("input")
-                && matches!(
-                    attribute_value(element, "type")
-                        .unwrap_or("text")
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "checkbox" | "radio"
-                )
-                && attribute_value(element, "checked").is_some())
+            (element.is_checkable() && element.is_checked())
                 || (element.tag_name.eq_ignore_ascii_case("option")
                     && attribute_value(element, "selected").is_some())
         }),

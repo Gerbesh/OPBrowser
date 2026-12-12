@@ -1580,11 +1580,14 @@ impl TreeBuilder {
 
         // Moving a template's style, link or script into the document head
         // would make inert content active and lose the component's scope.
-        let parent = if self.open_elements.iter().rev().any(|&id| {
-            self.document
-                .element(id)
-                .is_some_and(|el| el.tag_name == "template")
-        }) {
+        // A body title (including an SVG icon title) belongs to its own
+        // parent. Promoting it to head would change the browser tab caption.
+        let parent = if name == "title"
+            || self.open_elements.iter().rev().any(|&id| {
+                self.document
+                    .element(id)
+                    .is_some_and(|el| el.tag_name == "template")
+            }) {
             self.current_parent()
         } else {
             head

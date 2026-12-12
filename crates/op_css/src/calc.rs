@@ -1,5 +1,8 @@
 //! Bounded, dimension-checked calc() expressions for screen media and computed lengths.
-use crate::{Token, TokenKind, computed::INITIAL_FONT_SIZE_PX};
+use crate::{
+    Token, TokenKind,
+    computed::{INITIAL_FONT_SIZE_PX, LengthPercentage},
+};
 
 const MAX_TOKENS: usize = 512;
 const MAX_DEPTH: usize = 16;
@@ -7,7 +10,28 @@ const MAX_DEPTH: usize = 16;
 #[derive(Clone, Copy, PartialEq)]
 enum Unit {
     Number,
-    Length,
+    // None means no percentage appeared. Even 0% still needs a definite basis.
+    Length(Option<f64>),
+}
+
+impl Unit {
+    fn scaled(self, k: f64) -> Self {
+        match self {
+            Self::Number => Self::Number,
+            Self::Length(ratio) => Self::Length(ratio.map(|r| r * k)),
+        }
+    }
+
+    fn add(self, rhs: Self, sign: f64) -> Option<Self> {
+        match (self, rhs) {
+            (Self::Number, Self::Number) => Some(Self::Number),
+            (Self::Length(None), Self::Length(None)) => Some(Self::Length(None)),
+            (Self::Length(a), Self::Length(b)) => Some(Self::Length(Some(
+                a.unwrap_or(0.0) + sign * b.unwrap_or(0.0),
+            ))),
+            _ => None,
+        }
+    }
 }
 
 /// Media queries use initial font metrics, independent of the page cascade.
@@ -17,7 +41,7 @@ pub(crate) fn media_length(tokens: &[Token]) -> Option<f64> {
 }
 
 /// Parse a complete calc() value after custom property substitution.
-pub(crate) fn computed_length(tokens: &[TokenKind], font_px: f32) -> Option<f32> {
+pub(crate) fn computed_length(tokens: &[TokenKind], font_px: f32) -> Option<LengthPercentage> {
     if tokens.len() > MAX_TOKENS + 2 {
         return None;
     }
@@ -29,8 +53,19 @@ pub(crate) fn computed_length(tokens: &[TokenKind], font_px: f32) -> Option<f32>
     if !name.eq_ignore_ascii_case("calc") {
         return None;
     }
-    let px = length_px(inner, font_px)? as f32;
-    px.is_finite().then_some(px)
+    let mut remaining = inner;
+    let (constant, Unit::Length(ratio)) = expression(&mut remaining, font_px, 0, 0)? else {
+        return None;
+    };
+    let px = constant as f32;
+    if !trim_start(remaining).is_empty() || !px.is_finite() {
+        return None;
+    }
+    match ratio.map(|r| r as f32) {
+        None => Some(LengthPercentage::Px(px)),
+        Some(percent) if percent.is_finite() => Some(LengthPercentage::Calc { px, percent }),
+        _ => None,
+    }
 }
 
 pub(crate) fn dimension_px(number: &str, unit: &str, font_px: f32) -> Option<f64> {
@@ -69,7 +104,7 @@ fn length_px<T: CalcToken>(mut tokens: &[T], font_px: f32) -> Option<f64> {
         return None;
     }
     let (value, unit) = expression(&mut tokens, font_px, 0, 0)?;
-    (unit == Unit::Length && trim_start(tokens).is_empty()).then_some(value)
+    (unit == Unit::Length(None) && trim_start(tokens).is_empty()).then_some(value)
 }
 
 fn trim_start<T: CalcToken>(mut tokens: &[T]) -> &[T] {
@@ -96,7 +131,10 @@ fn expression<T: CalcToken>(
     let (mut value, mut unit) = match first.kind() {
         TokenKind::Number(n) => (n.parse::<f64>().ok()?, Unit::Number),
         TokenKind::Dimension { number, unit } => {
-            (dimension_px(number, unit, font_px)?, Unit::Length)
+            (dimension_px(number, unit, font_px)?, Unit::Length(None))
+        }
+        TokenKind::Percentage(number) => {
+            (0.0, Unit::Length(Some(number.parse::<f64>().ok()? / 100.0)))
         }
         TokenKind::OpenParen | TokenKind::Function(_) => {
             if matches!(first.kind(), TokenKind::Function(name) if !name.eq_ignore_ascii_case("calc"))
@@ -114,7 +152,7 @@ fn expression<T: CalcToken>(
         _ => return None,
     };
 
-    while value.is_finite() {
+    while value.is_finite() && !matches!(unit,Unit::Length(Some(r)) if !r.is_finite()) {
         let next = trim_start(tokens);
         let Some((token, rest)) = next.split_first() else {
             return Some((value, unit));
@@ -136,10 +174,11 @@ fn expression<T: CalcToken>(
         *tokens = rest;
         let (rhs, rhs_unit) = expression(tokens, font_px, depth, priority + 1)?;
         (value, unit) = match (op, unit, rhs_unit) {
-            ('+', a, b) if a == b => (value + rhs, a),
-            ('-', a, b) if a == b => (value - rhs, a),
-            ('*', Unit::Number, other) | ('*', other, Unit::Number) => (value * rhs, other),
-            ('/', a, Unit::Number) if rhs != 0.0 => (value / rhs, a),
+            ('+', a, b) => (value + rhs, a.add(b, 1.0)?),
+            ('-', a, b) => (value - rhs, a.add(b, -1.0)?),
+            ('*', Unit::Number, other) => (value * rhs, other.scaled(value)),
+            ('*', other, Unit::Number) => (value * rhs, other.scaled(rhs)),
+            ('/', a, Unit::Number) if rhs != 0.0 => (value / rhs, a.scaled(1.0 / rhs)),
             _ => return None,
         };
     }
@@ -176,7 +215,52 @@ mod tests {
             .into_iter()
             .map(|t| t.kind)
             .collect();
-        computed_length(&tokens, font_px)
+        match computed_length(&tokens, font_px)? {
+            LengthPercentage::Px(px) => Some(px),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn percentages_are_preserved_until_layout_but_disallowed_in_media() {
+        let dim = |source: &str| {
+            let tokens: Vec<_> = crate::tokenize(source)
+                .tokens
+                .into_iter()
+                .map(|t| t.kind)
+                .collect();
+            computed_length(&tokens, 20.0)
+        };
+        assert_eq!(
+            dim("calc((100% - 1em)*2/4 + 3px)"),
+            Some(LengthPercentage::Calc {
+                percent: 0.5,
+                px: -7.0
+            })
+        );
+        assert_eq!(
+            dim("calc(2 * (1rem - 25%))"),
+            Some(LengthPercentage::Calc {
+                percent: -0.5,
+                px: 32.0
+            })
+        );
+        assert_eq!(
+            dim("calc(100% - 100% + 10px)"),
+            Some(LengthPercentage::Calc {
+                percent: 0.0,
+                px: 10.0
+            })
+        );
+        for value in [
+            "calc(50% + 1)",
+            "calc(12%*3px)",
+            "calc(5px/10%)",
+            "calc(1e80% + 5px)",
+        ] {
+            assert_eq!(dim(value), None, "{value}");
+        }
+        assert_eq!(px("50% - 10px"), None);
     }
 
     #[test]

@@ -204,6 +204,9 @@ fn sync_dom_tree(document: &Document, runtime: &mut JsRuntime) {
         }
         if let Some(element) = document.element(node) {
             runtime.sync_dom_tag(node.index(), element.tag_name.clone());
+            if element.tag_name == "input" {
+                runtime.sync_dom_checkedness(node.index(), element.checked_override);
+            }
             runtime.sync_dom_namespace(node.index(), element.namespace_uri.clone());
             if element.tag_name == "head" {
                 let _ = runtime.set_dom_head_node(node.index());
@@ -382,6 +385,15 @@ pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRunt
             }
         }
     }
+    for (node, value) in runtime.take_dom_checked_changes() {
+        if let Some(id) = document.node_id(runtime.resolve_dom_node(node))
+            && let Some(input) = document.element_mut(id)
+            && input.checked_override != value
+        {
+            input.checked_override = value;
+            changed += 1;
+        }
+    }
     if !opened.is_empty() {
         for id in super::details::normalize(document, &opened) {
             if let Some(el) = document.element(id) {
@@ -397,6 +409,7 @@ pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRunt
         }
     }
     if changed > 0 {
+        super::submission::choices::normalize(document);
         sync_dom_tree(document, runtime);
     }
     changed
@@ -504,6 +517,7 @@ pub(crate) fn parse_and_execute(
         });
         drop(sender);
         super::details::normalize(&mut document, &[]);
+        super::submission::choices::normalize(&mut document);
         runner.drain_ready(&mut document, &receiver);
         runner.advance_state(&mut document, "interactive");
 
@@ -944,7 +958,8 @@ impl ParserScriptRunner<'_> {
         }
     }
 
-    fn prepare_runtime(&mut self, document: &Document) -> bool {
+    fn prepare_runtime(&mut self, document: &mut Document) -> bool {
+        super::submission::choices::normalize(document);
         let (elements, _, _) = snapshot_and_scripts(document);
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.refresh_dom_snapshot(elements);
@@ -1230,7 +1245,9 @@ pub(crate) fn dispatch_click(
         }
         current = document.node(id).and_then(|n| n.parent);
     }
-    if !runtime.has_dom_click_path_listener(&path) {
+    if !super::submission::choices::is_choice(document, node)
+        && !runtime.has_dom_click_path_listener(&path)
+    {
         return (false, false, 0, None);
     }
     // Fail closed on VM dispatch errors: do not navigate after a failed

@@ -90,6 +90,9 @@ fn length(value: LengthPercentage, available: i32) -> f64 {
     let pixels = match value {
         LengthPercentage::Px(px) => f64::from(px),
         LengthPercentage::Percent(p) => f64::from(p) * f64::from(available),
+        LengthPercentage::Calc { px, percent } => {
+            f64::from(px) + f64::from(percent) * f64::from(available)
+        }
     };
     if pixels.is_nan() {
         0.0

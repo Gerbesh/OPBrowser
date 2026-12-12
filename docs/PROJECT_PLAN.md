@@ -1,5 +1,10 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Form controls and CSS reference coverage
+
+- The [boat trip example](../examples/forms/choices.html) exercises radio groups, checkboxes, label clicks, keyboard selection and missing required values. Next steps include the other validity states, reset, indeterminate controls and broader form styling.
+- Static WPT improved from 194/200 to 197/200 exact and positioning from 39/100 to 56/100. Case selection was unchanged. Work remains on color, bidirectional and vertical layout, fonts, multicolumn layout and viewport sticky updates. [Compatibility notes](COMPATIBILITY.md) describe scope.
+
 ## 12 December 2026 - Interactive server pages and transport latency
 
 - Shipped same-origin HTML form submission, named disclosure groups, a local [PHP demonstration](../examples/php/routes/index.php) and a native verifier. Remaining work includes constraint validation, live selection edits, multipart forms, upload UI, default summaries and queued toggle notifications.

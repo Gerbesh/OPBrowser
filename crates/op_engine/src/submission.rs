@@ -4,8 +4,10 @@ use super::{PreparedDocument, scripts};
 use op_dom::{Document, NodeId, NodeKind};
 use op_net::{LoadError, MAX_FORM_BYTES, resolve_link};
 
+pub(crate) mod choices;
 #[cfg(test)]
 mod tests;
+pub(crate) mod validation;
 
 const MAX_DEPTH: usize = 512;
 
@@ -323,7 +325,11 @@ impl Activation {
                 "input" => match kind(doc, id).as_str() {
                     "button" | "reset" | "file" | "image" => continue,
                     "submit" if self.submitter != Some(id) => continue,
-                    "checkbox" | "radio" if attr(doc, id, "checked").is_none() => continue,
+                    "checkbox" | "radio"
+                        if !doc.element(id).is_some_and(|input| input.is_checked()) =>
+                    {
+                        continue;
+                    }
                     "checkbox" | "radio" => append(&mut data, name, value.unwrap_or("on"))?,
                     "hidden" if name.eq_ignore_ascii_case("_charset_") => {
                         append(&mut data, name, "UTF-8")?
@@ -354,7 +360,7 @@ impl Activation {
         self,
         page: &mut PreparedDocument,
     ) -> Result<Option<Submission>, LoadError> {
-        if !self.valid(&page.document) {
+        if !self.valid(&page.document) || !validation::allowed(page, self) {
             return Ok(None);
         }
         if let Some(vm) = page.runtime.as_mut() {

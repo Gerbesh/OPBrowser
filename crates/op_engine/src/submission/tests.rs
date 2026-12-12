@@ -139,7 +139,7 @@ fn loopback_get_by_enter_and_post_by_pointer_use_the_current_control_values() {
                 ""
             };
             let source = format!(
-                r#"<form action='/search?stale=yes'><input id=q name=q><button id=b style='display:block;width:130px;height:40px' name=send value=ok {button}>Search</button></form>"#
+                r#"<form action='/search?stale=yes'><input id=q name=q><input id=notify type=checkbox name=notify><input type=radio name=group value=left checked><input id=right type=radio name=group value=right><button id=b style='display:block;width:130px;height:40px' name=send value=ok {button}>Search</button></form>"#
             );
             for body in [source.as_str(), "<h1>Done</h1>"] {
                 let (mut socket, _) = listener.accept().unwrap();
@@ -173,7 +173,12 @@ fn loopback_get_by_enter_and_post_by_pointer_use_the_current_control_values() {
         engine
             .navigate(&format!("{origin}/start"), 640, 400)
             .unwrap();
-        engine.focus_next(false, 640, 400);
+        for id in ["notify", "right"] {
+            let (x, y) = point(&engine, id);
+            engine.try_click_at(x, y, 640, 400).unwrap().unwrap();
+        }
+        let (x, y) = point(&engine, "q");
+        engine.try_click_at(x, y, 640, 400).unwrap().unwrap();
         engine.text_input("a b+", 640, 400);
         let page = if post {
             let (x, y) = point(&engine, "b");
@@ -191,11 +196,11 @@ fn loopback_get_by_enter_and_post_by_pointer_use_the_current_control_values() {
         if post {
             assert!(request.starts_with("POST /save?via=button "), "{request}");
             assert!(headers.contains("application/x-www-form-urlencoded"));
-            assert_eq!(body, "q=a+b%2B&send=ok");
+            assert_eq!(body, "q=a+b%2B&notify=on&group=right&send=ok");
             assert_eq!(page.address, format!("{origin}/save?via=button"));
         } else {
             assert!(
-                request.starts_with("GET /search?q=a+b%2B&send=ok "),
+                request.starts_with("GET /search?q=a+b%2B&notify=on&group=right&send=ok "),
                 "{request}"
             );
             assert!(body.is_empty());
@@ -203,4 +208,284 @@ fn loopback_get_by_enter_and_post_by_pointer_use_the_current_control_values() {
         assert_eq!(engine.navigation().entries().len(), 2);
         worker.join().unwrap();
     }
+}
+
+fn press(engine: &mut Engine, key: &str) -> Option<RenderedPage> {
+    engine
+        .keyboard_event(
+            NativeKeyboardInput {
+                key,
+                code: if key == " " { "Space" } else { key },
+                down: true,
+                repeat: false,
+                ctrl: false,
+                shift: false,
+            },
+            640,
+            400,
+        )
+        .unwrap()
+}
+
+fn click(engine: &mut Engine, key: &str) -> Option<RenderedPage> {
+    let (x, y) = point(engine, key);
+    engine.try_click_at(x, y, 640, 400).unwrap()
+}
+
+fn state(engine: &Engine, key: &str) -> bool {
+    let doc = &engine.active_document.as_ref().unwrap().document;
+    doc.element(find(doc, key)).unwrap().is_checked()
+}
+
+fn read(engine: &Engine, key: &str) -> String {
+    let doc = &engine.active_document.as_ref().unwrap().document;
+    attr(doc, find(doc, key), "value")
+        .unwrap_or_default()
+        .into()
+}
+
+#[test]
+fn checkbox_paints_real_glyph_and_changes_live_state_on_label_and_space() {
+    use op_paint::{DisplayList, PaintCommand};
+    let mut engine = Engine::new();
+    let display = engine.set_html_page(
+        r#"<style>input:checked{width:24px}</style>
+        <input id=c type=CHECKBOX><label for=c id=l>Click label</label>"#,
+        640,
+        400,
+    );
+    let glyph = |list: &DisplayList| {
+        list.commands
+            .iter()
+            .find_map(|op| match op {
+                PaintCommand::Image { width, image, .. } => Some((*width, image.pixels().to_vec())),
+                _ => None,
+            })
+            .expect("control image")
+    };
+    let (w, before) = glyph(&display);
+    assert_eq!(w, 18);
+    assert!(!state(&engine, "c"));
+    let after = click(&mut engine, "l").unwrap();
+    assert!(state(&engine, "c"));
+    let (w, selected) = glyph(&after.display_list);
+    assert_eq!(w, 24);
+    assert_ne!(before, selected);
+    let again = press(&mut engine, " ").unwrap();
+    assert_eq!(before, glyph(&again.display_list).1);
+    assert!(!state(&engine, "c"));
+}
+
+#[test]
+fn native_and_script_clicks_use_live_checkedness_and_can_be_canceled() {
+    let mut engine = Engine::new();
+    engine.set_html_page(r#"<input type=checkbox id=c checked><input id=log>
+        <script>var c=document.getElementById('c'),log=document.getElementById('log');
+        c.addEventListener('click',function(e){
+            log.value+=e.isTrusted?'T':'S';
+            log.value+=c.checked?'1':'0';
+            if(!e.isTrusted)e.preventDefault();
+        });
+        document.addEventListener('input',function(e){if(e.target===c&&!e.cancelable)log.value+='i';});
+        c.addEventListener('change',function(e){if(e.isTrusted&&!e.cancelable)log.value+='C';});
+        c.click();
+        if(c.checked&&c.defaultChecked&&c.value==='on') log.value+='D';
+        </script>"#,640,400);
+    assert_eq!(read(&engine, "log"), "S0D");
+    assert!(state(&engine, "c"));
+    click(&mut engine, "c").unwrap();
+    assert!(!state(&engine, "c"));
+    assert_eq!(read(&engine, "log"), "S0DT0iC");
+    let doc = &engine.active_document.as_ref().unwrap().document;
+    assert_eq!(attr(doc, find(doc, "c"), "checked"), Some(""));
+    press(&mut engine, " ").unwrap();
+    assert!(state(&engine, "c"));
+    assert_eq!(read(&engine, "log"), "S0DT0iCT1iC");
+}
+
+#[test]
+fn radios_group_by_form_and_name_arrow_keys_skip_disabled_and_wrap() {
+    for js in ["", "<script>var on=true;</script>"] {
+        let mut engine = Engine::new();
+        engine.set_html_page(
+            &format!(
+                r#"<form id=f>
+        <input type=radio name=g id=a checked><input type=radio name=g id=b disabled>
+        <input type=radio name=g id=c checked></form><input type=radio name=g form=f id=d>
+        <form><input type=radio name=g id=other checked></form>{js}"#
+            ),
+            640,
+            400,
+        );
+        assert!(!state(&engine, "a"));
+        assert!(state(&engine, "c"));
+        engine.focus_next(false, 640, 400).unwrap();
+        press(&mut engine, "ArrowRight").unwrap();
+        assert!(state(&engine, "d"));
+        assert!(!state(&engine, "c"));
+        assert!(state(&engine, "other"));
+        press(&mut engine, "ArrowRight").unwrap();
+        assert!(state(&engine, "a"));
+        press(&mut engine, "ArrowDown").unwrap();
+        assert!(!state(&engine, "a"));
+        assert!(!state(&engine, "b"));
+        assert!(state(&engine, "c"));
+        let _ = click(&mut engine, "b");
+        assert!(!state(&engine, "b"));
+        assert!(state(&engine, "c"));
+    }
+}
+
+#[test]
+fn script_selection_unchecks_peers_without_events_and_canceled_activation_restores_group() {
+    let mut engine = Engine::new();
+    engine.set_html_page(r#"<form>
+    <input type=radio id=a name=g checked>
+    <input type=radio id=b name=g><input id=log>
+    </form>
+    <script>
+    var a=document.getElementById('a'),b=document.getElementById('b'),log=document.getElementById('log');
+    a.addEventListener('click',function(e){if(a.checked&&!b.checked)log.value+='p';e.preventDefault();});
+    b.addEventListener('change',function(){log.value+='c';});
+    b.checked=true;
+    if(!a.checked&&a.defaultChecked&&b.checked&&!b.hasAttribute('checked'))log.value+='s';
+    </script>"#,640,400);
+    assert_eq!(read(&engine, "log"), "s");
+    click(&mut engine, "a").unwrap();
+    assert_eq!(read(&engine, "log"), "sp");
+    assert!(state(&engine, "b"));
+    assert!(!state(&engine, "a"));
+    click(&mut engine, "b").unwrap();
+    assert_eq!(read(&engine, "log"), "sp");
+}
+
+#[test]
+fn required_invalid_focus_precedes_submit_and_message_disappears_on_input() {
+    let mut engine = Engine::new();
+    engine.set_html_page(r#"<form id=f>
+        <input id=q required><input type=checkbox id=c required>
+        <input id=log><button id=b>Go</button></form>
+        <script>
+        var f=document.getElementById('f'),log=document.getElementById('log');
+        f.addEventListener('invalid',function(e){if(e.cancelable&&!e.bubbles&&e.target.required)log.value+=e.target.id;},true);
+        f.addEventListener('submit',function(e){log.value+='S';e.preventDefault();});
+        </script>"#,640,400);
+    let p = click(&mut engine, "b").unwrap();
+    assert_eq!(read(&engine, "log"), "qc");
+    assert!(
+        p.display_list
+            .commands
+            .iter()
+            .any(|c| matches!(c,op_paint::PaintCommand::Text{text,..} if text=="Заполните поле"))
+    );
+    engine.text_input("ok", 640, 400).unwrap();
+    assert_eq!(read(&engine, "q"), "ok");
+    assert!(
+        engine
+            .active_document
+            .as_ref()
+            .unwrap()
+            .invalid_field
+            .is_none()
+    );
+    let p = enter(&mut engine).unwrap().unwrap();
+    assert_eq!(read(&engine, "log"), "qcc");
+    assert!(
+        p.display_list
+            .commands
+            .iter()
+            .any(|c| matches!(c,op_paint::PaintCommand::Text{text,..} if text=="Сделайте выбор"))
+    );
+    press(&mut engine, " ").unwrap();
+    click(&mut engine, "b").unwrap();
+    assert_eq!(read(&engine, "log"), "qccS");
+}
+
+#[test]
+fn invalid_cancel_suppresses_feedback_and_only_explicit_overrides_skip_validation() {
+    for (form, button, result) in [
+        ("", "", "i"),
+        ("novalidate", "", "s"),
+        ("", "formnovalidate", "s"),
+    ] {
+        let mut engine = Engine::new();
+        engine.set_html_page(&format!(r#"<form id=f {form}>
+        <input id=q><input id=log><button id=b {button}>Go</button></form>
+        <script>var f=document.getElementById('f'),log=document.getElementById('log'),q=document.getElementById('q');
+        q.required=true;
+        q.addEventListener('invalid',function(e){{log.value+='i';e.preventDefault();}});
+        f.addEventListener('submit',function(e){{log.value+='s';e.preventDefault();}});</script>"#),640,400);
+        click(&mut engine, "b").unwrap();
+        assert_eq!(read(&engine, "log"), result);
+        assert!(
+            engine
+                .active_document
+                .as_ref()
+                .unwrap()
+                .invalid_field
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn required_radio_checks_group_and_ignores_disabled_readonly_and_hidden_fields() {
+    let mut engine = Engine::new();
+    engine.set_html_page(
+        r#"<form id=f>
+      <input required disabled><input required readonly><input required type=hidden>
+      <input type=radio name=g id=a><input type=radio name=g id=b required>
+      <input id=log><button id=go>OK</button></form>
+      <script>var f=document.getElementById('f'),log=document.getElementById('log');
+      f.addEventListener('submit',function(e){log.value='ok';e.preventDefault();});
+      </script>"#,
+        640,
+        400,
+    );
+    click(&mut engine, "go").unwrap();
+    assert_eq!(read(&engine, "log"), "");
+    click(&mut engine, "a").unwrap();
+    click(&mut engine, "go").unwrap();
+    assert_eq!(read(&engine, "log"), "ok");
+}
+
+#[test]
+fn choices_example_works_offline_by_label_and_keyboard() {
+    let mut engine = Engine::new();
+    engine.set_html_page(
+        include_str!("../../../../examples/forms/choices.html"),
+        640,
+        400,
+    );
+    assert_eq!(engine.active_title().as_deref(), Some("Прогулка на катере"));
+    let first = click(&mut engine, "plan").unwrap();
+    assert!(
+        first
+            .display_list
+            .commands
+            .iter()
+            .any(|c| matches!(c,op_paint::PaintCommand::Text{text,..} if text=="Сделайте выбор"))
+    );
+    press(&mut engine, "ArrowDown").unwrap();
+    press(&mut engine, "Tab").unwrap();
+    press(&mut engine, " ").unwrap();
+    press(&mut engine, "Tab").unwrap();
+    press(&mut engine, " ").unwrap();
+    press(&mut engine, "Tab").unwrap();
+    let result = enter(&mut engine).unwrap().unwrap();
+    let painted = result
+        .display_list
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            op_paint::PaintCommand::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        painted.contains("17:45") && painted.contains("наушники"),
+        "{painted}"
+    );
+    assert!(engine.navigation().entries().is_empty());
 }

@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Choice controls and used geometry
+
+- `op_dom::ElementData::is_checked` supplies live control state to CSS selectors, serialization and the layout raster. The engine's `submission::choices` handles label activation, focus and group traversal. `runtime::choices` connects DOM properties, cancelable click and invalid events. `submission::validation` handles missing values before submit and paints the message.
+- `op_html` keeps body titles in place. `Engine::active_title`, `visible_link_at` and `page_scroll_keys_available` expose title, authoritative link geometry and keyboard ownership to a native host.
+- `op_css::computed::margins` supplies `MarginTrim` and axis declarations. `LengthPercentage::Calc` retains both components. The layout context applies `flow::trim`, resolves `flow::sticky::Pending` and uses actual table line baselines. No dependency was added.
+
 ## 12 December 2026 - HTML forms, disclosure and HTTP negotiation
 
 - `op_engine::submission` resolves a form owner and submitter, reads successful controls and builds a `Submission`. The VM dispatches click and submit before serialization. `Engine::submit_form` routes GET through navigation or a bounded POST through `NetworkContext::submit_form`. Both share page preparation and history commit. The native worker surfaces load errors through `try_click_at`.

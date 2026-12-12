@@ -2,6 +2,55 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S169",
+      "title": "Keep a sticky block inside its scrollport",
+      "status": "Block placement and hit geometry move together on nested scroll",
+      "steps": [
+        {"path": "crates/op_css/src/calc.rs", "symbol": "fn computed_length"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn block_with_display"},
+        {"path": "crates/op_layout/src/flow/sticky.rs", "symbol": "fn constrain_sticky"},
+        {"path": "crates/op_layout/src/flow/sticky.rs", "symbol": "fn resolve_sticky"}
+      ],
+      "limitation": "Root window scrolling does not trigger sticky reflow. Inline, table and flex sticky placement remain incomplete."
+    },
+    {
+      "id": "S168",
+      "title": "Trim edge margins on a flex line",
+      "status": "Computed logical trim sides affect used dimensions",
+      "steps": [
+        {"path": "crates/op_css/src/computed/margins.rs", "symbol": "fn parse_trim"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn compute_styles"},
+        {"path": "crates/op_layout/src/flow/trim.rs", "symbol": "fn trim_margins"}
+      ],
+      "limitation": "Inline-axis trimming is a compatibility extension for the pinned fixtures."
+    },
+    {
+      "id": "S167",
+      "title": "Report a missing form value",
+      "status": "Invalid controls can stop submission and receive a native message",
+      "steps": [
+        {"path": "crates/op_engine/src/submission.rs", "symbol": "fn dispatch"},
+        {"path": "crates/op_engine/src/submission/validation.rs", "symbol": "fn allowed"},
+        {"path": "crates/op_js/src/runtime/choices.rs", "symbol": "fn dispatch_dom_invalid_path"},
+        {"path": "crates/op_engine/src/submission/validation.rs", "symbol": "fn paint"}
+      ],
+      "limitation": "Only missing values are checked. Other constraint validity states remain incomplete."
+    },
+    {
+      "id": "S166",
+      "title": "Activate and paint a choice control",
+      "status": "Label, mouse and keyboard changes update the live selection",
+      "steps": [
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn keyboard_event"},
+        {"path": "crates/op_engine/src/submission/choices.rs", "symbol": "fn activate"},
+        {"path": "crates/op_js/src/runtime/choices.rs", "symbol": "fn click_choice"},
+        {"path": "crates/op_dom/src/lib.rs", "symbol": "fn is_checked"},
+        {"path": "crates/op_layout/src/flow/choices.rs", "symbol": "fn atomic"},
+        {"path": "crates/op_layout/src/flow/choices.rs", "symbol": "fn raster"}
+      ],
+      "limitation": "Indeterminate checkboxes and accent-color remain unsupported."
+    },
+    {
       "id": "S165",
       "title": "Open a named disclosure and update visible children",
       "status": "Native summary activation synchronizes peers and toggle states",

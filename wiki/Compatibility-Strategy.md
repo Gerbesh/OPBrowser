@@ -17,11 +17,11 @@ when its observable behavior exists.
 
 The latest recorded results are listed by suite.
 
-- **WPT Static v1** matched 194/200 references on 12 December 2026. A separate
-  run accepting upstream fuzzy tolerances matched 195/200. Three exact
-  failures involve flex margin trimming and three involve color.
-- **WPT Positioning v1** matched 39/100. Both WPT suites gave the same exact
-  counts before and after the form and disclosure changes.
+- **WPT Static v1** matched 197/200 references on 12 December 2026. A separate
+  run accepting upstream fuzzy tolerances matched 198/200. All three exact
+  failures involve color. The previous run matched 194/200.
+- **WPT Positioning v1** rose from 39/100 to 56/100. Fixes include table baselines,
+  percentage arithmetic, explicit body margins and containing blocks across floats.
 - **Test262 Parser v1** matched 2,000/2,000 syntax expectations including
   25 module inputs on 12 December 2026.
 - **Test262 Runtime v1 and v2** passed 91/91 and 289/289. All three samples

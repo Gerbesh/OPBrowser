@@ -1,5 +1,11 @@
 # CSS Block Box Model
 
+## Explicit page margins and nested sticky blocks
+
+Explicit body margins now take precedence on the specified sides. Unspecified sides retain the original page inset. Mixed pixel and percentage calc expressions resolve against available space for sizes and insets. A relative inline ancestor can position descendants through an intervening static float.
+
+Flex edge trimming, inline grid contributions and empty table baselines affect intrinsic sizes. Inline-axis trimming is retained for compatibility with the pinned WPT set. Sticky blocks move with nested scrolling on either axis and stop at the containing block. The root window scroll path still shifts a retained frame without recomputing sticky positions.
+
 ## Reserving space for an article image (12 December 2026)
 
 Some article cards put the photo in an absolutely positioned layer. An inline SVG in the normal flow sets the card height. When the SVG has no raster data, layout can use a valid viewBox ratio and its dimensions to keep the figure open. An outer maximum height can still crop the photo.

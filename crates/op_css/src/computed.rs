@@ -1,4 +1,7 @@
 mod grid;
+mod margins;
+
+pub use margins::MarginTrim;
 
 pub use grid::GridTrack;
 
@@ -26,6 +29,7 @@ pub enum Display {
     InlineTable,
     Flex,
     InlineFlex,
+    InlineGrid,
     Grid,
     Table,
     TableCaption,
@@ -104,6 +108,7 @@ pub enum Position {
     Relative,
     Absolute,
     Fixed,
+    Sticky,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +302,11 @@ enum ComputedColorValue {
 pub enum LengthPercentage {
     Px(f32),
     Percent(f32),
+    /// A signed sum resolved at used-value time, after the containing box is known.
+    Calc {
+        px: f32,
+        percent: f32,
+    },
 }
 
 impl LengthPercentage {
@@ -479,6 +489,7 @@ pub struct ComputedStyle {
     pub flex_wrap: FlexWrap,
     pub flex_direction: FlexDirection,
     pub flex_gap: FlexGap,
+    pub margin_trim: MarginTrim,
     pub justify_content: JustifyContent,
     pub justify_items: AlignItems,
     /// None represents justify-self:auto.
@@ -657,6 +668,7 @@ impl ComputedStyle {
             flex_wrap: FlexWrap::NoWrap,
             flex_direction: FlexDirection::Row,
             flex_gap: FlexGap::ZERO,
+            margin_trim: MarginTrim::NONE,
             justify_content: JustifyContent::Start,
             justify_items: AlignItems::Stretch,
             justify_self: None,
@@ -717,6 +729,7 @@ impl ComputedStyle {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComputedStyleMap {
     entries: HashMap<NodeId, ComputedStyle>,
+    body_margins: Option<(NodeId, [bool; 4])>,
     suppressed_template_roots: Vec<NodeId>,
     grid_templates: HashMap<NodeId, grid::Template>,
     pseudo_entries: HashMap<(NodeId, PseudoElement), ComputedPseudoStyle>,
@@ -733,6 +746,14 @@ impl ComputedStyleMap {
     /// on reflow without another resource discovery pass.
     pub fn suppressed_template_roots(&self) -> &[NodeId] {
         &self.suppressed_template_roots
+    }
+
+    /// Physical body edges (top, right, bottom, left) explicitly supplied by CSS.
+    /// This distinguishes margin:0 from the fallback page spacing.
+    pub fn body_margins(&self, node: NodeId) -> [bool; 4] {
+        self.body_margins
+            .filter(|(id, _)| *id == node)
+            .map_or([false; 4], |(_, sides)| sides)
     }
 
     /// Explicit columns after repeat() expansion, for supported row auto-placement.
@@ -892,6 +913,15 @@ fn compute_subtree(
         let mut style = inherited_base(parent_style);
         apply_ua_defaults(&mut style, element);
         apply_author_declarations(&mut style, parent_style, &resolved);
+        if element.tag_name == "body" && computed.body_margins.is_none() {
+            computed.body_margins = Some((
+                node,
+                BOX_SIDES.map(|side| {
+                    winning_margin_side(&resolved, side, style.font_size_px, style.direction)
+                        .is_some()
+                }),
+            ));
+        }
         if element.tag_name == "template" && author_styles.rendered_templates.contains(&node) {
             style.display = Display::Contents;
             if was_suppressed {
@@ -1793,6 +1823,7 @@ fn inherited_base(parent: Option<ComputedStyle>) -> ComputedStyle {
             flex_wrap: initial.flex_wrap,
             flex_direction: initial.flex_direction,
             flex_gap: initial.flex_gap,
+            margin_trim: initial.margin_trim,
             justify_content: initial.justify_content,
             justify_items: initial.justify_items,
             justify_self: initial.justify_self,
@@ -1969,6 +2000,7 @@ fn block_tag(tag: &str) -> bool {
             | "main"
             | "article"
             | "section"
+            | "form"
             | "details"
             | "summary"
             | "nav"
@@ -2487,6 +2519,9 @@ fn parse_display(tokens: &[TokenKind]) -> Option<Specified<Display>> {
         {
             return Some(Specified::Value(Display::Grid));
         }
+        if values.iter().any(|v| v == "inline") && values.iter().any(|v| v == "grid") {
+            return Some(Specified::Value(Display::InlineGrid));
+        }
         let has_flow_root = values.iter().any(|value| value == "flow-root");
         let has_list_item = values.iter().any(|value| value == "list-item");
         if has_flow_root && has_list_item {
@@ -2508,6 +2543,7 @@ fn parse_display(tokens: &[TokenKind]) -> Option<Specified<Display>> {
         "flex" => Some(Specified::Value(Display::Flex)),
         "inline-flex" => Some(Specified::Value(Display::InlineFlex)),
         "grid" => Some(Specified::Value(Display::Grid)),
+        "inline-grid" => Some(Specified::Value(Display::InlineGrid)),
         "table" => Some(Specified::Value(Display::Table)),
         "table-caption" => Some(Specified::Value(Display::TableCaption)),
         "table-column-group" => Some(Specified::Value(Display::TableColumnGroup)),
@@ -2532,6 +2568,7 @@ fn parse_position(tokens: &[TokenKind]) -> Option<Specified<Position>> {
         "relative" => Some(Specified::Value(Position::Relative)),
         "absolute" => Some(Specified::Value(Position::Absolute)),
         "fixed" => Some(Specified::Value(Position::Fixed)),
+        "sticky" => Some(Specified::Value(Position::Sticky)),
         "inherit" => Some(Specified::Inherit),
         "initial" => Some(Specified::Initial),
         "unset" => Some(Specified::Unset),
@@ -2598,8 +2635,11 @@ fn parse_inset(
     if single_ident(tokens).is_some_and(|value| value.eq_ignore_ascii_case("auto")) {
         return Some(Specified::Value(None));
     }
-    if let Some(px) = crate::calc::computed_length(tokens, font_px) {
-        return Some(Specified::Value(Some(LengthPercentage::Px(px))));
+    if let Some(value) = crate::calc::computed_length(tokens, font_px) {
+        if !allow_percent && !matches!(value, LengthPercentage::Px(_)) {
+            return None;
+        }
+        return Some(Specified::Value(Some(value)));
     }
     let value = parse_length_percentage_token(
         single_significant_token(tokens)?,
@@ -3250,6 +3290,13 @@ fn apply_margin_declarations(
     parent: Option<ComputedStyle>,
     declarations: &[MatchedDeclaration],
 ) {
+    if let Some((_, value)) = winning_value(declarations, "margin-trim", margins::parse_trim) {
+        style.margin_trim = resolve_non_inherited(
+            value,
+            parent.map(|parent| parent.margin_trim),
+            MarginTrim::NONE,
+        );
+    }
     for side in BOX_SIDES {
         let Some((_, value)) =
             winning_margin_side(declarations, side, style.font_size_px, style.direction)
@@ -3329,22 +3376,19 @@ fn winning_margin_side(
     font_px: f32,
     direction: Direction,
 ) -> Option<(&MatchedDeclaration, Specified<MarginValue>)> {
+    let (logical_pair, logical_side, start) = margins::logical_names(side, direction);
     declarations
         .iter()
         .filter_map(|matched| {
             let value = if matched.declaration.name == "margin" {
                 parse_margin_shorthand(&matched.declaration.value, font_px)
                     .map(|value| value.map(|edges| edges[side_index(side)]))
-            } else if matched.declaration.name == "margin-inline"
-                && matches!(side, BoxSide::Left | BoxSide::Right)
-            {
-                let start = matches!(
-                    (direction, side),
-                    (Direction::Ltr, BoxSide::Left) | (Direction::Rtl, BoxSide::Right)
-                );
-                parse_margin_inline(&matched.declaration.value, font_px)
+            } else if matched.declaration.name == logical_pair {
+                parse_margin_pair(&matched.declaration.value, font_px)
                     .map(|value| value.map(|[first, last]| if start { first } else { last }))
-            } else if matched.declaration.name == margin_longhand(side) {
+            } else if matched.declaration.name == margin_longhand(side)
+                || matched.declaration.name == logical_side
+            {
                 parse_margin_value(&matched.declaration.value, font_px)
             } else {
                 return None;
@@ -3390,7 +3434,7 @@ fn parse_margin_shorthand(
     expand_four(&values).map(Specified::Value)
 }
 
-fn parse_margin_inline(tokens: &[TokenKind], font_px: f32) -> Option<Specified<[MarginValue; 2]>> {
+fn parse_margin_pair(tokens: &[TokenKind], font_px: f32) -> Option<Specified<[MarginValue; 2]>> {
     if let Some(keyword) = global_keyword(tokens) {
         return Some(keyword.map(|()| [MarginValue::ZERO; 2]));
     }
@@ -3481,6 +3525,9 @@ fn parse_optional_size(
             return Some(Specified::Value(None));
         }
         return None;
+    }
+    if let Some(size) = crate::calc::computed_length(tokens, font_px) {
+        return Some(Specified::Value(Some(size)));
     }
     parse_length_percentage_token(single_significant_token(tokens)?, font_px, false, true)
         .map(|value| Specified::Value(Some(value)))
@@ -3750,7 +3797,7 @@ fn parse_border_width_token(token: &TokenKind, font_px: f32) -> Option<f32> {
     }
     match parse_length_percentage_token(token, font_px, false, false)? {
         LengthPercentage::Px(value) => Some(value),
-        LengthPercentage::Percent(_) => None,
+        LengthPercentage::Percent(_) | LengthPercentage::Calc { .. } => None,
     }
 }
 
@@ -3794,6 +3841,7 @@ fn parse_length_percentage_token(
 
     let scalar = match value {
         LengthPercentage::Px(value) | LengthPercentage::Percent(value) => value,
+        LengthPercentage::Calc { .. } => return None,
     };
     if !scalar.is_finite() {
         return None;
@@ -5046,7 +5094,9 @@ mod tests {
                 font-size:12px;gap:3px 4px;column-gap:5px;align-items:center;justify-items:start'>
              <i id='child' style='display:grid;--span:1 / -1;grid-column:var(--span);
                 grid-template-columns:inherit;align-items:start;justify-self:center'></i>
-             <i id='unsupported' style='display:block;display:inline-grid;display:inline grid'></i>
+             <i id='one' style='display:inline-grid'></i>
+             <i id='two' style='display:inline grid'></i>
+             <i id='unsupported' style='display:block;display:inline-grid block;display:inline inline'></i>
              </div>",
         );
         let computed = compute_styles(&document, &collect_author_styles(&document).styles);
@@ -5082,6 +5132,12 @@ mod tests {
         assert_eq!(child.align_items, AlignItems::PhysicalStart);
         assert_eq!(child.justify_self, Some(AlignItems::Center));
         assert!(child.grid_full_row);
+        for name in ["one", "two"] {
+            assert_eq!(
+                computed.style_for(id(name)).unwrap().display,
+                Display::InlineGrid
+            );
+        }
         assert_eq!(
             computed.style_for(id("unsupported")).unwrap().display,
             Display::Block
@@ -5763,6 +5819,51 @@ mod tests {
             .unwrap();
         assert!(after.replaced_image && after.content.is_empty());
         assert!(!after.is_mask_icon());
+    }
+
+    #[test]
+    fn logical_margin_edges_join_the_cascade_and_trim_is_not_inherited() {
+        let document = parse_document(
+            "<div id='parent' style='margin-trim:inline block-start;direction:rtl'>
+             <i id='child' style='margin:2px;margin-block:-5px 7px;margin-bottom:3px;
+                 margin-left:6px!important;margin-inline-end:9px;margin-inline-start:auto'></i>
+             <i id='explicit' style='margin-trim:inherit'></i>
+             <i id='invalid' style='margin-trim:block-end;margin-trim:block block-start;
+                 margin-trim:unset block;margin-trim:left;margin-trim:inline-end inline-end'></i>
+             <i id='all' style='margin-trim:BLOCK inline'></i>
+             <i id='default' style='margin-trim:block;margin-trim:none'></i></div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let style = |name| computed.style_for(find_by_id(&document, name)).unwrap();
+        let child = style("child");
+        let px = |v| MarginValue::Length(LengthPercentage::Px(v));
+        assert_eq!(child.margin.top, px(-5.0));
+        assert_eq!(child.margin.bottom, px(3.0));
+        assert_eq!(child.margin.left, px(6.0));
+        assert_eq!(child.margin.right, MarginValue::Auto);
+        let all = MarginTrim {
+            inline_start: true,
+            inline_end: true,
+            block_start: true,
+            block_end: true,
+        };
+        assert_eq!(child.margin_trim, MarginTrim::NONE);
+        assert_eq!(style("all").margin_trim, all);
+        assert_eq!(
+            style("explicit").margin_trim,
+            MarginTrim {
+                block_end: false,
+                ..all
+            }
+        );
+        assert_eq!(
+            style("invalid").margin_trim,
+            MarginTrim {
+                block_end: true,
+                ..MarginTrim::NONE
+            }
+        );
+        assert_eq!(style("default").margin_trim, MarginTrim::NONE);
     }
 
     #[test]
@@ -6672,6 +6773,22 @@ mod tests {
                 alpha: 255,
             }
         );
+    }
+
+    #[test]
+    fn forms_generate_blocks_unless_overridden_by_author_styles() {
+        let document = parse_document(
+            "<form id='a'><p>First</p></form><form id='b' style='display:inline'>Next</form>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let display = |id| {
+            computed
+                .style_for(find_by_id(&document, id))
+                .unwrap()
+                .display
+        };
+        assert_eq!(display("a"), Display::Block);
+        assert_eq!(display("b"), Display::Inline);
     }
 
     #[test]

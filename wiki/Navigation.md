@@ -1,5 +1,11 @@
 # Navigation
 
+## Checkboxes, radio groups and required fields
+
+Open [Boat trip](../examples/forms/choices.html) in the native browser. Click the evening label, choose the audio guide and try submitting without confirming. The first missing field receives a message. Confirm and submit again to see the meeting time and the reminder about headphones. This page works offline.
+
+Tab visits the radio group. Arrow keys move the selection and Space activates a focused choice. Scripted clicks can be canceled. Accepted changes reach both JavaScript and URL-encoded form submission. The engine checks required values and honors novalidate and formnovalidate. Reset, indeterminate state, accent-color and the full validity API are still pending.
+
 ## Try a server-rendered page
 
 With PHP CLI installed, start the example server from the repository root.
@@ -13,7 +19,7 @@ To exercise the same workflow automatically, run these Windows commands. The dri
     cargo build -p op_engine --example php_forms
     python tools/php_smoke.py
 
-The example uses [server-side PHP](../examples/php/routes/index.php). OPBrowser receives HTML and never starts a PHP interpreter for a page. Forms support same-origin HTTP(S) targets in the current window, including submitter overrides, canceled events, UTF-8 URL encoding and repeated names. The encoded data limit is 64 KiB. POST redirects are rejected. File upload, multipart and constraint validation are pending. Checkbox, radio and selection values come from the current DOM attributes.
+The example uses [server-side PHP](../examples/php/routes/index.php). OPBrowser receives HTML and never starts a PHP interpreter for a page. Forms support same-origin HTTP(S) targets in the current window, including submitter overrides, canceled events, UTF-8 URL encoding and repeated names. The encoded data limit is 64 KiB. POST redirects are rejected. File upload and multipart remain pending. Checkbox and radio controls submit their live checked state. Select uses DOM option attributes.
 
 ### Disclosure controls
 

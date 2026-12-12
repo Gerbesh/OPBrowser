@@ -1,5 +1,16 @@
 # Compatibility measurement
 
+## 12 December 2026 - CSS layout retest
+
+| Pinned sample | Before | Current | Render errors |
+| --- | ---: | ---: | ---: |
+| Static v1 exact | 194/200 | 197/200 | 0 |
+| Positioning v1 exact | 39/100 | 56/100 | 0 |
+
+Both use WPT `97fe10c5d0e12e4a9d90f77b8db0602c64f3ad2d`. The separate upstream fuzzy report matched 198/200 static references. Three flex trimming failures were resolved. Exact comparison still counts two Rec.2020 differences and one XYZ case. Inline-axis margin trimming is supported as a compatibility extension for the pinned fixtures. The result does not imply coverage of every CSS Box draft.
+
+The engine now distinguishes a real line baseline from a synthetic table-cell edge. It resolves mixed percentage and absolute sizes against the containing block, honors explicitly specified body margins and keeps the nearest positioned ancestor through a static float. Sticky offsets currently apply to blocks in nested scroll containers. The outer window still scrolls by shifting the painted document.
+
 Compatibility percentages must come from repeatable external suites, not milestone intuition or
 project-owned regression counts. OPBrowser reports each metric with a named manifest version and
 a pinned upstream revision.

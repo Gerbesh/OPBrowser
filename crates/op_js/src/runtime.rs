@@ -16,6 +16,7 @@ use std::{
 };
 
 mod bigint;
+mod choices;
 mod dynamic;
 mod json_methods;
 pub(crate) mod modules;
@@ -881,6 +882,8 @@ pub struct JsRuntime {
     dom_pending_parents: HashMap<usize, usize>,
     dom_document_root: Option<usize>,
     dom_attributes: HashMap<usize, HashMap<String, String>>,
+    dom_checked: HashMap<usize, bool>,
+    dom_changed_checks: std::collections::HashSet<usize>,
     // UTF-16 indices. Direction: 0=none, 1=forward, 2=backward.
     dom_text_selections: HashMap<usize, (usize, usize, u8)>,
     dom_class_lists: HashMap<usize, ObjectId>,
@@ -1080,6 +1083,8 @@ impl Default for JsRuntime {
             dom_pending_parents: HashMap::new(),
             dom_document_root: None,
             dom_attributes: HashMap::new(),
+            dom_checked: HashMap::new(),
+            dom_changed_checks: std::collections::HashSet::new(),
             dom_text_selections: HashMap::new(),
             dom_class_lists: HashMap::new(),
             dom_node_lists: HashMap::new(),
@@ -1636,6 +1641,8 @@ impl JsRuntime {
         self.dom_pending_parents.clear();
         self.dom_document_root = None;
         self.dom_attributes.clear();
+        self.dom_checked.clear();
+        self.dom_changed_checks.clear();
         self.dom_class_lists.clear();
         self.dom_node_lists.clear();
         self.dom_html_collections.clear();
@@ -4295,6 +4302,12 @@ impl JsRuntime {
                 }
             }
         }
+        if let Some(value) = self.dom_checked.remove(&virtual_node) {
+            self.dom_checked.insert(physical_node, value);
+        }
+        if self.dom_changed_checks.remove(&virtual_node) {
+            self.dom_changed_checks.insert(physical_node);
+        }
         if let Some(attributes) = self.dom_attributes.remove(&virtual_node) {
             self.dom_attributes.insert(physical_node, attributes);
         }
@@ -4560,6 +4573,10 @@ impl JsRuntime {
                 .retain(|node, _| !forgotten_nodes.contains(node));
             self.dom_attributes
                 .retain(|node, _| !forgotten_nodes.contains(node));
+            self.dom_checked
+                .retain(|node, _| !forgotten_nodes.contains(node));
+            self.dom_changed_checks
+                .retain(|node| !forgotten_nodes.contains(node));
             self.dom_tags
                 .retain(|node, _| !forgotten_nodes.contains(node));
             self.dom_namespaces
@@ -4682,6 +4699,11 @@ impl JsRuntime {
         path: &[usize],
         trusted: bool,
     ) -> Result<DomClickDispatch, JsError> {
+        if let Some(&node) = path.first()
+            && self.checkable_input(node)
+        {
+            return self.click_choice(node, path, trusted);
+        }
         self.dispatch_dom_native_event_path(path, "click", true, true, trusted, None)
     }
 
@@ -11043,6 +11065,11 @@ impl JsRuntime {
                 .entry(node)
                 .or_default()
                 .insert(name.clone(), value.clone());
+            if matches!(name.as_str(), "checked" | "type" | "form" | "name")
+                && self.checkable_input(node)
+            {
+                self.uncheck_radio_peers(node);
+            }
             self.dom_operations
                 .push(DomOperation::SetAttribute { node, name, value });
             return Ok(CallOutcome::Value(JsValue::Undefined));
@@ -12973,13 +13000,16 @@ impl JsRuntime {
                                 return Ok(JsValue::Null);
                             }
                         }
-                        if key == "open"
-                            && self.dom_tags.get(&node).is_some_and(|tag| tag == "details")
+                        if key == "checked"
+                            && self.dom_tags.get(&node).is_some_and(|s| s == "input")
                         {
+                            return Ok(JsValue::Boolean(self.input_checked(node)));
+                        }
+                        if let Some(attribute) = self.boolean_attribute(node, key) {
                             return Ok(JsValue::Boolean(
                                 self.dom_attributes
                                     .get(&node)
-                                    .is_some_and(|attrs| attrs.contains_key("open")),
+                                    .is_some_and(|attrs| attrs.contains_key(attribute)),
                             ));
                         }
                         if key == "value"
@@ -13001,6 +13031,8 @@ impl JsRuntime {
                                             .is_some_and(|tag| tag == "textarea")
                                         {
                                             self.dom_text.get(&node).cloned().unwrap_or_default()
+                                        } else if self.checkable_input(node) {
+                                            "on".to_owned()
                                         } else {
                                             String::new()
                                         }
@@ -13732,27 +13764,39 @@ impl JsRuntime {
             }
             return Ok(());
         }
-        if key == "open"
+        if key == "checked"
             && let ObjectKind::DomElement(node) = self.object(*id)?.kind
-            && self.dom_tags.get(&node).is_some_and(|tag| tag == "details")
+            && self.dom_tags.get(&node).is_some_and(|s| s == "input")
+        {
+            self.write_checked(node, value.is_truthy());
+            return Ok(());
+        }
+        if let ObjectKind::DomElement(node) = self.object(*id)?.kind
+            && let Some(attribute) = self.boolean_attribute(node, key)
         {
             if value.is_truthy() {
-                self.stage_dom_attribute(node, "open", String::new())?;
+                self.stage_dom_attribute(node, attribute, String::new())?;
+                if attribute == "checked" {
+                    self.uncheck_radio_peers(node);
+                }
             } else if self
                 .dom_attributes
                 .get(&node)
-                .is_some_and(|attrs| attrs.contains_key("open"))
+                .is_some_and(|attrs| attrs.contains_key(attribute))
             {
                 if self.dom_operations.len() >= 256 {
                     return Err(JsError::execution_limit(
                         "DOM attribute mutation budget exceeded",
                     ));
                 }
-                self.observe_attribute(node, "open")?;
-                self.dom_attributes.entry(node).or_default().remove("open");
+                self.observe_attribute(node, attribute)?;
+                self.dom_attributes
+                    .entry(node)
+                    .or_default()
+                    .remove(attribute);
                 self.dom_operations.push(DomOperation::RemoveAttribute {
                     node,
-                    name: "open".into(),
+                    name: attribute.into(),
                 });
             }
             return Ok(());

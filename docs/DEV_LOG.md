@@ -4285,3 +4285,9 @@ This file is append-only project history.
 - Added first-summary activation, named disclosure groups, hidden collapsed content and native toggle states. Recorded S163 through S165 and the new architecture and walkthroughs.
 - Reused WinHTTP sessions by deadline and protocol preference. A worker-local handle destructor stalled process exit in an early experiment. Immutable process sessions avoid closing handles during thread teardown. The shorter QUIC handshake and short-lived TCP hints reduced repeated delay on the public retest. Document metrics come from the completed response.
 - Passed formatting, strict Clippy, 1,448 tests, startup, PHP, all three JavaScript selections and the Release departures smoke. Local median navigation was 57 ms versus 23 ms. Exact WPT counts matched the JS-only build. The [public site report](REAL_WEB_BASELINE.md) records remaining failures. Screenshots, external checkouts, PHP binaries and response data remain local.
+
+## 12 December 2026 - Interactive choices and used layout geometry
+
+- Added choice activation, event cancellation, radio grouping and required-value feedback. Added the offline boat trip example and tested its submitted result. Body titles stay in their original subtree so a native host can request a reliable document title. Exposed link visibility and keyboard ownership.
+- Fixed table baselines, positioned descendants through static floats, percentage arithmetic and explicit body margins. Updated the coordinate expectations that had included the old fixed page inset despite an explicit zero margin. Added regressions for unspecified sides, mixed units and nested sticky geometry.
+- Added logical margin handling, flex and block edge trimming and inline grid contributions. Static exact WPT rose to 197/200 and positioning to 56/100 with unchanged inputs. S166 through S169 document the new paths.

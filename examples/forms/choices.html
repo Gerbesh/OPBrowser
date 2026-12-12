@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прогулка на катере</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; padding: 22px; background: #e8f2f4; color: #173752; font: 17px/1.5 "Segoe UI", sans-serif }
+main { display: block; max-width: 640px; margin: 0 auto; background: white }
+header { display: block; background: #123952; color: white; padding: 18px 26px }
+small { color: #a7f2e7; letter-spacing: 2px; font-weight: bold }
+h1 { margin: 7px 0 0; font-size: 30px }
+form { padding: 18px 26px }
+h2 { font-size: 19px; margin: 0 0 8px }
+p { margin: 0 0 12px }
+.option { padding: 8px 10px; background: #f0f7fb; margin: 4px 0 }
+label { cursor: pointer; margin-left: 5px }
+input { vertical-align: middle }
+input:checked + label { color: #055a94; font-weight: bold }
+.extra { padding-top: 12px; margin-top: 14px; border-top: 1px solid #d3e2e8 }
+button { margin: 5px 0 12px; padding: 10px 19px; background: #065e7e; color: white; border: 0; font-weight: bold; cursor: pointer }
+button:hover { background: #074368 }
+output { display: block; color: #006553; font-weight: bold; margin-bottom: 12px }
+.hint { color: #51677a; font-size: 14px; margin: 0 }
+@media (max-width: 480px) {
+  body { padding: 6px }
+  header, form { padding: 14px }
+  h1 { font-size: 24px }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>РЕЧНОЙ КЛУБ</small>
+<h1>Прогулка на катере</h1>
+</header>
+<form id="trip">
+<h2>Когда отправимся?</h2>
+<p class="option"><input id="am" type="radio" name="time" value="10:00" required><label for="am">10:00 · Утро на реке</label></p>
+<p class="option"><input id="pm" type="radio" name="time" value="18:00"><label for="pm">18:00 · Вечерние огни</label></p>
+<p class="extra"><input id="guide" type="checkbox" name="guide"><label for="guide">Добавить аудиогид</label></p>
+<p><input id="check" type="checkbox" name="confirmed" required><label for="check">Буду на пристани за 15 минут</label></p>
+<button type="submit" id="plan">Составить план</button>
+<output id="result">Выберите время и подтвердите приход.</output>
+<p class="hint">Tab переключает поля, стрелки меняют время, пробел ставит галочку. Это локальный пример без бронирования и передачи данных.</p>
+</form>
+</main>
+<script>
+var trip = document.getElementById('trip');
+var result = document.getElementById('result');
+var morning = document.getElementById('am');
+var guide = document.getElementById('guide');
+trip.addEventListener('change', function() {
+  result.textContent = 'Нажмите «Составить план», когда будете готовы.';
+});
+trip.addEventListener('submit', function(event) {
+  event.preventDefault();
+  var arrival = morning.checked ? '09:45' : '17:45';
+  result.textContent = 'Встречаемся в ' + arrival + ' у пристани.' + (guide.checked ? ' Возьмите наушники.' : '');
+});
+</script>
+</body>
+</html>

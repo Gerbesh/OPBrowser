@@ -1,5 +1,21 @@
 # OPBrowser Code Slices
 
+## S169 - Resolve a sticky block after scroll
+
+Resolve the percentage and pixel components against the available size, constrain movement by the containing block, then place the sticky block relative to the inner scrollport. Move hit regions with the paint commands. The [positioning tests](../crates/op_layout/tests/positioning.rs) also check floats and body margins.
+
+## S168 - Trim edge contributions before layout
+
+Resolve logical margins and trimming sides. Adjust the main and cross axes of eligible flex items, including intrinsic contributions. Check the resulting geometry in [margin trim tests](../crates/op_layout/tests/margin_trim.rs).
+
+## S167 - Prevent incomplete form submission
+
+Collect missing values before dispatching submit. Dispatch invalid events, focus a reportable invalid control and paint its explanation. Bypass validation when the form or submitter requests it.
+
+## S166 - Select a choice and render it
+
+Label or keyboard activation updates checked state and named radio peers. Dispatch cancellable click with rollback, then input and change on an accepted edit. Style, layout and form serialization read the live value. [Engine tests](../crates/op_engine/src/submission/tests.rs) drive the [example](../examples/forms/choices.html) through its resulting text.
+
 ## S165 - Open one disclosure in a named group
 
 A click or Enter on the first summary goes through the cancelable activation path. Opening a details element closes its named peers. Sync the open attributes and dispatch old/new states before the next layout. The renderer visits only the first summary of a closed details element. The [tests](../crates/op_engine/src/details.rs) cover direct text, nested elements, different parents and cancellation.

@@ -1,5 +1,8 @@
+mod choices;
 mod grid;
 mod icons;
+mod sticky;
+mod trim;
 
 use super::inline::{
     FirstLinePaint, InlineAtomic, InlineBoxStyle, InlineBoxes, InlineChar, InlineFragment,
@@ -58,6 +61,9 @@ pub(super) fn layout(
 
     let mut flex_widths = HashMap::new();
     let mut mask_cache = masks::MaskCache::default();
+    let [top, right, bottom, left] = computed_styles.body_margins(root);
+    let fallback_left = if left { 0 } else { 32 };
+    let fallback_right = if right { 0 } else { 32 };
     let mut context = Context {
         document,
         images,
@@ -75,16 +81,18 @@ pub(super) fn layout(
         inline_boxes: InlineBoxes::default(),
         viewport_width,
         viewport_height,
-        width: (viewport_width - 64).max(160),
-        y: 28,
+        width: (viewport_width - fallback_left - fallback_right).max(160),
+        y: if top { 0 } else { 28 },
         pending_margin: None,
         positioning_stack: Vec::new(),
         flow_height_stack: vec![Some(viewport_height)],
         inline_positioned: Vec::new(),
         inline_fragments: Vec::new(),
         deferred_inline: Vec::new(),
+        float_inline_anchor: None,
         deferred_flex: None,
         block_epoch: 0,
+        sticky: Vec::new(),
         line_baselines: None,
         floats: Vec::new(),
         decorations: Vec::new(),
@@ -107,11 +115,20 @@ pub(super) fn layout(
             BlockContent::Element(root),
             None,
             root_style,
-            32,
+            fallback_left,
             context.width,
         );
         context.flush_pending_margin();
     }
+    context.resolve_sticky(
+        0,
+        ClipRect {
+            x: 0,
+            y: 0,
+            width: viewport_width,
+            height: viewport_height,
+        },
+    );
     context.finish_deferred_inline();
     // Preserve offscreen target bounds before overflow clipping removes hit pixels.
     let mut focus_regions = context.click_regions.clone();
@@ -126,7 +143,7 @@ pub(super) fn layout(
     );
     LayoutTree {
         viewport_width,
-        content_height: context.y + 24,
+        content_height: context.y.saturating_add(if bottom { 0 } else { 24 }),
         box_decorations: context.decorations,
         text_boxes: context.text,
         image_boxes: context.images_out,
@@ -173,7 +190,7 @@ fn collect_paint_groups(
             if let Some(style) = styles.style_for(node)
                 && style.position != Position::Static
                 && (style.z_index.is_some()
-                    || style.position == Position::Fixed
+                    || matches!(style.position, Position::Fixed | Position::Sticky)
                     || style.opacity < 1.0
                     || style.invert_filter > 0.0)
                 && !matches!(style.display, Display::None | Display::Contents)
@@ -238,11 +255,15 @@ struct Context<'a, 'm> {
     inline_positioned: Vec<InlinePositioned<'a>>,
     inline_fragments: Vec<InlineFragment>,
     deferred_inline: Vec<DeferredInlinePositioned<'a>>,
+    // Floats have a separate inline formatting context but can still have
+    // an inline containing block outside the float for absolute descendants.
+    float_inline_anchor: Option<(NodeId, usize)>,
     // Only a flex item's temporary context needs to export descendants
     // whose containing block lies outside that item.
     deferred_flex: Option<Vec<DeferredFlexPositioned<'a>>>,
     block_epoch: usize,
     line_baselines: Option<LineBaselines>,
+    sticky: Vec<sticky::Pending>,
     floats: Vec<FloatBox>,
     decorations: Vec<BoxDecoration>,
     text: Vec<TextBox>,
@@ -406,6 +427,7 @@ struct Style {
     flex_wrap: FlexWrap,
     flex_direction: FlexDirection,
     flex_gap: FlexGap,
+    margin_trim: op_css::MarginTrim,
     justify_content: JustifyContent,
     align_items: AlignItems,
     align_content: AlignContent,
@@ -484,6 +506,9 @@ struct FlexConstraints {
     // A single column with a known width can stretch before measuring
     // text, so wrapping contributes to the initial main size.
     column_align: Option<AlignItems>,
+    // A non-wrapping column has a definite pair of cross edges even before
+    // line collection. Trim them before stretching auto-width descendants.
+    column_trim: trim::Sides,
 }
 
 impl FlexConstraints {
@@ -751,6 +776,7 @@ struct TableCellLayout {
     vertical_extras: i32,
     vertical_align: VerticalAlign,
     baseline_from_top: Option<i32>,
+    has_line: bool,
     decoration_start: usize,
     decoration_end: usize,
     text_start: usize,
@@ -1166,6 +1192,24 @@ impl<'a> Context<'a, '_> {
         static_position: (i32, i32, i32),
         containing_override: Option<PositioningContext>,
     ) {
+        if containing_override.is_none()
+            && style.position == Position::Absolute
+            && let Some((ancestor, depth)) = self.float_inline_anchor
+            && self.positioning_stack.len() == depth
+        {
+            self.deferred_inline.push(DeferredInlinePositioned {
+                element: InlinePositioned {
+                    id,
+                    href,
+                    style,
+                    display,
+                },
+                static_position,
+                ancestor,
+                fallback: self.current_positioning_context(),
+            });
+            return;
+        }
         // A temporary flex layout starts at (0, 0). Preserve the hypothetical
         // position until the final item offset and the real ancestor are known.
         if let Some(pending) = &mut self.deferred_flex
@@ -1353,6 +1397,9 @@ impl<'a> Context<'a, '_> {
             .unwrap_or(static_y);
         self.y = provisional_y;
         self.pending_margin = None;
+        // Percent heights on out-of-flow boxes use the positioned padding box
+        // (or viewport), even when their immediate parent has auto height.
+        self.flow_height_stack.push(positioning.height);
         style.float_side = FloatSide::None;
         style.clear = Clear::None;
 
@@ -1396,6 +1443,7 @@ impl<'a> Context<'a, '_> {
                 layout_width_basis,
             );
         }
+        self.flow_height_stack.pop();
         self.flush_pending_margin();
 
         if top.is_none()
@@ -1559,6 +1607,7 @@ impl<'a> Context<'a, '_> {
                 | Display::FlowRootListItem
                 | Display::Flex
                 | Display::Grid
+                | Display::InlineGrid
                 | Display::InlineFlex
                 | Display::InlineBlock
         );
@@ -1635,6 +1684,7 @@ impl<'a> Context<'a, '_> {
         // Own background/border is never clipped by the box's overflow.
         // Only subsequent descendants are captured for clipping.
         let child_output_start = self.output_start();
+        let first_sticky = self.sticky.len();
         let child_scroll_start = self.overflow.containers.len();
         let child_decoration_start = self.decorations.len();
         let child_text_start = self.text.len();
@@ -1665,7 +1715,7 @@ impl<'a> Context<'a, '_> {
         self.flow_height_stack.push(definite_content_height);
 
         let grid = match content {
-            BlockContent::Element(id) if display == Display::Grid => {
+            BlockContent::Element(id) if matches!(display, Display::Grid | Display::InlineGrid) => {
                 self.layout_grid(id, href, style, content_x, content_width, height_limits)
             }
             _ => false,
@@ -1754,9 +1804,16 @@ impl<'a> Context<'a, '_> {
             );
         }
         self.flow_height_stack.pop();
-        // Parent/child margin collapse is intentionally deferred; consume the final
-        // child margin before this block's padding/border boundary.
-        self.flush_pending_margin();
+        // The last collapsed margin is still pending at the parent's inner
+        // boundary. Trimming it must leave the parent's own margin unchanged.
+        if style.margin_trim.block_end
+            && !grid
+            && !matches!(display, Display::Flex | Display::InlineFlex)
+        {
+            self.pending_margin = None;
+        } else {
+            self.flush_pending_margin();
+        }
         if establishes_bfc {
             let float_bottom = self
                 .floats
@@ -1837,6 +1894,43 @@ impl<'a> Context<'a, '_> {
         } else {
             0
         };
+        if self.sticky.len() > first_sticky {
+            self.constrain_sticky(
+                first_sticky,
+                ClipRect {
+                    x: content_x,
+                    y: content_top,
+                    width: content_width.saturating_add(max_scroll_left),
+                    height: target_content_height.saturating_add(if vertical_scrollable {
+                        max_scroll_top
+                    } else {
+                        0
+                    }),
+                },
+            );
+            if is_scroll_container {
+                self.resolve_sticky(
+                    first_sticky,
+                    ClipRect {
+                        x: border_x
+                            .saturating_add(used.border.left.width)
+                            .saturating_add(scroll_left),
+                        y: border_y
+                            .saturating_add(used.border.top.width)
+                            .saturating_add(scroll_top),
+                        width: used
+                            .border_width
+                            .saturating_sub(used.border.left.width)
+                            .saturating_sub(used.border.right.width)
+                            .max(0),
+                        height: target_content_height
+                            .saturating_add(padding_top)
+                            .saturating_add(padding_bottom)
+                            .max(0),
+                    },
+                );
+            }
+        }
         if scroll_top != 0 || scroll_left != 0 {
             self.translate_outputs_since(child_output_start, -scroll_left, -scroll_top);
         }
@@ -1914,16 +2008,13 @@ impl<'a> Context<'a, '_> {
         }
 
         if let BlockContent::Element(node) = content {
-            let (dx, dy) = if style.position == Position::Relative {
-                relative_position_offset(style, containing_width, containing_height)
-            } else {
-                (0, 0)
-            };
+            // The common translation path moves this hit rectangle along with
+            // the box. Applying the relative offsets here too would double them.
             self.click_regions.push(ClickRegion {
                 node,
                 paint_key: None,
-                x: border_x.saturating_add(dx),
-                y: border_y.saturating_add(dy),
+                x: border_x,
+                y: border_y,
                 width: used.border_width.max(0),
                 height: self.y.saturating_sub(border_y).max(0),
             });
@@ -1943,7 +2034,24 @@ impl<'a> Context<'a, '_> {
                 | BlockContent::ImageAlt(id) => id,
             };
             self.mark_positioned_outputs_since(output_start, self.paint_group(id, style));
-        } else if style.opacity < 1.0 || style.invert_filter > 0.0 {
+        } else if style.position == Position::Sticky
+            || style.opacity < 1.0
+            || style.invert_filter > 0.0
+        {
+            if style.position == Position::Sticky && matches!(content, BlockContent::Element(_)) {
+                self.sticky.push(sticky::Pending {
+                    start: output_start,
+                    end: self.output_start(),
+                    inset: style.inset,
+                    margins: Edges {
+                        left: used.margin_left,
+                        right: used.margin_right,
+                        top: margin_top,
+                        bottom: margin_bottom,
+                    },
+                    travel: None,
+                });
+            }
             let id = match content {
                 BlockContent::Element(id)
                 | BlockContent::Generated(id, _)
@@ -2071,8 +2179,10 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            float_inline_anchor: None,
             deferred_flex: None,
             block_epoch: 0,
+            sticky: Vec::new(),
             line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
@@ -2271,7 +2381,12 @@ impl<'a> Context<'a, '_> {
             .measure("0", font, style.inline.weight, style.inline.font_style)
             .width
             .max(1);
-        let intrinsic = cell.saturating_mul(columns as i32).saturating_add(4);
+        let choice = element.is_checkable();
+        let intrinsic = if choice {
+            18
+        } else {
+            cell.saturating_mul(columns as i32).saturating_add(4)
+        };
         let border = resolve_border_edges(style.border);
         let horizontal_extras = resolve_length(style.padding.left, containing_width)
             .max(0)
@@ -2295,10 +2410,11 @@ impl<'a> Context<'a, '_> {
         // A percentage height without a definite containing block is auto.
         let to_height =
             |value| size_to_content_height(value, style.box_sizing, None, vertical_extras);
-        let mut height = style
-            .height
-            .and_then(to_height)
-            .unwrap_or(font.saturating_add(6));
+        let mut height = style.height.and_then(to_height).unwrap_or(if choice {
+            18
+        } else {
+            font.saturating_add(6)
+        });
         if let Some(min) = to_height(style.min_height) {
             height = height.max(min);
         }
@@ -2306,6 +2422,9 @@ impl<'a> Context<'a, '_> {
             height = height.min(max);
         }
         let height = height.clamp(1, 4096);
+        if choice {
+            return choices::atomic(id, element, width, height, style.inline.visible);
+        }
         let value = attribute(element, "value").unwrap_or("");
         let kind = attribute(element, "type").unwrap_or("text");
         let source = if kind == "password" && !value.is_empty() {
@@ -2402,7 +2521,15 @@ impl<'a> Context<'a, '_> {
             .max(1);
 
         if style.width.is_none() {
-            let intrinsic = self.positioned_shrink_to_fit_content_width(id, style, available);
+            let intrinsic =
+                if self.block_content_display(BlockContent::Element(id)) == Display::InlineGrid {
+                    self.inline_grid_size(id, style, available)
+                } else {
+                    None
+                };
+            let intrinsic = intrinsic.unwrap_or_else(|| {
+                self.positioned_shrink_to_fit_content_width(id, style, available)
+            });
             style.width = Some(LengthPercentage::Px(intrinsic.max(1) as f32));
         }
 
@@ -2437,8 +2564,10 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            float_inline_anchor: None,
             deferred_flex: None,
             block_epoch: 0,
+            sticky: Vec::new(),
             line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
@@ -2552,8 +2681,10 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            float_inline_anchor: None,
             deferred_flex: None,
             block_epoch: 0,
+            sticky: Vec::new(),
             line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
@@ -2607,11 +2738,18 @@ impl<'a> Context<'a, '_> {
         let column = main == FlexAxis::Vertical;
         let wrap = style.flex_wrap != FlexWrap::NoWrap;
         let width = containing_width.max(1);
+        let main_trim = trim::Sides::for_axis(style, main);
+        let cross_trim = trim::Sides::for_axis(style, cross);
         let constraints = FlexConstraints {
             main,
             width,
             height: height.definite,
             column_align: (column && !wrap && !intrinsic).then_some(style.align_items),
+            column_trim: if column && !wrap {
+                cross_trim
+            } else {
+                trim::Sides::default()
+            },
         };
         let children = self.document.rendered_children(id).to_vec();
         let mut pending = Vec::new();
@@ -2670,29 +2808,49 @@ impl<'a> Context<'a, '_> {
                 height.used(
                     children_out
                         .iter()
-                        .map(|item| item.hypothetical_size(main))
+                        .enumerate()
+                        .map(|(i, item)| {
+                            main_trim
+                                .at(main_reversed, i, children_out.len())
+                                .contribution(item, main, width)
+                        })
                         .fold(gaps, i32::saturating_add),
                 )
             })
         } else {
             width
         };
+        let first = main_trim.at(main_reversed, 0, 2);
+        let last = main_trim.at(main_reversed, 1, 2);
         for child in children_out {
-            let size = child.hypothetical_size(main);
-            let next = occupied.saturating_add(main_gap).saturating_add(size);
-            if wrap && !current.is_empty() && next > limit {
+            let next = occupied.saturating_add(main_gap);
+            if wrap
+                && !current.is_empty()
+                && next.saturating_add(last.contribution(&child, main, width)) > limit
+            {
                 lines.push(std::mem::take(&mut current));
             }
-            occupied = if current.is_empty() { size } else { next };
+            occupied = if current.is_empty() {
+                first.contribution(&child, main, width)
+            } else {
+                next.saturating_add(child.hypothetical_size(main))
+            };
             current.push(child);
         }
         if !current.is_empty() {
             lines.push(current);
         }
-        for line in &mut lines {
+        let line_count = lines.len();
+        for (index, line) in lines.iter_mut().enumerate() {
+            if style.margin_trim != op_css::MarginTrim::NONE {
+                let across = cross_trim.at(cross_reversed, index, line_count);
+                let count = line.len();
+                for (i, item) in line.iter_mut().enumerate() {
+                    item.trim_margins(main, main_trim.at(main_reversed, i, count), across, width);
+                }
+            }
             self.resolve_flex_line(line, limit, main_gap, constraints);
         }
-        let line_count = lines.len();
         let line_metrics: Vec<_> = lines
             .iter()
             .map(|line| FlexLineMetrics::measure(line, cross, style.align_items))
@@ -3166,6 +3324,9 @@ impl<'a> Context<'a, '_> {
                         self.flush_anonymous_flex_item(pending, inherited, constraints, output);
                         // Keep the container's axis across display:contents wrappers.
                         let mut base_style = current;
+                        constraints
+                            .column_trim
+                            .clear(&mut base_style.margin, FlexAxis::Horizontal);
                         if let Some(basis) = current.flex_basis {
                             match constraints.main {
                                 FlexAxis::Horizontal => base_style.width = Some(basis),
@@ -3350,8 +3511,10 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            float_inline_anchor: None,
             deferred_flex: Some(Vec::new()),
             block_epoch: 0,
+            sticky: Vec::new(),
             line_baselines: None,
             floats: Vec::new(),
             decorations: Vec::new(),
@@ -3654,6 +3817,7 @@ impl<'a> Context<'a, '_> {
                 .then(|| self.collapsed_table_borders(&grid, style));
             let mut row_heights = vec![0; grid.row_count];
             let mut row_baselines = vec![None; grid.row_count];
+            let mut row_has_line = vec![false; grid.row_count];
             let mut cell_layouts = Vec::new();
             let mut row_origins = vec![0; grid.row_count];
             let mut row_top = self.y.saturating_add(vertical_spacing);
@@ -3707,6 +3871,7 @@ impl<'a> Context<'a, '_> {
                         && let Some(cell_baseline) = cell.baseline_from_top
                     {
                         has_baseline = true;
+                        row_has_line[row] |= cell.has_line;
                         baseline = baseline.max(cell_baseline);
                         below_baseline =
                             below_baseline.max(cell.natural_height.saturating_sub(cell_baseline));
@@ -3763,7 +3928,9 @@ impl<'a> Context<'a, '_> {
             let mut final_row_top = self.y.saturating_add(vertical_spacing);
             for (row, &height) in row_heights.iter().enumerate() {
                 row_offsets[row] = final_row_top.saturating_sub(row_origins[row]);
-                if let Some(baseline) = row_baselines[row] {
+                // A synthesized bottom edge aligns empty cells within a row, but
+                // it is not an in-flow line box for an enclosing inline-block.
+                if let Some(baseline) = row_baselines[row].filter(|_| row_has_line[row]) {
                     LineBaselines::single(final_row_top.saturating_add(baseline))
                         .append_to(&mut self.line_baselines);
                 }
@@ -4786,7 +4953,9 @@ impl<'a> Context<'a, '_> {
         let mut minimum = 0i32;
         let mut preferred = 0i32;
         let mut spacing = 0;
-        let mut include = |(min, max): (i32, i32)| {
+        let mut trim = trim::Intrinsic::new(style, row);
+        let mut include = |sizes: (i32, i32), order: i32, margin: MarginEdges| {
+            let (min, max) = trim.include(sizes, order, margin);
             // A wrapped row can put each item on its own line at min-content.
             minimum = if row && style.flex_wrap == FlexWrap::NoWrap {
                 minimum.saturating_add(spacing).saturating_add(min)
@@ -4801,7 +4970,7 @@ impl<'a> Context<'a, '_> {
             spacing = gap;
         };
         if let Some(width) = self.flex_icon_width(id, PseudoElement::Before) {
-            include((width, width));
+            include((width, width), 0, MarginEdges::ZERO);
         }
         let mut nodes: Vec<_> = self.document.children(id).iter().copied().rev().collect();
         let mut text = String::new();
@@ -4833,7 +5002,7 @@ impl<'a> Context<'a, '_> {
             if !text.is_empty() {
                 let sizes = self.measure_table_intrinsic_text(&text, style.inline);
                 if sizes.1 > 0 {
-                    include(sizes);
+                    include(sizes, 0, MarginEdges::ZERO);
                 }
                 text.clear();
             }
@@ -4847,13 +5016,18 @@ impl<'a> Context<'a, '_> {
                 min = min.max(descendant);
                 max = max.max(descendant);
             }
-            include(intrinsic_flex_outer_widths(item, row, min, max));
+            include(
+                intrinsic_flex_outer_widths(item, row, min, max),
+                item.order,
+                item.margin,
+            );
         }
         if let Some(width) = self.flex_icon_width(id, PseudoElement::After) {
-            include((width, width));
+            include((width, width), 0, MarginEdges::ZERO);
         }
-        self.flex_widths.insert(id, (minimum, preferred));
-        (minimum, preferred)
+        let sizes = trim.finish(minimum, preferred);
+        self.flex_widths.insert(id, sizes);
+        sizes
     }
 
     /// Measure forced lines independently. Raw source newlines collapse
@@ -5408,11 +5582,13 @@ impl<'a> Context<'a, '_> {
             .saturating_add(border.bottom.width);
         let natural_height = target_content_height.saturating_add(vertical_extras).max(1);
 
+        let has_line = self.line_baselines.is_some();
         self.line_baselines = saved_baselines;
         self.y = saved_y;
         self.pending_margin = saved_margin;
 
         TableCellLayout {
+            has_line,
             decoration,
             row: placement.row,
             rowspan: placement.rowspan,
@@ -5670,7 +5846,13 @@ impl<'a> Context<'a, '_> {
         );
         let descendants =
             self.self_collapsing_children_margin(id, style, containing_width, depth + 1)?;
-        Some(collapse_margins(own, descendants))
+        Some(
+            if style.margin_trim.block_start || style.margin_trim.block_end {
+                own
+            } else {
+                collapse_margins(own, descendants)
+            },
+        )
     }
 
     fn self_collapsing_children_margin(
@@ -5716,10 +5898,17 @@ impl<'a> Context<'a, '_> {
                     let painted_form_control = match tag {
                         "textarea" => true,
                         "input" => {
-                            matches!(
-                                attribute(element, "type").unwrap_or("text"),
-                                "text" | "search" | "email" | "url" | "tel" | "password" | "number"
-                            )
+                            element.is_checkable()
+                                || matches!(
+                                    attribute(element, "type").unwrap_or("text"),
+                                    "text"
+                                        | "search"
+                                        | "email"
+                                        | "url"
+                                        | "tel"
+                                        | "password"
+                                        | "number"
+                                )
                         }
                         _ => false,
                     };
@@ -5797,6 +5986,9 @@ impl<'a> Context<'a, '_> {
             .document
             .element(parent)
             .is_some_and(|element| element.tag_name == "select");
+        let mut inherited = inherited;
+        inherited.margin_trim.block_start &= collapsible_inline_items(items);
+        let start_y = self.y;
         let mut index = 0usize;
         while index < children.len() {
             let child = children[index];
@@ -5818,6 +6010,15 @@ impl<'a> Context<'a, '_> {
                     containing_width,
                     items,
                 );
+                // A zero-height, self-collapsing block leaves a pending
+                // margin at the same edge. It cannot consume the trim.
+                if inherited.margin_trim.block_start {
+                    if self.y == start_y && collapsible_inline_items(items) {
+                        self.pending_margin = None;
+                    } else {
+                        inherited.margin_trim.block_start = false;
+                    }
+                }
                 index = index.saturating_add(1);
                 continue;
             }
@@ -5846,6 +6047,7 @@ impl<'a> Context<'a, '_> {
 
             self.emit(items, inherited, containing_x, containing_width);
             self.anonymous_table(&group, parent, inherited, containing_x, containing_width);
+            inherited.margin_trim.block_start = false;
         }
     }
 
@@ -5960,6 +6162,13 @@ impl<'a> Context<'a, '_> {
                     return;
                 }
                 let mut current = self.element_style(id, tag, inherited);
+                if inherited.margin_trim.block_start
+                    && is_block_level_display(display)
+                    && current.float_side == FloatSide::None
+                    && !matches!(current.position, Position::Absolute | Position::Fixed)
+                {
+                    current.margin.top = MarginValue::ZERO;
+                }
                 current.inline_ancestor_dx = inherited.inline_ancestor_dx;
                 current.inline_ancestor_dy = inherited.inline_ancestor_dy;
                 if display == Display::Inline && current.position == Position::Relative {
@@ -6051,7 +6260,19 @@ impl<'a> Context<'a, '_> {
                     let dy = current.inline_ancestor_dy;
                     current.inline_ancestor_dx = 0;
                     current.inline_ancestor_dy = 0;
+                    let anchor = self.float_inline_anchor;
+                    if let Some(ancestor) = self
+                        .inline_boxes
+                        .positioned_ancestor(inherited.inline.boxes)
+                    {
+                        self.float_inline_anchor = Some((ancestor, self.positioning_stack.len()));
+                    }
+                    // A float leaves normal flow and does not split the enclosing
+                    // inline. Keep its padding fragment even if it is otherwise empty.
+                    let epoch = self.block_epoch;
                     self.float_block(id, href, current, containing_x, containing_width, side);
+                    self.block_epoch = epoch;
+                    self.float_inline_anchor = anchor;
                     self.translate_outputs_since(output_start, dx, dy);
                     return;
                 }
@@ -6060,10 +6281,12 @@ impl<'a> Context<'a, '_> {
                 // and size hints no longer depend on text or synthetic spaces.
                 if tag == "input" {
                     let kind = attribute(element, "type").unwrap_or("text");
-                    if !matches!(
-                        kind,
-                        "text" | "search" | "email" | "url" | "tel" | "password" | "number"
-                    ) {
+                    if !element.is_checkable()
+                        && !matches!(
+                            kind,
+                            "text" | "search" | "email" | "url" | "tel" | "password" | "number"
+                        )
+                    {
                         return;
                     }
                     let atomic = self.text_input_atomic(id, element, current, containing_width);
@@ -6079,7 +6302,9 @@ impl<'a> Context<'a, '_> {
                     return;
                 }
 
-                if display == Display::InlineBlock && !self.svg_geometry.contains_key(&id) {
+                if matches!(display, Display::InlineBlock | Display::InlineGrid)
+                    && !self.svg_geometry.contains_key(&id)
+                {
                     current.inline.boxes = inherited.inline.boxes;
                     let mut atomic = self.inline_block_atomic(id, current, containing_width);
                     if let Some(href) = href {
@@ -6773,7 +6998,7 @@ fn resolve_image_size(
             0,
             vertical_extras,
         )),
-        LengthPercentage::Percent(_) => None,
+        LengthPercentage::Percent(_) | LengthPercentage::Calc { .. } => None,
     };
     let (width, height) = super::replaced::dimensions(
         intrinsic,
@@ -6928,7 +7153,7 @@ fn intrinsic_flex_outer_widths(style: Style, row: bool, min: i32, max: i32) -> (
         .saturating_add(resolve_margin(style.margin.right, 0).unwrap_or(0));
     let fixed = |value| match value {
         LengthPercentage::Px(_) => Some(size_to_content_width(value, style.box_sizing, 0, extras)),
-        LengthPercentage::Percent(_) => None,
+        LengthPercentage::Percent(_) | LengthPercentage::Calc { .. } => None,
     };
     let width = style.width.and_then(fixed);
     let lower = fixed(style.min_width).unwrap_or(0);
@@ -7091,6 +7316,10 @@ fn apply_column_length_hint(
                 LengthPercentage::Px(value) => {
                     let hint = bounded_round(value / divisor).max(1);
                     column.min = column.min.max(hint);
+                    column.max = column.max.max(hint).max(column.min);
+                }
+                LengthPercentage::Calc { .. } => {
+                    let hint = bounded_round(resolve_length(hint, basis) as f32 / divisor).max(1);
                     column.max = column.max.max(hint).max(column.min);
                 }
                 LengthPercentage::Percent(value) => {
@@ -7527,13 +7756,16 @@ fn resolve_length(value: LengthPercentage, basis: i32) -> i32 {
     match value {
         LengthPercentage::Px(value) => bounded_round(value),
         LengthPercentage::Percent(value) => bounded_round(value * basis as f32),
+        LengthPercentage::Calc { px, percent } => bounded_round(px + percent * basis as f32),
     }
 }
 
 fn resolve_position_inset(value: LengthPercentage, basis: Option<i32>) -> Option<i32> {
     match value {
         LengthPercentage::Px(value) => Some(bounded_round(value)),
-        LengthPercentage::Percent(value) => basis.map(|basis| bounded_round(value * basis as f32)),
+        LengthPercentage::Percent(_) | LengthPercentage::Calc { .. } => {
+            basis.map(|basis| resolve_length(value, basis))
+        }
     }
 }
 
@@ -7773,11 +8005,7 @@ fn size_to_content_height(
     basis: Option<i32>,
     vertical_extras: i32,
 ) -> Option<i32> {
-    let resolved = match value {
-        LengthPercentage::Px(value) => bounded_round(value),
-        LengthPercentage::Percent(value) => bounded_round(value * basis? as f32),
-    }
-    .max(0);
+    let resolved = resolve_position_inset(value, basis)?.max(0);
     Some(match box_sizing {
         BoxSizing::ContentBox => resolved,
         BoxSizing::BorderBox => resolved.saturating_sub(vertical_extras).max(0),
@@ -7803,6 +8031,7 @@ fn computed_style(style: ComputedStyle) -> Style {
         flex_wrap: style.flex_wrap,
         flex_direction: style.flex_direction,
         flex_gap: style.flex_gap,
+        margin_trim: style.margin_trim,
         justify_content: style.justify_content,
         align_items: style.align_items,
         align_content: style.align_content,
@@ -7976,6 +8205,7 @@ fn default_style() -> Style {
         flex_wrap: FlexWrap::NoWrap,
         flex_direction: FlexDirection::Row,
         flex_gap: FlexGap::ZERO,
+        margin_trim: op_css::MarginTrim::NONE,
         justify_content: JustifyContent::Start,
         align_items: AlignItems::Stretch,
         align_content: AlignContent::Stretch,
@@ -8053,6 +8283,7 @@ fn fallback_style(tag: &str, inherited: Style) -> Style {
         flex_wrap: FlexWrap::NoWrap,
         flex_direction: FlexDirection::Row,
         flex_gap: FlexGap::ZERO,
+        margin_trim: op_css::MarginTrim::NONE,
         justify_content: JustifyContent::Start,
         align_items: AlignItems::Stretch,
         align_content: AlignContent::Stretch,

@@ -67,32 +67,7 @@ impl<'a> Context<'a, '_> {
         let top = self.y;
         let gap = resolve_length(style.flex_gap.column, width).max(0);
         let row_gap = resolve_length(style.flex_gap.row, height.definite.unwrap_or(0)).max(0);
-        let mut contributions = vec![(0i32, 0i32); columns.len()];
-        let mut next = 0usize;
-        for cell in &mut cells {
-            if cell.full_row {
-                next = next.next_multiple_of(columns.len());
-            }
-            cell.row = next / columns.len();
-            cell.column = next % columns.len();
-            next += if cell.full_row { columns.len() } else { 1 };
-            let contributes = (!cell.full_row || columns.len() == 1)
-                && !matches!(
-                    columns[cell.column],
-                    GridTrack::Length(_) | GridTrack::MinMax(_, _)
-                );
-            // Fixed tracks and spanning banners often contain a whole page.
-            // Skip a second walk when the cell will fill its assigned area.
-            if contributes || cell.shrink_wrap(self.images) {
-                cell.intrinsic = self.grid_intrinsic(cell);
-            }
-            if contributes {
-                let (min, max) = &mut contributions[cell.column];
-                *min = (*min).max(cell.intrinsic.0);
-                *max = (*max).max(cell.intrinsic.1);
-            }
-        }
-
+        let (row_count, contributions) = self.grid_contributions(columns, &mut cells, style);
         let widths = tracks::size_columns(
             columns,
             &contributions,
@@ -102,7 +77,7 @@ impl<'a> Context<'a, '_> {
         );
         let rtl = style.direction == Direction::Rtl;
         let offsets = column_offsets(&widths, width, gap, style.justify_content, rtl);
-        let mut rows = vec![0; next.div_ceil(columns.len())];
+        let mut rows = vec![0; row_count];
         let mut placed = Vec::with_capacity(cells.len());
         let previous = self.line_baselines.take();
         // An automatic row in a multi-row grid has no definite basis for
@@ -165,6 +140,85 @@ impl<'a> Context<'a, '_> {
             );
         }
         true
+    }
+
+    /// Assign cells before measuring so both the intrinsic and used tracks
+    /// see the same outer edge margins, even for an incomplete final row.
+    fn grid_contributions(
+        &mut self,
+        columns: &[GridTrack],
+        cells: &mut [Cell<'a>],
+        style: Style,
+    ) -> (usize, Vec<(i32, i32)>) {
+        let mut contributions = vec![(0i32, 0i32); columns.len()];
+        let mut next = 0usize;
+        for cell in &mut *cells {
+            if cell.full_row {
+                next = next.next_multiple_of(columns.len());
+            }
+            cell.row = next / columns.len();
+            cell.column = next % columns.len();
+            next += if cell.full_row { columns.len() } else { 1 };
+        }
+        let rows = next.div_ceil(columns.len());
+        let inline = trim::Sides::for_axis(style, FlexAxis::Horizontal);
+        let block = trim::Sides::for_axis(style, FlexAxis::Vertical);
+        for cell in cells {
+            let sides = if cell.full_row {
+                inline
+            } else {
+                inline.at(
+                    style.direction == Direction::Rtl,
+                    cell.column,
+                    columns.len(),
+                )
+            };
+            sides.clear(&mut cell.style.margin, FlexAxis::Horizontal);
+            block
+                .at(false, cell.row, rows)
+                .clear(&mut cell.style.margin, FlexAxis::Vertical);
+            let contributes = (!cell.full_row || columns.len() == 1)
+                && !matches!(
+                    columns[cell.column],
+                    GridTrack::Length(_) | GridTrack::MinMax(_, _)
+                );
+            // Fixed tracks and spanning banners often contain a whole page.
+            // Skip a second walk when the cell will fill its assigned area.
+            if contributes || cell.shrink_wrap(self.images) {
+                cell.intrinsic = self.grid_intrinsic(cell);
+            }
+            if contributes {
+                let (min, max) = &mut contributions[cell.column];
+                *min = (*min).max(cell.intrinsic.0);
+                *max = (*max).max(cell.intrinsic.1);
+            }
+        }
+
+        (rows, contributions)
+    }
+
+    pub(super) fn inline_grid_size(
+        &mut self,
+        id: NodeId,
+        style: Style,
+        available: i32,
+    ) -> Option<i32> {
+        let columns = self
+            .computed_styles
+            .grid_columns_for(id)
+            .filter(|v| !v.is_empty())?;
+        let (mut cells, _) = self.grid_children(id, None, style)?;
+        let (_, contributions) = self.grid_contributions(columns, &mut cells, style);
+        let gap = resolve_length(style.flex_gap.column, 0).max(0);
+        let extras = horizontal_box_extras(style, available);
+        let free = available.saturating_sub(extras).max(0);
+        let widths = tracks::size_columns(columns, &contributions, free, gap, false);
+        let content = extent(&widths, gap);
+        Some(if style.box_sizing == BoxSizing::BorderBox {
+            content.saturating_add(extras)
+        } else {
+            content
+        })
     }
 
     fn grid_children(

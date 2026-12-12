@@ -122,10 +122,7 @@ fn nested_atomic_clips_follow_local_offsets_for_ink_hits_and_scrollbars() {
         };
         let outer = port("outer");
         let inner = port("inner");
-        assert_eq!(
-            (outer.rect.x, outer.rect.y),
-            (32 + 11 + 80 + 6, 28 + 14 + 7)
-        );
+        assert_eq!((outer.rect.x, outer.rect.y), (11 + 80 + 6, 14 + 7));
         assert_eq!((outer.scroll_left, outer.scroll_top), (dx, dy));
         assert_eq!(inner.rect.x, outer.rect.x + 12 - dx);
         assert_eq!(inner.rect.y, outer.rect.y + 6 - dy);

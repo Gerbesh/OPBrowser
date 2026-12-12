@@ -39,6 +39,24 @@ pub struct ElementData {
     pub tag_name: String,
     pub namespace_uri: Option<String>,
     pub attributes: Vec<Attribute>,
+    /// A dirty input's live checkedness is independent of its checked attribute.
+    pub checked_override: Option<bool>,
+}
+
+impl ElementData {
+    pub fn is_checked(&self) -> bool {
+        self.checked_override
+            .unwrap_or_else(|| self.attributes.iter().any(|a| a.name == "checked"))
+    }
+
+    pub fn is_checkable(&self) -> bool {
+        self.tag_name == "input"
+            && self.attributes.iter().any(|a| {
+                a.name == "type"
+                    && (a.value.eq_ignore_ascii_case("checkbox")
+                        || a.value.eq_ignore_ascii_case("radio"))
+            })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -176,6 +194,7 @@ impl Document {
             tag_name: tag_name.into(),
             namespace_uri,
             attributes,
+            checked_override: None,
         }))
     }
 
