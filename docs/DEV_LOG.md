@@ -4255,3 +4255,9 @@ This file is append-only project history.
 - MDN delivered five module scripts that the page parser skipped. Added a deferred queue, same-origin checks at every redirect and a per-page module cache with shared loading limits. Linked acyclic dependencies before evaluation and rooted module environments for later callbacks. Added short-circuit logical assignment with a single evaluation of property targets.
 - The [field log](../examples/js/modules/index.html) ran three module bodies over loopback HTTP. Added regression tests for ordering, live bindings, scope, failures, redirect bases and MIME. Formatting, strict Clippy, 1255 workspace tests, startup and the local module example passed on the isolated revision.
 - The [public comparison](REAL_WEB_BASELINE.md) records all five MDN entries reaching the parser. Each still fails on unsupported syntax. The current same-origin policy also excludes Habr's external module.
+
+## 2026-12-12 - Preserve the visible area of responsive article images
+
+- A captured Pikabu page had a decoded JPEG and a zero-height clip. Used the static sibling SVG's dimensions and viewBox to reserve the missing space. Replaying the same content changed the visible region from 652 by 0 to 652 by 450. No additional image buffers or fetches are needed.
+- Three layout tests cover nested clipping, responsive widths, the following footer, CSS sizes, malformed viewBoxes and text preservation. Formatting, strict Clippy and 1258 workspace tests passed. Checked native startup, local page and image rendering, three link smoke cases, the Release controls fixture and the module example.
+- The [public comparison](REAL_WEB_BASELINE.md) records the first story image in three of four Pikabu loads, including two tall captures. Habr showed article artwork below the initial viewport. One Pikabu load still showed fallback text. Saved local captures separately from the repository.

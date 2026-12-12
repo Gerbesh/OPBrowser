@@ -42,9 +42,17 @@ pub(super) fn layout(
 
     // Real tree order matters after HTML adoption-agency and foster-parenting moves.
     let mut dom_order = HashMap::new();
+    let mut svg_geometry = HashMap::new();
     let mut pending = vec![document.root()];
     while let Some(node) = pending.pop() {
         dom_order.insert(node, dom_order.len());
+        if let Some(element) = document.element(node)
+            && element.tag_name == "svg"
+            && !images.contains_key(&node)
+            && let Some(size) = static_svg_geometry(document, node, element)
+        {
+            svg_geometry.insert(node, size);
+        }
         pending.extend(document.children(node).iter().rev());
     }
 
@@ -61,6 +69,7 @@ pub(super) fn layout(
         scroll_left_offsets,
         input_scroll_starts,
         dom_order: &dom_order,
+        svg_geometry: &svg_geometry,
         flex_widths: &mut flex_widths,
         mask_cache: &mut mask_cache,
         inline_boxes: InlineBoxes::default(),
@@ -214,6 +223,7 @@ struct Context<'a, 'm> {
     scroll_left_offsets: &'a HashMap<usize, i32>,
     input_scroll_starts: &'a HashMap<usize, usize>,
     dom_order: &'m HashMap<NodeId, usize>,
+    svg_geometry: &'m HashMap<NodeId, SvgGeometry>,
     // Intrinsic content sizes only, before a containing width is assigned.
     flex_widths: &'m mut HashMap<NodeId, (i32, i32)>,
     mask_cache: &'m mut masks::MaskCache,
@@ -2047,6 +2057,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            svg_geometry: self.svg_geometry,
             flex_widths: self.flex_widths,
             mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
@@ -2412,6 +2423,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            svg_geometry: self.svg_geometry,
             flex_widths: self.flex_widths,
             mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
@@ -2526,6 +2538,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            svg_geometry: self.svg_geometry,
             flex_widths: self.flex_widths,
             mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
@@ -3323,6 +3336,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            svg_geometry: self.svg_geometry,
             flex_widths: self.flex_widths,
             mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
@@ -3348,15 +3362,18 @@ impl<'a> Context<'a, '_> {
             overflow: OverflowOutput::default(),
         };
 
-        let natural_height = if let Some(image) = svg {
-            local.block_image(
-                (id, None),
-                href,
-                style,
-                Some(image),
-                (0, containing_width.max(1)),
-            );
-            local.images_out.first().map_or(0, |item| item.height)
+        let natural_height = if svg.is_some() || self.svg_geometry.contains_key(&id) {
+            local.block_image((id, None), href, style, svg, (0, containing_width.max(1)));
+            local.images_out.first().map_or_else(
+                || {
+                    local
+                        .y
+                        .saturating_sub(resolve_vertical_margin(style.margin.top, containing_width))
+                        .saturating_sub(used.vertical_extras())
+                        .max(0)
+                },
+                |item| item.height,
+            )
         } else if matches!(display, Display::Table | Display::InlineTable) {
             local.table(id, style, 0, containing_width.max(1));
             // The table wrapper already includes its top margin and border box.
@@ -4967,10 +4984,10 @@ impl<'a> Context<'a, '_> {
 
         let style = self.element_style(node, &element.tag_name, inherited);
         if self.is_replaced(node, &element.tag_name) {
-            if let Some(image) = self.images.get(&node)
+            if let Some(intrinsic) = self.image_intrinsic(node)
                 && let Some((width, _)) = resolve_image_size(
                     style,
-                    Some(image.intrinsic_size()),
+                    Some(intrinsic),
                     None,
                     width_basis,
                     // Intrinsic flex measurement passes a zero percentage
@@ -6062,7 +6079,7 @@ impl<'a> Context<'a, '_> {
                     return;
                 }
 
-                if display == Display::InlineBlock {
+                if display == Display::InlineBlock && !self.svg_geometry.contains_key(&id) {
                     current.inline.boxes = inherited.inline.boxes;
                     let mut atomic = self.inline_block_atomic(id, current, containing_width);
                     if let Some(href) = href {
@@ -6476,7 +6493,7 @@ impl<'a> Context<'a, '_> {
             let own_box = resolve_inline_box_style(id, None, style, available_width);
             let Some((width, height)) = resolve_image_size(
                 style,
-                image.map(|pixels| pixels.intrinsic_size()),
+                self.image_intrinsic(id),
                 own_box,
                 available_width,
                 available_width.saturating_sub(self.inline_boxes.horizontal(image_style.boxes)),
@@ -6540,7 +6557,11 @@ impl<'a> Context<'a, '_> {
             .saturating_sub(margin_right.unwrap_or(0));
         let Some((width, height)) = resolve_image_size(
             style,
-            image.map(|pixels| pixels.intrinsic_size()),
+            if target.1.is_none() {
+                self.image_intrinsic(target.0)
+            } else {
+                image.map(|pixels| pixels.intrinsic_size())
+            },
             box_style,
             containing_width,
             fit_width,
@@ -6602,7 +6623,21 @@ impl<'a> Context<'a, '_> {
     }
 
     fn is_replaced(&self, id: NodeId, tag: &str) -> bool {
-        matches!(tag, "img" | "canvas") || (tag == "svg" && self.images.contains_key(&id))
+        matches!(tag, "img" | "canvas") || (tag == "svg" && self.image_intrinsic(id).is_some())
+    }
+
+    fn image_intrinsic(&self, id: NodeId) -> Option<op_image::IntrinsicSize> {
+        self.images
+            .get(&id)
+            .map(|pixels| pixels.intrinsic_size())
+            .or_else(|| {
+                let svg = self.svg_geometry.get(&id)?;
+                Some(op_image::IntrinsicSize {
+                    width: None,
+                    height: None,
+                    ratio: Some(svg.ratio),
+                })
+            })
     }
 
     fn element_display(&self, id: NodeId, tag: &str) -> Display {
@@ -6623,12 +6658,97 @@ impl<'a> Context<'a, '_> {
     }
 
     fn element_style(&self, id: NodeId, tag: &str, inherited: Style) -> Style {
-        self.computed_styles
+        let mut style = self
+            .computed_styles
             .style_for(id)
             .copied()
             .map(computed_style)
-            .unwrap_or_else(|| fallback_style(tag, inherited))
+            .unwrap_or_else(|| fallback_style(tag, inherited));
+        if tag == "svg"
+            && let Some(svg) = self.svg_geometry.get(&id)
+        {
+            style.width = style.width.or(svg.width);
+            style.height = style.height.or(svg.height);
+        }
+        style
     }
+}
+
+struct SvgGeometry {
+    width: Option<LengthPercentage>,
+    height: Option<LengthPercentage>,
+    ratio: (u32, u32),
+}
+
+// Empty SVGs and static shapes still occupy a replaced box when rasterization
+// is unavailable. Leave text, use references and other subtrees to normal flow.
+fn static_svg_geometry(
+    document: &Document,
+    node: NodeId,
+    element: &op_dom::ElementData,
+) -> Option<SvgGeometry> {
+    let view_box = attribute(element, "viewbox").or_else(|| attribute(element, "viewBox"))?;
+    if view_box.len() > 128 {
+        return None;
+    }
+    let mut fields = view_box
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty());
+    let mut number = || fields.next()?.parse::<f64>().ok().filter(|v| v.is_finite());
+    let (_x, _y, width, height) = (number()?, number()?, number()?, number()?);
+    if width <= 0.0 || height <= 0.0 || fields.next().is_some() {
+        return None;
+    }
+    fn static_children(doc: &Document, id: NodeId, depth: usize) -> bool {
+        depth > 0
+            && doc
+                .children(id)
+                .iter()
+                .all(|&child| match doc.node(child).map(|n| &n.kind) {
+                    Some(NodeKind::Text(s)) => s.trim().is_empty(),
+                    Some(NodeKind::Comment(_)) => true,
+                    Some(NodeKind::Element(shape))
+                        if matches!(
+                            shape.tag_name.as_str(),
+                            "g" | "rect"
+                                | "path"
+                                | "line"
+                                | "ellipse"
+                                | "circle"
+                                | "polygon"
+                                | "polyline"
+                        ) =>
+                    {
+                        static_children(doc, child, depth - 1)
+                    }
+                    _ => false,
+                })
+    }
+    if !static_children(document, node, 8) {
+        return None;
+    }
+    let dimension = |name| {
+        let raw = attribute(element, name)?.trim();
+        let value = raw
+            .strip_suffix('%')
+            .or_else(|| raw.strip_suffix("px"))
+            .unwrap_or(raw)
+            .parse::<f32>()
+            .ok()?;
+        (value.is_finite() && value >= 0.0).then(|| {
+            if raw.ends_with('%') {
+                LengthPercentage::Percent(value / 100.0)
+            } else {
+                LengthPercentage::Px(value)
+            }
+        })
+    };
+    let scale = |v: f64| (v * 10_000.0).round().clamp(1.0, f64::from(u32::MAX)) as u32;
+    Some(SvgGeometry {
+        width: dimension("width"),
+        height: dimension("height"),
+        ratio: (scale(width), scale(height)),
+    })
 }
 
 fn resolve_image_size(

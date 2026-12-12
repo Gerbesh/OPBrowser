@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Responsive article illustrations
+
+Static inline SVGs can now size an article's image container even when no SVG pixels were produced. This restores the visible part of an absolutely positioned illustration under nested overflow clips. The [live retest](REAL_WEB_BASELINE.md) showed Pikabu's first illustration on three of four loads. Diagnose the occasional missing image separately from layout. Habr also showed a story image in the taller viewport.
+
+Next compatibility work includes WeakMap and script coverage on YouTube, the MDN module syntax failures and better image load diagnostics. Reddit still returned HTTP 403 before parsing.
+
 ## 12 December 2026 - Static JavaScript modules
 
 [Morning field log](../examples/js/modules/index.html) loads an external entry and an inline entry sharing a live counter. Both run after parsing, in order with deferred classic scripts. The page loader checks script types, same-origin redirects, MIME and shared budgets. The JavaScript compiler also supports short-circuit logical assignment to names and properties.

@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - SVG dimensions without raster data
+
+- During the existing DOM order walk, `op_layout::flow::static_svg_geometry` records a `SvgGeometry` for eligible inline SVG nodes absent from `op_engine`'s image resources. Nested formatting contexts borrow the same table. No extra raster resources or dependencies are required.
+- `Context::element_style` fills missing dimensions from attributes. `image_intrinsic` consults raster metadata first, then the static viewBox ratio. Flex measurement, inline and block layout use the same replaced-element sizing logic.
+- The resulting box gives positioned descendants a containing block and supplies the overflow bounds used by `collect_overflow_clips`. The real image still goes through `op_paint::build_display_list`. The SVG sizing box supplies no image pixels.
+
 ## 12 December 2026 - Module loading and lexical environments
 
 - `op_engine::scripts::DeferredScript` combines classic request IDs with inline and external module entries. `ModuleMap` links static imports, remembers failed URLs and records evaluation once per resolved URL. `ParserScriptRunner::prepare_runtime` installs the complete DOM before evaluation.

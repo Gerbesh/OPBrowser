@@ -1,5 +1,12 @@
 # OPBrowser Code Slices
 
+## S154 - Preserve the visible area of a positioned article image
+
+1. Load a priority image through the regular bounded resource queue. Its sibling inline SVG may contain only an empty shape used to establish the article's height.
+2. During layout, check for a positive finite viewBox and a shallow subtree containing only static shapes or groups, whitespace and comments. Keep text and reference subtrees on their existing paths.
+3. Apply available CSS dimensions and use width and height attributes as fallbacks. Resolve auto height using the viewBox ratio through the same sizing path as a decoded image.
+4. Position the real image inside the resulting figure and intersect its clip with any outer crop. The [layout tests](../crates/op_layout/tests/svg_geometry.rs) verify the image, clip and following footer at three widths. They also cover invalid viewBoxes, text and empty SVG boxes without a backing bitmap.
+
 ## S153 - Static modules from script tags to paint
 
 1. Queue non-async module tags in order with deferred classics. Skip inert templates, classic `nomodule` fallbacks and unsupported async module entries. At interactive ready state, use any reclaimed classic reservations before loading dependencies.

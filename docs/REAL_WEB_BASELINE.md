@@ -1,5 +1,19 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Visible article images after SVG sizing
+
+The final Release run used 1280 by 720 pixels and 1300 ms settling. The control was `1c3ccbb`. Separate 1280 by 1200 probes checked the area below the first screen. Public feeds varied between requests.
+
+| Page | Observed result |
+| --- | --- |
+| Pikabu | The first post image appeared in the standard capture and two of three tall captures. One tall capture showed fallback text with the space reserved. Sixteen scripts ran and sixteen were skipped in the standard capture. |
+| Habr | The first screen matched the control pixel for pixel. The tall capture showed an author avatar and the top of an article illustration. Seven scripts ran and eight failed. |
+| YouTube | The same placeholder screen as the control. Fifteen scripts ran, one failed on WeakMap and 27 were skipped. |
+| MDN JavaScript | The same first screen as the control. One classic script ran and five module entries failed to parse. |
+| Reddit r/programming | HTTP 403 before rendering. |
+
+A replay held Pikabu's HTML, CSS and 700 by 872 JPEG constant. The decoded photo had a 652 by 812 layout box in both builds. A sibling SVG with a rectangle supplied no pixels and previously gave the figure zero height. Using its viewBox to size the figure changed the visible clip from 652 by 0 to 652 by 450, respecting the outer crop. The 450-pixel region was also visible in the successful tall captures. The remaining intermittent fallback has no confirmed cause. Image request and decode limits stayed unchanged.
+
 ## 12 December 2026 - Real module entry points
 
 The 1280 by 720 MDN JavaScript page produced 3752 connected nodes and 799 paint commands in both the `1c3ccbb` control and the updated Release build. The pixels matched. The control skipped all five module scripts. The new loader submitted all five to the parser, which rejected each. Reported issues included an unsupported computed property name, a regular expression flag, object literal syntax, an unexpected expression and a private field marker. The classic script still ran. The search dialog remains unavailable.

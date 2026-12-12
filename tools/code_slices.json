@@ -2,6 +2,23 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S154",
+      "title": "Responsive article image under nested overflow clips",
+      "status": "Intrinsic SVG size, real image position, clip and footer verified at three widths",
+      "steps": [
+        {"path": "crates/op_engine/src/images.rs", "symbol": "fn collect_candidates"},
+        {"path": "crates/op_engine/src/images.rs", "symbol": "fn fetch_priority"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn static_svg_geometry"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn image_intrinsic"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn resolve_image_size"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn block_image"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn collect_overflow_clips"},
+        {"path": "crates/op_paint/src/lib.rs", "symbol": "fn build_display_list"},
+        {"path": "crates/op_layout/tests/svg_geometry.rs", "symbol": "fn static_svg_reserves_the_clipped_absolute_image_area_across_widths"}
+      ],
+      "limitation": "Geometry only for empty or simple static SVGs with a valid viewBox. External image availability still varies."
+    },
+    {
       "id": "S153",
       "title": "Static modules from parser queue to page mutations",
       "status": "Live imports, scope, URL identity, filtering, redirect bases, GC, failure handling and script ordering tested",

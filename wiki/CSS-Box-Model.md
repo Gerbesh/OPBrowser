@@ -1,5 +1,11 @@
 # CSS Block Box Model
 
+## Reserving space for an article image (12 December 2026)
+
+Some article cards put the photo in an absolutely positioned layer. An inline SVG in the normal flow sets the card height. When the SVG has no raster data, layout can use a valid viewBox ratio and its dimensions to keep the figure open. An outer maximum height can still crop the photo.
+
+This fallback covers empty SVGs and shallow groups of simple shapes. SVG text and references keep their existing handling. The [layout tests](../crates/op_layout/tests/svg_geometry.rs) check three widths, a 450-pixel crop and the position of the next row. No blank bitmap is allocated.
+
 ## Panels inside flex items (12 December 2026)
 
 A menu tab can be a static flex item with a positioned menu bar as an ancestor. Its absolute panel now resolves left and right against the bar after flex sizing. A closer positioned ancestor keeps its own descendants. The [positioning tests](../crates/op_layout/tests/flex_positioned.rs) include nested items, fixed insets and clipped relative boxes. Direct absolute children of a flex container remain outside this change.
