@@ -1,8 +1,12 @@
 # Current Project Status
 
+## Navigation icons (12 December 2026)
+
+[Static SVG paths](Image-Loading.md) draw inline icons and [generated alpha masks](CSS-Syntax-Foundation.md) draw separators and link decorations. The [Release comparison](../docs/REAL_WEB_BASELINE.md) found eight external-link arrows on MDN and the GitHub logo and feed icons. MDN's grid header, SVG transforms and dynamic SVG updates remain open.
+
 ## Main menu layout and hidden content (12 December 2026)
 
-[Automatic navigation widths](CSS-Box-Model.md) include nested padding and inter-item gaps. [Hidden elements and calculated offsets](CSS-Syntax-Foundation.md) keep session notices and offscreen links out of the initial view. In the [latest comparison](../docs/REAL_WEB_BASELINE.md), GitHub Explore and MDN had distinct main menu labels. MDN breadcrumbs and external-link decorations remain incomplete.
+[Automatic navigation widths](CSS-Box-Model.md) include nested padding and inter-item gaps. [Hidden elements and calculated offsets](CSS-Syntax-Foundation.md) keep session notices and offscreen links out of the initial view. GitHub Explore and MDN had distinct main menu labels in the navigation comparison.
 
 ## CSS memory (12 December 2026)
 

@@ -548,6 +548,20 @@ pub struct FragmentPseudoProperties {
     pub text_transform: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MaskSize {
+    #[default]
+    Auto,
+    Cover,
+    Contain,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct MaskProperties {
+    image: Option<(String, NodeId)>,
+    size: MaskSize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedPseudoStyle {
     pub style: ComputedStyle,
@@ -555,9 +569,23 @@ pub struct ComputedPseudoStyle {
     pub content: String,
     pub items: Vec<GeneratedContentItem>,
     pub replaced_image: bool,
+    /// A single mask URL and the stylesheet node that supplied its declaration.
+    pub mask_image: Option<(String, NodeId)>,
+    pub mask_size: MaskSize,
     pub quotes: ComputedQuotes,
     /// Only meaningful for fragment pseudos such as ::first-letter.
     pub fragment_properties: FragmentPseudoProperties,
+}
+
+impl ComputedPseudoStyle {
+    /// Generated mask icons may use an empty string or a zero-width space.
+    pub fn is_mask_icon(&self) -> bool {
+        self.mask_image.is_some()
+            && self.items.iter().all(|item| {
+                matches!(item, GeneratedContentItem::Text(text)
+                if text.chars().all(|c| c.is_whitespace() || c == '\u{200b}'))
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -681,6 +709,8 @@ pub struct ComputedStyleMap {
     pseudo_custom_properties: HashMap<(NodeId, PseudoElement), Arc<CustomPropertyMap>>,
     quotes: HashMap<NodeId, ComputedQuotes>,
     background_images: HashMap<NodeId, (String, NodeId)>,
+    // Generated boxes can explicitly inherit a mask from their originating element.
+    element_masks: HashMap<NodeId, MaskProperties>,
 }
 
 impl ComputedStyleMap {
@@ -875,6 +905,19 @@ fn compute_subtree(
                 Specified::Value(None) | Specified::Initial | Specified::Unset => {}
             }
         }
+        if resolved
+            .iter()
+            .any(|d| matches!(d.declaration.name.as_str(), "mask-image" | "mask-size"))
+        {
+            let parent_mask = document
+                .node(node)
+                .and_then(|n| n.parent)
+                .and_then(|parent| computed.element_masks.get(&parent));
+            let mask = compute_mask(&resolved, parent_mask);
+            if mask.image.is_some() || mask.size != MaskSize::Auto {
+                computed.element_masks.insert(node, mask);
+            }
+        }
         computed.entries.insert(node, style);
         computed.custom_properties.insert(node, Arc::clone(&custom));
         computed.quotes.insert(node, quotes.clone());
@@ -1013,6 +1056,8 @@ fn compute_fragment_pseudo_style(
             content: String::new(),
             items: Vec::new(),
             replaced_image: false,
+            mask_image: None,
+            mask_size: MaskSize::Auto,
             quotes: host.quotes.clone(),
             fragment_properties,
         },
@@ -1076,6 +1121,7 @@ fn compute_pseudo_style(
         .expect("validated generated content");
     generated.counters.restore_lengths(&pseudo_scope);
     let replaced_image = matches!(pieces.as_slice(), [ContentPiece::Image(_)]);
+    let mask = compute_mask(&resolved, computed.element_masks.get(&node));
     let (content, items) = render_generated_content(
         pieces,
         &quotes,
@@ -1089,6 +1135,8 @@ fn compute_pseudo_style(
             content,
             items,
             replaced_image,
+            mask_image: mask.image,
+            mask_size: mask.size,
             quotes,
             fragment_properties: FragmentPseudoProperties::default(),
         },
@@ -1430,6 +1478,14 @@ fn parse_generated_content(
                 content.push(ContentPiece::Text(value.clone()));
                 saw_piece = true;
                 index += 1;
+            }
+            // A trailing alternative describes the generated content. Only the
+            // pieces before the slash contribute visible text or images.
+            TokenKind::Delim('/') if saw_piece => {
+                let TokenKind::String(_) = single_significant_token(&tokens[index + 1..])? else {
+                    return None;
+                };
+                break;
             }
             TokenKind::Function(name) => {
                 let end = find_function_end(tokens, index)?;
@@ -2299,7 +2355,7 @@ fn parsed_or_unset<T>(
     parsed.or_else(|| matched.value_from_var.then_some(Specified::Unset))
 }
 
-fn winning_value<'a, T: Copy, F>(
+fn winning_value<'a, T, F>(
     declarations: &'a [MatchedDeclaration],
     property: &str,
     parse: F,
@@ -3122,7 +3178,9 @@ fn apply_margin_declarations(
     declarations: &[MatchedDeclaration],
 ) {
     for side in BOX_SIDES {
-        let Some((_, value)) = winning_margin_side(declarations, side, style.font_size_px) else {
+        let Some((_, value)) =
+            winning_margin_side(declarations, side, style.font_size_px, style.direction)
+        else {
             continue;
         };
         let parent_value = parent.map(|parent| margin_side(parent.margin, side));
@@ -3196,6 +3254,7 @@ fn winning_margin_side(
     declarations: &[MatchedDeclaration],
     side: BoxSide,
     font_px: f32,
+    direction: Direction,
 ) -> Option<(&MatchedDeclaration, Specified<MarginValue>)> {
     declarations
         .iter()
@@ -3203,6 +3262,15 @@ fn winning_margin_side(
             let value = if matched.declaration.name == "margin" {
                 parse_margin_shorthand(&matched.declaration.value, font_px)
                     .map(|value| value.map(|edges| edges[side_index(side)]))
+            } else if matched.declaration.name == "margin-inline"
+                && matches!(side, BoxSide::Left | BoxSide::Right)
+            {
+                let start = matches!(
+                    (direction, side),
+                    (Direction::Ltr, BoxSide::Left) | (Direction::Rtl, BoxSide::Right)
+                );
+                parse_margin_inline(&matched.declaration.value, font_px)
+                    .map(|value| value.map(|[first, last]| if start { first } else { last }))
             } else if matched.declaration.name == margin_longhand(side) {
                 parse_margin_value(&matched.declaration.value, font_px)
             } else {
@@ -3247,6 +3315,22 @@ fn parse_margin_shorthand(
         .map(|token| parse_margin_token(token, font_px))
         .collect::<Option<Vec<_>>>()?;
     expand_four(&values).map(Specified::Value)
+}
+
+fn parse_margin_inline(tokens: &[TokenKind], font_px: f32) -> Option<Specified<[MarginValue; 2]>> {
+    if let Some(keyword) = global_keyword(tokens) {
+        return Some(keyword.map(|()| [MarginValue::ZERO; 2]));
+    }
+    let mut values = significant_tokens(tokens);
+    let start = parse_margin_token(values.next()?, font_px)?;
+    let end = match values.next() {
+        Some(token) => parse_margin_token(token, font_px)?,
+        None => start,
+    };
+    values
+        .next()
+        .is_none()
+        .then_some(Specified::Value([start, end]))
 }
 
 fn parse_padding_shorthand(
@@ -4050,9 +4134,43 @@ fn winning_background_image(
         .max_by(|(a, _), (b, _)| cascade_key(a).cmp(&cascade_key(b)))
 }
 
-/// Initial single-image slice. Keep a URL's stylesheet origin for relative
-/// resource resolution rather than interpreting it against the HTML document.
+fn compute_mask(
+    declarations: &[MatchedDeclaration],
+    parent: Option<&MaskProperties>,
+) -> MaskProperties {
+    let image = winning_value(declarations, "mask-image", parse_single_image_url).and_then(
+        |(matched, value)| match value {
+            Specified::Value(Some(url)) => Some((url, matched.style_node)),
+            Specified::Inherit => parent.and_then(|mask| mask.image.clone()),
+            Specified::Value(None) | Specified::Initial | Specified::Unset => None,
+        },
+    );
+    let size = winning_value(declarations, "mask-size", parse_mask_size)
+        .map_or(MaskSize::Auto, |(_, value)| {
+            resolve_non_inherited(value, parent.map(|mask| mask.size), MaskSize::Auto)
+        });
+    MaskProperties { image, size }
+}
+
+fn parse_mask_size(tokens: &[TokenKind]) -> Option<Specified<MaskSize>> {
+    if let Some(keyword) = global_keyword(tokens) {
+        return Some(keyword.map(|()| MaskSize::Auto));
+    }
+    match single_ident(tokens)?.to_ascii_lowercase().as_str() {
+        "auto" => Some(Specified::Value(MaskSize::Auto)),
+        "cover" => Some(Specified::Value(MaskSize::Cover)),
+        "contain" => Some(Specified::Value(MaskSize::Contain)),
+        _ => None,
+    }
+}
+
 fn parse_background_image_url(tokens: &[TokenKind]) -> Option<Specified<Option<String>>> {
+    parse_single_image_url(tokens)
+        .or_else(|| parse_computed_color(tokens).map(|_| Specified::Value(None)))
+}
+
+/// Keep the URL relative to the stylesheet that won the cascade.
+fn parse_single_image_url(tokens: &[TokenKind]) -> Option<Specified<Option<String>>> {
     if let Some(keyword) = global_keyword(tokens) {
         return Some(keyword.map(|()| None));
     }
@@ -4067,7 +4185,6 @@ fn parse_background_image_url(tokens: &[TokenKind]) -> Option<Specified<Option<S
             TokenKind::String(url),
             TokenKind::CloseParen,
         ] if name.eq_ignore_ascii_case("url") => Some(Specified::Value(Some(url.clone()))),
-        _ if parse_computed_color(tokens).is_some() => Some(Specified::Value(None)),
         _ => None,
     }
 }
@@ -5342,6 +5459,149 @@ mod tests {
             assert_eq!(style.width, width.map(LengthPercentage::Px), "{id}");
             assert_eq!(style.height, height.map(LengthPercentage::Px), "{id}");
         }
+    }
+
+    #[test]
+    fn generated_mask_icons_preserve_consumer_source_empty_boxes_and_visual_content() {
+        let document = parse_document(
+            r#"<style>p { --icon:url(../icons/link.svg); --size:cover }</style>
+               <link rel="stylesheet" id="sheet">
+               <style>#host::after { mask-image:none; mask-size:contain }</style>
+               <p id="host">Body</p>"#,
+        );
+        let sheet = find_by_id(&document, "sheet");
+        let linked = HashMap::from([(
+            sheet,
+            r#"p::before {
+                content:""; mask-image:url("inline.svg"); mask-size:contain
+            }
+            p::after {
+                content:"\200b" " (external)"; content:"\200b"/" (external)";
+                mask-image:var(--icon)!important; mask-size:var(--size)!important;
+                margin-inline:.25rem
+            }"#
+            .to_owned(),
+        )]);
+        let author = crate::collect_author_styles_with_linked(&document, &linked);
+        assert!(author.errors.is_empty(), "{:?}", author.errors);
+        let computed = compute_styles(&document, &author.styles);
+        let node = find_by_id(&document, "host");
+        let before = computed
+            .pseudo_style_for(node, PseudoElement::Before)
+            .unwrap();
+        assert!(before.items.is_empty() && before.content.is_empty());
+        assert_eq!(before.mask_image, Some(("inline.svg".into(), sheet)));
+        assert_eq!(before.mask_size, MaskSize::Contain);
+        assert!(before.is_mask_icon());
+        let after = computed
+            .pseudo_style_for(node, PseudoElement::After)
+            .unwrap();
+        assert_eq!(after.items, [GeneratedContentItem::Text("\u{200b}".into())]);
+        assert_eq!(after.content, "\u{200b}");
+        assert_eq!(after.mask_image, Some(("../icons/link.svg".into(), sheet)));
+        assert_eq!(after.mask_size, MaskSize::Cover);
+        assert!(after.is_mask_icon());
+        assert_eq!(
+            after.style.margin.left,
+            MarginValue::Length(LengthPercentage::Px(4.0))
+        );
+        assert_eq!(after.style.margin.right, after.style.margin.left);
+    }
+
+    #[test]
+    fn generated_mask_cascade_handles_invalid_values_resets_and_explicit_inheritance() {
+        let document = parse_document(
+            "<style id='source'>p{mask-image:url(host.svg);mask-size:cover}</style>
+             <style id='rules'>
+             p::before,p::after { content:' '; mask-image:url(icon.svg); mask-size:contain }
+             #a::before { mask-image:inherit; mask-size:inherit }
+             #a::after { mask-image:none; mask-size:initial }
+             #b::before { mask-image:var(--missing); mask-size:unset }
+             #b::after { mask-image:red; mask-image:url(a),url(b); mask-size:cover contain }
+             </style><p id='a'>A</p><p id='b'>B</p>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let pseudo = |id, side| {
+            computed
+                .pseudo_style_for(find_by_id(&document, id), side)
+                .unwrap()
+        };
+        let inherited = pseudo("a", PseudoElement::Before);
+        assert_eq!(
+            inherited.mask_image,
+            Some(("host.svg".into(), find_by_id(&document, "source")))
+        );
+        assert_eq!(inherited.mask_size, MaskSize::Cover);
+        assert!(inherited.is_mask_icon());
+        for reset in [
+            pseudo("a", PseudoElement::After),
+            pseudo("b", PseudoElement::Before),
+        ] {
+            assert_eq!(reset.mask_image, None);
+            assert_eq!(reset.mask_size, MaskSize::Auto);
+            assert!(!reset.is_mask_icon());
+        }
+        let valid = pseudo("b", PseudoElement::After);
+        assert_eq!(
+            valid.mask_image,
+            Some(("icon.svg".into(), find_by_id(&document, "rules")))
+        );
+        assert_eq!(valid.mask_size, MaskSize::Contain);
+    }
+
+    #[test]
+    fn generated_content_rejects_malformed_alternatives_and_preserves_non_icon_items() {
+        let document = parse_document(
+            r#"<style>
+                p::before,p::after { mask-image:url(icon.svg) }
+                p::before { content:"text" / "alt"; content: / "alt"; content:"bad" / ;
+                    content:"bad" / "alt" / "extra"; content:"bad" / url(x) }
+                p::after { content:url(photo.png) / "photo" }
+            </style><p id="host">Body</p>"#,
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let node = find_by_id(&document, "host");
+        let before = computed
+            .pseudo_style_for(node, PseudoElement::Before)
+            .unwrap();
+        assert_eq!(before.content, "text");
+        assert!(!before.is_mask_icon());
+        let after = computed
+            .pseudo_style_for(node, PseudoElement::After)
+            .unwrap();
+        assert!(after.replaced_image && after.content.is_empty());
+        assert!(!after.is_mask_icon());
+    }
+
+    #[test]
+    fn margin_inline_participates_in_the_physical_cascade_using_computed_direction() {
+        let document = parse_document(
+            "<div id='parent' style='margin:5px;margin-inline:2px 3px;margin-left:4px'>
+                <i id='rtl' style='margin-inline:auto -2px;direction:rtl'></i>
+                <i id='priority' style='margin-left:7px!important;margin-inline:1px 2px;margin-inline:1px 2px 3px'></i>
+                <i id='inherit' style='margin-inline:inherit'></i>
+                <i id='reset' style='margin:5px;margin-inline:unset'></i>
+             </div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let margin = |id| {
+            computed
+                .style_for(find_by_id(&document, id))
+                .unwrap()
+                .margin
+        };
+        let px = |value| MarginValue::Length(LengthPercentage::Px(value));
+        assert_eq!(margin("parent").top, px(5.0));
+        assert_eq!(margin("parent").left, px(4.0));
+        assert_eq!(margin("parent").right, px(3.0));
+        assert_eq!(margin("rtl").left, px(-2.0));
+        assert_eq!(margin("rtl").right, MarginValue::Auto);
+        assert_eq!(margin("priority").left, px(7.0));
+        assert_eq!(margin("priority").right, px(2.0));
+        assert_eq!(margin("inherit").left, px(4.0));
+        assert_eq!(margin("inherit").right, px(3.0));
+        assert_eq!(margin("reset").left, MarginValue::ZERO);
+        assert_eq!(margin("reset").bottom, px(5.0));
     }
 
     #[test]

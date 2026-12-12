@@ -871,6 +871,42 @@ mod overflow_tests {
     }
 
     #[test]
+    fn path_and_mask_icons_preserve_transparent_pixels_on_a_flex_row() {
+        let list = Engine::new().set_html_page(
+            r##"<style>
+            body {margin:0}
+            nav {display:flex; background:#fceacc; color:#204060; height:24px}
+            nav::after {content:""; width:24px; height:24px; margin-left:6px;
+                mask-image:url("data:image/svg+xml,%3Csvg%20width%3D%2712%27%20height%3D%2712%27%3E%3Cpath%20d%3D%27M0%200H6V12H0Z%27%2F%3E%3C%2Fsvg%3E");
+                mask-size:cover; background:#008044}
+            </style><body><nav><svg fill="currentColor" width="24" height="24" viewBox="0 0 12 12">
+            <path d="M0 0H6V12H0Z"/></svg></nav></body>"##,
+            320, 120,
+        );
+        let (left, top) = list
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                op_paint::PaintCommand::Image {
+                    x,
+                    y,
+                    width: 24,
+                    height: 24,
+                    ..
+                } => Some((*x, *y)),
+                _ => None,
+            })
+            .expect("inline SVG with its natural dimensions");
+        let pixels = op_platform_win::render_display_list_to_bgra(&list, 320, 120).unwrap();
+        let sample = |x| rgb_at(&pixels, 320, left + x, top + 12);
+        assert_eq!(sample(5), (32, 64, 96));
+        assert_eq!(sample(19), (252, 234, 204));
+        assert_eq!(sample(27), (252, 234, 204));
+        assert_eq!(sample(35), (0, 128, 68));
+        assert_eq!(sample(49), (252, 234, 204));
+    }
+
+    #[test]
     fn offscreen_skip_link_returns_on_focus_and_hides_on_blur() {
         let mut engine = Engine::new();
         let initial = engine.set_html_page(

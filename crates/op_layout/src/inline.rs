@@ -1253,22 +1253,11 @@ impl<'a, 'm> Lines<'a, 'm> {
                             - image.height
                             - own_box.map_or(0, InlineBoxStyle::bottom_extra))
                         .saturating_add(dy);
-                        if style.visible
-                            && let Some(node) = image.node
-                        {
-                            self.hit_regions.push(ClickRegion {
-                                node,
-                                paint_key: key,
-                                x: image_x,
-                                y: image_y,
-                                width: image.width,
-                                height: image.height,
-                            });
-                        }
                         self.order.push(
                             LayoutItem::Image(self.image_boxes.len()).with_optional_paint_key(key),
                         );
                         self.image_boxes.push(ImageBox {
+                            node: image.node,
                             x: image_x,
                             y: image_y,
                             width: image.width,

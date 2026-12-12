@@ -19,8 +19,8 @@ pub use computed::{
     ComputedPseudoStyle, ComputedQuotes, ComputedStyle, ComputedStyleMap, CssColor,
     CustomPropertyMap, Direction, Display, FlexDirection, FlexGap, FlexWrap, FloatSide, FontStyle,
     GeneratedContentItem, InsetEdges, JustifyContent, LengthPercentage, MarginEdges, MarginValue,
-    Overflow, PaddingEdges, PointerEvents, Position, TableLayout, TextAlign, TextDecorationLine,
-    TextTransform, VerticalAlign, Visibility, WhiteSpace, compute_styles,
+    MaskSize, Overflow, PaddingEdges, PointerEvents, Position, TableLayout, TextAlign,
+    TextDecorationLine, TextTransform, VerticalAlign, Visibility, WhiteSpace, compute_styles,
 };
 pub use media::{media_matches_screen, media_may_match_screen};
 pub use parser::{

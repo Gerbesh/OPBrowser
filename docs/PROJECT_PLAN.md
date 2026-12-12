@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Navigation icons and link decorations
+
+The [vector icon example](../examples/css/vector-icons.html) exercises inline SVG paths, generated separators and link arrows. OPBrowser rasterizes these with its own code. Repeated paths with the same paint share pixels. A failed mask leaves the declared space transparent. Clicks on generated images now use their final painted bounds and DOM owner, fixing navigation from the [image-only link](../examples/css/generated-images.html).
+
+The [public page comparison](REAL_WEB_BASELINE.md) shows separate breadcrumbs and eight visible external-link icons on MDN, plus the GitHub logo, menu markers and feed icons. Next, isolate the MDN header's grid placement and check mixed text and icon widths on narrow screens. SVG transforms, symbol references, live changes to SVG paint and general CSS masking remain open.
+
 ## 12 December 2026 - Nested menus and hidden navigation
 
 Nested flex navigation now measures item typography, gaps and box edges through ordinary wrappers. The [responsive example](../examples/css/media-queries.html) no longer needs a fixed navigation width. HTML hidden content stays out of normal rendering unless overridden by author display rules. Offscreen skip links can use calculated offsets and remain reachable by keyboard.

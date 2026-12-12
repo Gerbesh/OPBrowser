@@ -1,5 +1,15 @@
 # OPBrowser Code Slices
 
+## S146 - SVG icons and generated masks
+
+1. Parse sibling inline SVG paths. For generated content, separate the alternative string and resolve a single mask URL with its stylesheet origin.
+2. Load supported images under the page budgets. Extract visible direct paths without issuing a request. Decode static SVG fills and strokes into premultiplied BGRA.
+3. Use the SVG's intrinsic size in inline, block and flex layout. Stop wrapper measurement at the image. Measure generated flex separators with their margins. A positioned link decoration anchors at the text edge without advancing the line.
+4. Sample mask alpha and apply the generated box's background color. Share matching tints within the pass. A missing mask paints no pixels. Carry the host node through image positioning. Use the same clip and stacking key for the visible image and its click region, including image-only links.
+5. Verify redirected stylesheets, failed sources, reuse and reflow in `op_engine`. The Win32 pixel test samples both painted halves and the visible background. Open [Field notes](../examples/css/vector-icons.html) to exercise curves, holes, multiple paths and repeated masks offline.
+
+The inline subset accepts direct paths. Mixed SVG trees keep their previous layout. Mask support covers a single tile on explicitly sized empty or zero-width generated content. General positioned layout for pseudo-elements remains open.
+
 ## S145 - Visible navigation, offscreen skip links and keyboard access
 
 1. Apply the HTML hidden default before author display rules. Keep hidden inputs boxless. Attribute presence alone does not determine native tab order after style resolution.

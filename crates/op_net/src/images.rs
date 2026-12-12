@@ -45,14 +45,21 @@ pub(super) fn load(source: &str, limit: usize) -> Result<Vec<u8>, LoadError> {
         let mime = parts.next().unwrap_or_default().to_ascii_lowercase();
         if !matches!(
             mime.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/bmp"
+            "image/png" | "image/jpeg" | "image/gif" | "image/bmp" | "image/svg+xml"
         ) {
             return Err(LoadError::UnsupportedDataMime(mime));
         }
         let mut base64 = false;
+        let mut svg_charset = false;
         for part in parts {
             if part.eq_ignore_ascii_case("base64") && !base64 {
                 base64 = true;
+            } else if mime == "image/svg+xml"
+                && !base64
+                && !svg_charset
+                && part.eq_ignore_ascii_case("charset=utf-8")
+            {
+                svg_charset = true;
             } else {
                 return Err(LoadError::InvalidDataUrl(
                     "unsupported image parameter".into(),
@@ -104,6 +111,14 @@ pub(super) fn load(source: &str, limit: usize) -> Result<Vec<u8>, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svg_data_uses_the_same_decoded_byte_limit() {
+        let svg = "data:image/svg+xml;charset=UTF-8,%3Csvg%2F%3E";
+        assert_eq!(load(svg, 6).unwrap(), b"<svg/>");
+        assert_eq!(load(svg, 5), Err(LoadError::ImageTooLarge));
+        assert!(load("data:image/svg+xml;charset=utf-16,%3Csvg%2F%3E", 6).is_err());
+    }
 
     #[test]
     fn resolves_images_without_file_access_or_https_downgrade_from_network_pages() {

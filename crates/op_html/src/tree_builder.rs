@@ -563,11 +563,17 @@ impl TreeBuilder {
                 TokenAction::Consumed
             }
             Token::StartTag {
-                name, attributes, ..
+                name,
+                attributes,
+                self_closing,
             } => {
                 self.flush_text();
                 self.reconstruct_active_formatting();
-                self.insert_element(name, attributes, None, false);
+                // Preserve sibling paths in inline SVG without making path
+                // a void element in ordinary HTML.
+                let closed_path =
+                    *self_closing && name == "path" && self.current_tag_name() == Some("svg");
+                self.insert_element(name, attributes, None, closed_path);
                 TokenAction::Consumed
             }
             Token::EndTag { name } if name == "body" => {
@@ -2180,6 +2186,27 @@ fn is_void_element(tag_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_closing_paths_are_siblings_only_in_inline_svg() {
+        let document = parse_document(
+            "<body><svg><path d='M0 0'/><path d='M1 1'/></svg><path/><span>html</span></path>",
+        );
+        let html = document.children(document.root())[0];
+        let body = *document.children(html).last().unwrap();
+        let [svg, html_path] = document.children(body) else {
+            panic!("expected an SVG and a separate HTML path");
+        };
+        assert_eq!(document.element(*svg).unwrap().tag_name, "svg");
+        let paths = document.children(*svg);
+        assert_eq!(paths.len(), 2);
+        for &path in paths {
+            assert_eq!(document.element(path).unwrap().tag_name, "path");
+            assert!(document.children(path).is_empty());
+        }
+        let span = document.children(*html_path)[0];
+        assert_eq!(document.element(span).unwrap().tag_name, "span");
+    }
 
     #[test]
     fn noahs_ark_clause_keeps_at_most_three_matching_formatting_entries() {

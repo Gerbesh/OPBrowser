@@ -1,5 +1,13 @@
 # CSS Syntax Foundation
 
+## Generated icon masks (12 December 2026)
+
+An explicitly sized `::before` or `::after` with empty content, whitespace or a zero-width space can use one `mask-image: url(...)`. The visible color comes from `background-color`, including `currentColor`. A trailing alternative string after a slash adds no visible text. The URL uses the declaring stylesheet's final location. [Image loading](Image-Loading.md) retains the source for reflow.
+
+The renderer samples alpha from a single top-left tile. `mask-size` accepts `auto`, `cover` and `contain`. Unavailable masks leave the box transparent. Horizontal `margin-inline` resolves one or two values with the element's direction. In-flow flex separators participate in width measurement and alignment. Positioned inline link icons use the static text edge and vertical centering. The link's padding reserves space.
+
+General masking of elements, text, multiple layers, repeat, arbitrary positioning and transforms remain open.
+
 ## Hidden content and keyboard navigation (12 December 2026)
 
 HTML `hidden` supplies a default of `display:none` before the author cascade. An explicit display rule can reveal a normal element. A hidden input stays boxless. The `aria-hidden` attribute alone does not suppress painting. See the [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#hidden-elements) for the full model.

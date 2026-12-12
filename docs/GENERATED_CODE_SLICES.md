@@ -3,6 +3,48 @@
 > Generated from `tools/code_slices.json` and validated against live Rust files.
 > This is a curated vertical feature map, **not** an AST/call/data-flow slicer.
 
+## S146 — Inline SVG paths and generated alpha masks in navigation
+
+Status: **Static path rasterization, shared image budgets, linked icons and native pixel coverage tested**.
+
+```text
+op_html::fn self_closing_paths_are_siblings_only_in_inline_svg
+op_css::fn compute_mask
+op_net::fn resolve_image_source
+op_engine::fn load_resources
+op_engine::fn path_icon
+op_image::struct SvgBudget
+op_image::fn parse
+op_image::fn draw
+op_layout::fn tint
+op_layout::fn push_flex_icon
+op_layout::fn collect_generated
+op_layout::fn append_image_hits
+op_engine::fn link_with_only_a_generated_image_activates_at_its_top_edge
+op_engine::fn generated_icons_activate_their_dom_owner_at_final_coordinates
+op_engine::fn redirected_sheet_mask_loads_once_and_repaints_each_link_in_its_own_color
+op_browser::fn path_and_mask_icons_preserve_transparent_pixels_on_a_flex_row
+```
+
+- [`op_html::fn self_closing_paths_are_siblings_only_in_inline_svg`](../crates/op_html/src/tree_builder.rs#L2191)
+- [`op_css::fn compute_mask`](../crates/op_css/src/computed.rs#L4137)
+- [`op_net::fn resolve_image_source`](../crates/op_net/src/images.rs#L12)
+- [`op_engine::fn load_resources`](../crates/op_engine/src/images.rs#L52)
+- [`op_engine::fn path_icon`](../crates/op_engine/src/images/inline_svg.rs#L89)
+- [`op_image::struct SvgBudget`](../crates/op_image/src/svg.rs#L24)
+- [`op_image::fn parse`](../crates/op_image/src/svg/path.rs#L209)
+- [`op_image::fn draw`](../crates/op_image/src/svg/raster.rs#L228)
+- [`op_layout::fn tint`](../crates/op_layout/src/masks.rs#L28)
+- [`op_layout::fn push_flex_icon`](../crates/op_layout/src/flow/icons.rs#L117)
+- [`op_layout::fn collect_generated`](../crates/op_layout/src/flow.rs#L6219)
+- [`op_layout::fn append_image_hits`](../crates/op_layout/src/flow.rs#L1367)
+- [`op_engine::fn link_with_only_a_generated_image_activates_at_its_top_edge`](../crates/op_engine/src/lib.rs#L9226)
+- [`op_engine::fn generated_icons_activate_their_dom_owner_at_final_coordinates`](../crates/op_engine/tests/icon_masks.rs#L206)
+- [`op_engine::fn redirected_sheet_mask_loads_once_and_repaints_each_link_in_its_own_color`](../crates/op_engine/tests/icon_masks.rs#L180)
+- [`op_browser::fn path_and_mask_icons_preserve_transparent_pixels_on_a_flex_row`](../crates/op_browser/src/main.rs#L874)
+
+Static direct path icons and one top-left alpha tile on explicitly sized generated boxes. Transforms, complex SVG content and general CSS masking remain open.
+
 ## S145 — Nested navigation widths and visibility from CSS to keyboard focus
 
 Status: **Automatic menu widths, hidden defaults, signed offsets and native focus changes tested**.
@@ -21,17 +63,17 @@ op_engine::fn native_text_control
 op_browser::fn offscreen_skip_link_returns_on_focus_and_hides_on_blur
 ```
 
-- [`op_css::fn apply_ua_defaults`](../crates/op_css/src/computed.rs#L1750)
-- [`op_css::fn parse_inset`](../crates/op_css/src/computed.rs#L2461)
+- [`op_css::fn apply_ua_defaults`](../crates/op_css/src/computed.rs#L1806)
+- [`op_css::fn parse_inset`](../crates/op_css/src/computed.rs#L2517)
 - [`op_css::fn computed_length`](../crates/op_css/src/calc.rs#L20)
-- [`op_layout::fn sole_flow_box`](../crates/op_layout/src/flow.rs#L4514)
-- [`op_layout::fn flex_content_widths`](../crates/op_layout/src/flow.rs#L4565)
-- [`op_layout::fn flex_box_content_widths`](../crates/op_layout/src/flow.rs#L4603)
-- [`op_layout::fn intrinsic_flex_outer_widths`](../crates/op_layout/src/flow.rs#L6590)
-- [`op_layout::fn flex_wrappers_keep_button_and_inline_link_padding_around_labels`](../crates/op_layout/src/lib.rs#L2868)
+- [`op_layout::fn sole_flow_box`](../crates/op_layout/src/flow.rs#L4578)
+- [`op_layout::fn flex_content_widths`](../crates/op_layout/src/flow.rs#L4633)
+- [`op_layout::fn flex_box_content_widths`](../crates/op_layout/src/flow.rs#L4671)
+- [`op_layout::fn intrinsic_flex_outer_widths`](../crates/op_layout/src/flow.rs#L6695)
+- [`op_layout::fn flex_wrappers_keep_button_and_inline_link_padding_around_labels`](../crates/op_layout/src/lib.rs#L2917)
 - [`op_engine::fn keyboard_focus_order`](../crates/op_engine/src/lib.rs#L830)
 - [`op_engine::fn native_text_control`](../crates/op_engine/src/lib.rs#L741)
-- [`op_browser::fn offscreen_skip_link_returns_on_focus_and_hides_on_blur`](../crates/op_browser/src/main.rs#L874)
+- [`op_browser::fn offscreen_skip_link_returns_on_focus_and_hides_on_blur`](../crates/op_browser/src/main.rs#L910)
 
 No find-triggered reveal, general percentage math or full intrinsic sizing of mixed and wrapping descendants.
 
@@ -50,14 +92,14 @@ op_engine::fn custom_properties_and_var_reach_native_display_list
 op_engine::fn cyclic_custom_properties_use_consumer_fallbacks_in_paint_and_reflow
 ```
 
-- [`op_css::fn compute_subtree`](../crates/op_css/src/computed.rs#L822)
-- [`op_css::fn compute_custom_properties`](../crates/op_css/src/computed.rs#L1236)
+- [`op_css::fn compute_subtree`](../crates/op_css/src/computed.rs#L852)
+- [`op_css::fn compute_custom_properties`](../crates/op_css/src/computed.rs#L1284)
 - [`op_css::fn resolve_custom_values`](../crates/op_css/src/custom.rs#L24)
-- [`op_css::fn substitute_declarations`](../crates/op_css/src/computed.rs#L1294)
-- [`op_css::fn unchanged_custom_properties_share_storage_until_a_local_override`](../crates/op_css/src/computed.rs#L5457)
-- [`op_css::fn inherited_custom_map_is_reused_along_a_wide_branch`](../crates/op_css/src/computed.rs#L5504)
-- [`op_engine::fn custom_properties_and_var_reach_native_display_list`](../crates/op_engine/src/lib.rs#L8737)
-- [`op_engine::fn cyclic_custom_properties_use_consumer_fallbacks_in_paint_and_reflow`](../crates/op_engine/src/lib.rs#L8575)
+- [`op_css::fn substitute_declarations`](../crates/op_css/src/computed.rs#L1342)
+- [`op_css::fn unchanged_custom_properties_share_storage_until_a_local_override`](../crates/op_css/src/computed.rs#L5717)
+- [`op_css::fn inherited_custom_map_is_reused_along_a_wide_branch`](../crates/op_css/src/computed.rs#L5764)
+- [`op_engine::fn custom_properties_and_var_reach_native_display_list`](../crates/op_engine/src/lib.rs#L8755)
+- [`op_engine::fn cyclic_custom_properties_use_consumer_fallbacks_in_paint_and_reflow`](../crates/op_engine/src/lib.rs#L8593)
 
 Local changes still materialize and resolve a complete map. Sharing is scoped to a computed style pass.
 
@@ -90,8 +132,8 @@ op_browser::fn fractional_media_breakpoint_repaints_native_pixels_on_resize
 - [`op_css::fn media_length`](../crates/op_css/src/calc.rs#L15)
 - [`op_engine::fn refresh_styles`](../crates/op_engine/src/lib.rs#L974)
 - [`op_engine::fn apply_color_profiles`](../crates/op_engine/src/styles.rs#L149)
-- [`op_engine::fn media_attributes_and_rules_reflow_without_refetching_linked_css`](../crates/op_engine/src/lib.rs#L5517)
-- [`op_browser::fn fractional_media_breakpoint_repaints_native_pixels_on_resize`](../crates/op_browser/src/main.rs#L902)
+- [`op_engine::fn media_attributes_and_rules_reflow_without_refetching_linked_css`](../crates/op_engine/src/lib.rs#L5523)
+- [`op_browser::fn fractional_media_breakpoint_repaints_native_pixels_on_resize`](../crates/op_browser/src/main.rs#L938)
 
 Fixed desktop preferences and 1x raster scale. No scripted media query lists or automatic image refetch on resize.
 
@@ -110,14 +152,14 @@ op_layout::fn flex_zero_basis_growth_shares_space_before_freezing_content_minimu
 op_browser::fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels
 ```
 
-- [`op_css::fn resolve_optional_size_property`](../crates/op_css/src/computed.rs#L3297)
-- [`op_css::fn automatic_minimum_sizes_remain_distinct_from_explicit_zero`](../crates/op_css/src/computed.rs#L6147)
-- [`op_layout::fn uses_auto_minimum`](../crates/op_layout/src/flow.rs#L484)
-- [`op_layout::fn content_minimum`](../crates/op_layout/src/flow.rs#L497)
-- [`op_layout::fn hypothetical_size`](../crates/op_layout/src/flow.rs#L587)
-- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2804)
-- [`op_layout::fn flex_zero_basis_growth_shares_space_before_freezing_content_minimums`](../crates/op_layout/src/lib.rs#L2565)
-- [`op_browser::fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1130)
+- [`op_css::fn resolve_optional_size_property`](../crates/op_css/src/computed.rs#L3381)
+- [`op_css::fn automatic_minimum_sizes_remain_distinct_from_explicit_zero`](../crates/op_css/src/computed.rs#L6407)
+- [`op_layout::fn uses_auto_minimum`](../crates/op_layout/src/flow.rs#L490)
+- [`op_layout::fn content_minimum`](../crates/op_layout/src/flow.rs#L503)
+- [`op_layout::fn hypothetical_size`](../crates/op_layout/src/flow.rs#L593)
+- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2853)
+- [`op_layout::fn flex_zero_basis_growth_shares_space_before_freezing_content_minimums`](../crates/op_layout/src/lib.rs#L2614)
+- [`op_browser::fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1166)
 
 Text runs, image widths and block measurements approximate intrinsic sizes. Full aspect ratio transfer and nested intrinsic sizing remain open.
 
@@ -137,13 +179,13 @@ op_browser::fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels
 ```
 
 - [`op_css::struct FlexGap`](../crates/op_css/src/computed.rs#L459)
-- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2755)
-- [`op_layout::struct ContentHeight`](../crates/op_layout/src/flow.rs#L7399)
-- [`op_layout::fn gaps`](../crates/op_layout/src/flow.rs#L467)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn flex_min_height_controls_spacing_without_making_percentage_gaps_definite`](../crates/op_layout/src/lib.rs#L2680)
-- [`op_layout::fn flex_percentage_gaps_follow_physical_axes_before_column_wrapping`](../crates/op_layout/src/lib.rs#L2724)
-- [`op_browser::fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels`](../crates/op_browser/src/main.rs#L1161)
+- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2811)
+- [`op_layout::struct ContentHeight`](../crates/op_layout/src/flow.rs#L7504)
+- [`op_layout::fn gaps`](../crates/op_layout/src/flow.rs#L473)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn flex_min_height_controls_spacing_without_making_percentage_gaps_definite`](../crates/op_layout/src/lib.rs#L2729)
+- [`op_layout::fn flex_percentage_gaps_follow_physical_axes_before_column_wrapping`](../crates/op_layout/src/lib.rs#L2773)
+- [`op_browser::fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels`](../crates/op_browser/src/main.rs#L1197)
 
 Integer pixel layout. Intrinsic sizing of nested items and automatic minimum item sizes remain approximate.
 
@@ -164,16 +206,16 @@ op_layout::fn wrapped_rows_reserve_both_sides_of_each_shared_baseline
 op_browser::fn flex_row_baselines_align_text_and_shift_native_backgrounds
 ```
 
-- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2601)
-- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2633)
+- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2657)
+- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2689)
 - [`op_layout::struct LineBaselines`](../crates/op_layout/src/inline.rs#L341)
 - [`op_layout::fn flush`](../crates/op_layout/src/inline.rs#L990)
-- [`op_layout::fn flex_intrinsic_text_widths`](../crates/op_layout/src/flow.rs#L4692)
-- [`op_layout::struct BaselineGroup`](../crates/op_layout/src/flow.rs#L603)
-- [`op_layout::struct FlexLineMetrics`](../crates/op_layout/src/flow.rs#L634)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn wrapped_rows_reserve_both_sides_of_each_shared_baseline`](../crates/op_layout/src/lib.rs#L2383)
-- [`op_browser::fn flex_row_baselines_align_text_and_shift_native_backgrounds`](../crates/op_browser/src/main.rs#L1375)
+- [`op_layout::fn flex_intrinsic_text_widths`](../crates/op_layout/src/flow.rs#L4766)
+- [`op_layout::struct BaselineGroup`](../crates/op_layout/src/flow.rs#L609)
+- [`op_layout::struct FlexLineMetrics`](../crates/op_layout/src/flow.rs#L640)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn wrapped_rows_reserve_both_sides_of_each_shared_baseline`](../crates/op_layout/src/lib.rs#L2432)
+- [`op_browser::fn flex_row_baselines_align_text_and_shift_native_backgrounds`](../crates/op_browser/src/main.rs#L1411)
 
 Horizontal writing mode only. Columns use edge fallback. Baseline content alignment remains open.
 
@@ -192,14 +234,14 @@ op_layout::fn flex_column_wrap_orders_items_before_sizing_each_line
 op_browser::fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels
 ```
 
-- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2539)
-- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2755)
-- [`op_layout::struct FlexConstraints`](../crates/op_layout/src/flow.rs#L457)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2804)
-- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2946)
-- [`op_layout::fn flex_column_wrap_orders_items_before_sizing_each_line`](../crates/op_layout/src/lib.rs#L2836)
-- [`op_browser::fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels`](../crates/op_browser/src/main.rs#L1196)
+- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2595)
+- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2811)
+- [`op_layout::struct FlexConstraints`](../crates/op_layout/src/flow.rs#L463)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2853)
+- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2995)
+- [`op_layout::fn flex_column_wrap_orders_items_before_sizing_each_line`](../crates/op_layout/src/lib.rs#L2885)
+- [`op_browser::fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels`](../crates/op_browser/src/main.rs#L1232)
 
 Horizontal writing mode only. See S141 for percentage gaps and height limits.
 
@@ -214,10 +256,10 @@ op_layout::fn flex_row_auto_margins_consume_free_space_after_growth
 op_browser::fn flex_auto_margin_pushes_item_to_edge_in_native_pixels
 ```
 
-- [`op_layout::fn flex_item_zero_auto_margins`](../crates/op_layout/src/flow.rs#L7096)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn flex_row_auto_margins_consume_free_space_after_growth`](../crates/op_layout/src/lib.rs#L3046)
-- [`op_browser::fn flex_auto_margin_pushes_item_to_edge_in_native_pixels`](../crates/op_browser/src/main.rs#L1088)
+- [`op_layout::fn flex_item_zero_auto_margins`](../crates/op_layout/src/flow.rs#L7201)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn flex_row_auto_margins_consume_free_space_after_growth`](../crates/op_layout/src/lib.rs#L3095)
+- [`op_browser::fn flex_auto_margin_pushes_item_to_edge_in_native_pixels`](../crates/op_browser/src/main.rs#L1124)
 
 This slice tests horizontal auto margins. S139 covers the column path.
 
@@ -233,11 +275,11 @@ op_layout::fn flex_row_reverse_respects_rtl_and_justify_edges
 op_browser::fn flex_row_reverse_paints_from_the_right
 ```
 
-- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2539)
-- [`op_css::fn parse_justify_content`](../crates/op_css/src/computed.rs#L2564)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn flex_row_reverse_respects_rtl_and_justify_edges`](../crates/op_layout/src/lib.rs#L3155)
-- [`op_browser::fn flex_row_reverse_paints_from_the_right`](../crates/op_browser/src/main.rs#L1242)
+- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2595)
+- [`op_css::fn parse_justify_content`](../crates/op_css/src/computed.rs#L2620)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn flex_row_reverse_respects_rtl_and_justify_edges`](../crates/op_layout/src/lib.rs#L3204)
+- [`op_browser::fn flex_row_reverse_paints_from_the_right`](../crates/op_browser/src/main.rs#L1278)
 
 Vertical writing modes and complete flex sizing remain open.
 
@@ -253,11 +295,11 @@ op_engine::fn flex_order_changes_visual_order_without_reordering_dom_children
 op_browser::fn flex_order_changes_native_pixel_positions
 ```
 
-- [`op_css::fn parse_order`](../crates/op_css/src/computed.rs#L2413)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn flex_order_is_stable_and_applied_before_wrapping`](../crates/op_layout/src/lib.rs#L3238)
+- [`op_css::fn parse_order`](../crates/op_css/src/computed.rs#L2469)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn flex_order_is_stable_and_applied_before_wrapping`](../crates/op_layout/src/lib.rs#L3287)
 - [`op_engine::fn flex_order_changes_visual_order_without_reordering_dom_children`](../crates/op_engine/tests/scripts.rs#L3874)
-- [`op_browser::fn flex_order_changes_native_pixel_positions`](../crates/op_browser/src/main.rs#L1268)
+- [`op_browser::fn flex_order_changes_native_pixel_positions`](../crates/op_browser/src/main.rs#L1304)
 
 Positioned stacking-context ordering and full flex sizing remain open.
 
@@ -272,10 +314,10 @@ op_layout::fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges
 op_browser::fn flex_wrap_reverse_paints_rows_bottom_to_top
 ```
 
-- [`op_css::fn parse_flex_wrap`](../crates/op_css/src/computed.rs#L2552)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges`](../crates/op_layout/src/lib.rs#L3285)
-- [`op_browser::fn flex_wrap_reverse_paints_rows_bottom_to_top`](../crates/op_browser/src/main.rs#L1296)
+- [`op_css::fn parse_flex_wrap`](../crates/op_css/src/computed.rs#L2608)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges`](../crates/op_layout/src/lib.rs#L3334)
+- [`op_browser::fn flex_wrap_reverse_paints_rows_bottom_to_top`](../crates/op_browser/src/main.rs#L1332)
 
 The pixel test covers horizontal writing mode. S139 exercises wrapped columns.
 
@@ -291,11 +333,11 @@ op_layout::fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallba
 op_browser::fn flex_align_content_stretches_wrapped_lines_in_native_pixels
 ```
 
-- [`op_css::fn parse_align_content`](../crates/op_css/src/computed.rs#L2583)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2946)
-- [`op_layout::fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks`](../crates/op_layout/src/lib.rs#L3360)
-- [`op_browser::fn flex_align_content_stretches_wrapped_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1322)
+- [`op_css::fn parse_align_content`](../crates/op_css/src/computed.rs#L2639)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2995)
+- [`op_layout::fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks`](../crates/op_layout/src/lib.rs#L3409)
+- [`op_browser::fn flex_align_content_stretches_wrapped_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1358)
 
 See S141 for constrained row heights.
 
@@ -312,12 +354,12 @@ op_layout::fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_m
 op_browser::fn flex_cross_alignment_and_stretch_paint_native_pixels
 ```
 
-- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2601)
-- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2633)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2946)
-- [`op_layout::fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_margin`](../crates/op_layout/src/lib.rs#L3408)
-- [`op_browser::fn flex_cross_alignment_and_stretch_paint_native_pixels`](../crates/op_browser/src/main.rs#L1420)
+- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2657)
+- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2689)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2995)
+- [`op_layout::fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_margin`](../crates/op_layout/src/lib.rs#L3457)
+- [`op_browser::fn flex_cross_alignment_and_stretch_paint_native_pixels`](../crates/op_browser/src/main.rs#L1456)
 
 This slice tests row cross sizing. See S140 for baseline alignment.
 
@@ -334,12 +376,12 @@ op_js::BuiltinFunction::PerformanceNow
 op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation
 ```
 
-- [`op_engine::fn prepare_source`](../crates/op_engine/src/lib.rs#L3003)
+- [`op_engine::fn prepare_source`](../crates/op_engine/src/lib.rs#L3009)
 - [`op_net::fn load_document`](../crates/op_net/src/lib.rs#L251)
 - [`op_engine::fn parse_and_execute`](../crates/op_engine/src/scripts.rs#L413)
 - [`op_js::fn with_instruction_budget_and_time_origin`](../crates/op_js/src/runtime.rs#L1298)
 - [`op_js::BuiltinFunction::PerformanceNow`](../crates/op_js/src/runtime.rs#L1609)
-- [`op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation`](../crates/op_engine/src/lib.rs#L10184)
+- [`op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation`](../crates/op_engine/src/lib.rs#L10234)
 
 Loaded documents only; in-memory pages use VM-creation origin. responseStart and other network milestones are not implemented.
 
@@ -364,7 +406,7 @@ op_engine::xhr_real_http_404_reaches_page_callbacks_and_native_paint
 - [`op_js::load_binding`](../crates/op_js/src/runtime.rs#L6281)
 - [`op_js::XMLHttpRequest.prototype.send`](../crates/op_js/src/xhr.js#L140)
 - [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L225)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_response_for_page_with_options`](../crates/op_net/src/lib.rs#L190)
 - [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1674)
 - [`op_js::window.postMessage`](../crates/op_js/src/window_message.js#L7)
@@ -393,7 +435,7 @@ op_engine::textarea_scrollbar_track_click_jumps_without_dispatching_dom_click
 - [`op_engine::textarea_wheel_row`](../crates/op_engine/src/forms.rs#L315)
 - [`op_engine::TextareaScrollbar`](../crates/op_engine/src/forms.rs#L339)
 - [`op_engine::click_textarea_scrollbar_at`](../crates/op_engine/src/lib.rs#L616)
-- [`op_engine::textarea_scrollbar_track_click_jumps_without_dispatching_dom_click`](../crates/op_engine/src/lib.rs#L3236)
+- [`op_engine::textarea_scrollbar_track_click_jumps_without_dispatching_dom_click`](../crates/op_engine/src/lib.rs#L3242)
 
 No captured scrollbar thumb dragging/touch, standards-grade CSS control clipping, IME/BiDi or grapheme-aware editing.
 
@@ -409,11 +451,11 @@ op_engine::wrapped_textarea_selection_fragments
 op_engine::textarea_soft_wrap_scroll_click_and_unicode_insert_keep_full_dom_value
 ```
 
-- [`op_layout::fn textarea_visual_lines`](../crates/op_layout/src/lib.rs#L682)
-- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1968)
+- [`op_layout::fn textarea_visual_lines`](../crates/op_layout/src/lib.rs#L701)
+- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L2013)
 - [`op_engine::wrapped_textarea_caret_at_point`](../crates/op_engine/src/forms.rs#L394)
 - [`op_engine::wrapped_textarea_selection_fragments`](../crates/op_engine/src/forms.rs#L416)
-- [`op_engine::textarea_soft_wrap_scroll_click_and_unicode_insert_keep_full_dom_value`](../crates/op_engine/src/lib.rs#L3393)
+- [`op_engine::textarea_soft_wrap_scroll_click_and_unicode_insert_keep_full_dom_value`](../crates/op_engine/src/lib.rs#L3399)
 
 Bounded scalar/space-first wrap, not full Unicode bidi/grapheme CSS, IME, textarea wheel scrolling or accurate CSS padding/clipping.
 
@@ -430,12 +472,12 @@ op_engine::text_caret_at
 op_engine::textarea_atomic_viewport_follows_caret_and_click_maps_to_scrolled_row
 ```
 
-- [`op_html::textarea`](../crates/op_html/src/tree_builder.rs#L2147)
-- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1968)
+- [`op_html::textarea`](../crates/op_html/src/tree_builder.rs#L2153)
+- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L2013)
 - [`op_layout::InlineAtomic`](../crates/op_layout/src/inline.rs#L363)
 - [`op_engine::reveal_textarea_row`](../crates/op_engine/src/forms.rs#L290)
 - [`op_engine::text_caret_at`](../crates/op_engine/src/lib.rs#L433)
-- [`op_engine::textarea_atomic_viewport_follows_caret_and_click_maps_to_scrolled_row`](../crates/op_engine/src/lib.rs#L3493)
+- [`op_engine::textarea_atomic_viewport_follows_caret_and_click_maps_to_scrolled_row`](../crates/op_engine/src/lib.rs#L3499)
 
 No shared visual-line wrapping, wheel scrollbars, IME, bidi/grapheme movement or full CSS padding fidelity.
 
@@ -452,9 +494,9 @@ op_engine::PreparedDocument
 ```
 
 - [`op_html::input`](../crates/op_html/src/tree_builder.rs#L53)
-- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1968)
-- [`op_layout::fn text_input_atomic`](../crates/op_layout/src/flow.rs#L2112)
-- [`op_layout::form_size_and_cols_hints_change_native_inline_control_width`](../crates/op_layout/src/lib.rs#L2083)
+- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L2013)
+- [`op_layout::fn text_input_atomic`](../crates/op_layout/src/flow.rs#L2157)
+- [`op_layout::form_size_and_cols_hints_change_native_inline_control_width`](../crates/op_layout/src/lib.rs#L2132)
 - [`op_engine::PreparedDocument`](../crates/op_engine/src/lib.rs#L282)
 
 Atomic sizing works, but full soft-wrap, Unicode shaping, IME and textarea scrollbar behavior are incomplete.
@@ -475,7 +517,7 @@ op_js::sync_native_control_selection
 - [`op_browser::keyboard_default_prevented`](../crates/op_browser/src/main.rs#L320)
 - [`op_platform_win::write_clipboard_text`](../crates/op_platform_win/src/lib.rs#L189)
 - [`op_platform_win::read_clipboard_text`](../crates/op_platform_win/src/lib.rs#L226)
-- [`op_engine::selected_clipboard_text`](../crates/op_engine/src/lib.rs#L1967)
+- [`op_engine::selected_clipboard_text`](../crates/op_engine/src/lib.rs#L1973)
 - [`op_engine::DeleteSelection`](../crates/op_engine/src/forms.rs#L32)
 - [`op_js::sync_native_control_selection`](../crates/op_js/src/runtime.rs#L3607)
 
@@ -495,7 +537,7 @@ op_engine::selection_fragments
 
 - [`op_platform_win::NavigationEvent::PointerMove`](../crates/op_platform_win/src/lib.rs#L650)
 - [`op_browser::NavigationEvent::PointerMove`](../crates/op_browser/src/main.rs#L98)
-- [`op_engine::drag_text_selection_at`](../crates/op_engine/src/lib.rs#L2312)
+- [`op_engine::drag_text_selection_at`](../crates/op_engine/src/lib.rs#L2318)
 - [`op_js::sync_native_control_selection`](../crates/op_js/src/runtime.rs#L3607)
 - [`op_engine::selection_fragments`](../crates/op_engine/src/forms.rs#L525)
 
@@ -636,8 +678,8 @@ op_platform_win::paint_command
 
 - [`op_net::load_document`](../crates/op_net/src/lib.rs#L251)
 - [`op_html::Tokenizer`](../crates/op_html/src/lib.rs#L56)
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
-- [`op_layout::layout`](../crates/op_layout/src/flow.rs#L16)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
+- [`op_layout::layout`](../crates/op_layout/src/flow.rs#L18)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_platform_win::paint_command`](../crates/op_platform_win/src/lib.rs#L1151)
 
@@ -653,8 +695,8 @@ op_engine::reflow
 op_platform_win::paint_window
 ```
 
-- [`op_engine::navigate`](../crates/op_engine/src/lib.rs#L2888)
-- [`op_engine::reflow`](../crates/op_engine/src/lib.rs#L2808)
+- [`op_engine::navigate`](../crates/op_engine/src/lib.rs#L2894)
+- [`op_engine::reflow`](../crates/op_engine/src/lib.rs#L2814)
 - [`op_platform_win::paint_window`](../crates/op_platform_win/src/lib.rs#L1064)
 
 No full History API or single-page-application lifecycle.
@@ -672,7 +714,7 @@ op_paint::build_display_list
 
 - [`op_engine::load`](../crates/op_engine/src/styles.rs#L168)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L23)
-- [`op_layout::layout`](../crates/op_layout/src/flow.rs#L16)
+- [`op_layout::layout`](../crates/op_layout/src/flow.rs#L18)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
 CSS cascade, first-line and some grouping exist; many CSS properties and layout modes remain partial.
@@ -687,8 +729,8 @@ op_image::convert_icc_rgb
 op_platform_win::paint
 ```
 
-- [`op_engine::load`](../crates/op_engine/src/images.rs#L24)
-- [`op_image::convert_icc_rgb`](../crates/op_image/src/lib.rs#L386)
+- [`op_engine::load`](../crates/op_engine/src/images.rs#L27)
+- [`op_image::convert_icc_rgb`](../crates/op_image/src/lib.rs#L148)
 - [`op_platform_win::paint`](../crates/op_platform_win/src/raster.rs#L121)
 
 Windows WIC performs codec/color conversion; OPBrowser owns resource policy and paint.
@@ -705,7 +747,7 @@ op_engine::Engine
 
 - [`op_js::parse_script`](../crates/op_js/src/lib.rs#L21)
 - [`op_js::JsRuntime`](../crates/op_js/src/lib.rs#L26)
-- [`op_engine::Engine`](../crates/op_engine/src/lib.rs#L1617)
+- [`op_engine::Engine`](../crates/op_engine/src/lib.rs#L1622)
 
 Classic inline and bounded same-origin external scripts now update textContent by id. Async/defer, document.write, module scripts and full DOM/Web APIs remain unsupported.
 
@@ -730,7 +772,7 @@ op_paint::build_display_list
 - [`op_js::DomGetElementById`](../crates/op_js/src/runtime.rs#L157)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L23)
-- [`op_engine::render`](../crates/op_engine/src/lib.rs#L1048)
+- [`op_engine::render`](../crates/op_engine/src/lib.rs#L1053)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
 Bounded classic execution at script closing tags during DOM construction; basic external scripts now exist but no event loop, general DOM mutations or full HTML5test support.
@@ -755,7 +797,7 @@ op_engine::prepare_source
 - [`op_net::load_script`](../crates/op_net/src/http.rs#L197)
 - [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1276)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
-- [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1792)
+- [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1797)
 
 Only relative/local and same-origin HTTP(S) classic scripts in source order at parser pauses. Redirect origin checked after retrieval; async/defer/integrity not supported, no browser event loop.
 
@@ -776,8 +818,8 @@ op_engine::compute_styles
 
 - [`op_platform_win::WM_LBUTTONUP`](../crates/op_platform_win/src/lib.rs#L530)
 - [`op_browser::NavigationEvent::Click`](../crates/op_browser/src/main.rs#L138)
-- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1838)
-- [`op_layout::click_regions`](../crates/op_layout/src/flow.rs#L79)
+- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1844)
+- [`op_layout::click_regions`](../crates/op_layout/src/flow.rs#L83)
 - [`op_engine::dispatch_click`](../crates/op_engine/src/scripts.rs#L1102)
 - [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4110)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
@@ -805,7 +847,7 @@ op_engine::prepare_source
 - [`op_js::refresh_dom_snapshot`](../crates/op_js/src/runtime.rs#L3439)
 - [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1276)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
-- [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1792)
+- [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1797)
 
 Eager tokenization; no document.write reentry, module scripts, independent async event loop or DOM lifecycle events.
 
@@ -855,7 +897,7 @@ op_engine::prepare_source
 - [`op_engine::dispatch_lifecycle`](../crates/op_engine/src/scripts.rs#L481)
 - [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3295)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
-- [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1792)
+- [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1797)
 
 Initial-load-only readyState and DOMContentLoaded/load; timers and microtasks exist separately but no Promise or post-presentation async fetch.
 
@@ -877,10 +919,10 @@ op_platform_win::present_reflow
 - [`op_js::SetTimeout`](../crates/op_js/src/runtime.rs#L220)
 - [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2784)
 - [`op_browser::recv_timeout`](../crates/op_browser/src/main.rs#L206)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2801)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
-- [`op_engine::render`](../crates/op_engine/src/lib.rs#L1048)
+- [`op_engine::render`](../crates/op_engine/src/lib.rs#L1053)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
 Bounded timeout/interval and queueMicrotask jobs now exist; no Promise jobs, network event tasks or background throttling.
@@ -907,7 +949,7 @@ op_platform_win::present_reflow
 - [`op_browser::recv_timeout`](../crates/op_browser/src/main.rs#L206)
 - [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2801)
 - [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1722)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
@@ -931,10 +973,10 @@ op_platform_win::present_reflow
 
 - [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L225)
 - [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1663)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_for_page`](../crates/op_net/src/lib.rs#L169)
 - [`op_net::load_text`](../crates/op_net/src/http.rs#L236)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::complete_text_request`](../crates/op_js/src/runtime.rs#L1673)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
@@ -961,9 +1003,9 @@ op_platform_win::present_reflow
 - [`op_js::install_dom_snapshot`](../crates/op_js/src/runtime.rs#L1382)
 - [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L225)
 - [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1663)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_for_page`](../crates/op_net/src/lib.rs#L169)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::complete_text_request`](../crates/op_js/src/runtime.rs#L1673)
 - [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1722)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
@@ -992,8 +1034,8 @@ op_platform_win::present_reflow
 - [`op_net::load_text`](../crates/op_net/src/http.rs#L236)
 - [`op_net::LoadedTextResponse`](../crates/op_net/src/lib.rs#L41)
 - [`op_net::load_text_response_for_page`](../crates/op_net/src/lib.rs#L175)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::TextResponse`](../crates/op_js/src/runtime.rs#L383)
 - [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1674)
 - [`op_js::HeadersGet`](../crates/op_js/src/runtime.rs#L227)
@@ -1025,12 +1067,12 @@ op_platform_win::present_reflow
 - [`op_js::read_headers_init`](../crates/op_js/src/runtime.rs#L2655)
 - [`op_js::HeadersConstructor`](../crates/op_js/src/runtime.rs#L226)
 - [`op_js::allowed_request_headers`](../crates/op_js/src/runtime.rs#L2754)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_response_for_page_with_options`](../crates/op_net/src/lib.rs#L190)
 - [`op_net::load_text_with_options`](../crates/op_net/src/http.rs#L240)
 - [`op_net::load_with_headers`](../crates/op_net/src/http.rs#L259)
 - [`op_net::resolve_link`](../crates/op_net/src/links.rs#L5)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1674)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
@@ -1058,8 +1100,8 @@ op_platform_win::present_reflow
 - [`op_js::JsonParse`](../crates/op_js/src/runtime.rs#L232)
 - [`op_js::json_to_value`](../crates/op_js/src/runtime.rs#L2507)
 - [`op_js::json_from_value`](../crates/op_js/src/runtime.rs#L2545)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1674)
 - [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1722)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
@@ -1079,10 +1121,10 @@ op_layout::fn reflow_flex_item_to_outer_width
 op_platform_win::render_display_list_to_bgra
 ```
 
-- [`op_css::parse_flex_shorthand`](../crates/op_css/src/computed.rs#L1945)
-- [`op_css::parse_flex_basis`](../crates/op_css/src/computed.rs#L1976)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
-- [`op_layout::fn reflow_flex_item_to_outer_width`](../crates/op_layout/src/flow.rs#L2981)
+- [`op_css::parse_flex_shorthand`](../crates/op_css/src/computed.rs#L2001)
+- [`op_css::parse_flex_basis`](../crates/op_css/src/computed.rs#L2032)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
+- [`op_layout::fn reflow_flex_item_to_outer_width`](../crates/op_layout/src/flow.rs#L3030)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 
 The shrink weights use outer sizes. Automatic minimum sizes and intrinsic constraints remain approximate.
@@ -1099,9 +1141,9 @@ op_paint::build_display_list
 op_platform_win::render_display_list_to_bgra
 ```
 
-- [`op_css::parse_flex_grow`](../crates/op_css/src/computed.rs#L1963)
-- [`op_css::parse_justify_content`](../crates/op_css/src/computed.rs#L1915)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
+- [`op_css::parse_flex_grow`](../crates/op_css/src/computed.rs#L2019)
+- [`op_css::parse_justify_content`](../crates/op_css/src/computed.rs#L1971)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 
@@ -1119,9 +1161,9 @@ op_paint::build_display_list
 op_platform_win::render_display_list_to_bgra
 ```
 
-- [`op_css::parse_flex_wrap`](../crates/op_css/src/computed.rs#L1908)
-- [`op_css::parse_flex_gap`](../crates/op_css/src/computed.rs#L2761)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2472)
+- [`op_css::parse_flex_wrap`](../crates/op_css/src/computed.rs#L1964)
+- [`op_css::parse_flex_gap`](../crates/op_css/src/computed.rs#L2817)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2519)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 
@@ -1141,9 +1183,9 @@ op_layout::scroll_top_for_thumb_drag
 
 - [`op_platform_win::navigation_event`](../crates/op_platform_win/src/lib.rs#L572)
 - [`op_browser::queue_thumb_event`](../crates/op_browser/src/main.rs#L86)
-- [`op_engine::start_scrollbar_drag_at`](../crates/op_engine/src/lib.rs#L1839)
-- [`op_engine::move_scrollbar_drag_to`](../crates/op_engine/src/lib.rs#L1875)
-- [`op_layout::scroll_top_for_thumb_drag`](../crates/op_layout/src/lib.rs#L386)
+- [`op_engine::start_scrollbar_drag_at`](../crates/op_engine/src/lib.rs#L1845)
+- [`op_engine::move_scrollbar_drag_to`](../crates/op_engine/src/lib.rs#L1881)
+- [`op_layout::scroll_top_for_thumb_drag`](../crates/op_layout/src/lib.rs#L405)
 
 Vertical overlay thumb dragging only, no horizontal axes, reserved gutter or complete complex clipping.
 
@@ -1160,12 +1202,12 @@ op_platform_win::scrollbar_at_document_point
 op_engine::click_at
 ```
 
-- [`op_layout::scrollbar_geometry`](../crates/op_layout/src/lib.rs#L260)
-- [`op_layout::scroll_top_at_track_point`](../crates/op_layout/src/lib.rs#L400)
+- [`op_layout::scrollbar_geometry`](../crates/op_layout/src/lib.rs#L279)
+- [`op_layout::scroll_top_at_track_point`](../crates/op_layout/src/lib.rs#L419)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_platform_win::paint_command`](../crates/op_platform_win/src/lib.rs#L1151)
 - [`op_platform_win::scrollbar_at_document_point`](../crates/op_platform_win/src/lib.rs#L961)
-- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1838)
+- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1844)
 
 Vertical overlay scrollbars only; no drag, horizontal overflow-x/y, reserved gutters or complete complex positioned clipping.
 
@@ -1181,11 +1223,11 @@ op_js::set_dom_scroll_top
 op_engine::reflow
 ```
 
-- [`op_layout::max_scroll_top`](../crates/op_layout/src/flow.rs#L1684)
-- [`op_engine::render`](../crates/op_engine/src/lib.rs#L1048)
+- [`op_layout::max_scroll_top`](../crates/op_layout/src/flow.rs#L1728)
+- [`op_engine::render`](../crates/op_engine/src/lib.rs#L1053)
 - [`op_js::sync_dom_scroll_limits`](../crates/op_js/src/runtime.rs#L3643)
 - [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3658)
-- [`op_engine::reflow`](../crates/op_engine/src/lib.rs#L2808)
+- [`op_engine::reflow`](../crates/op_engine/src/lib.rs#L2814)
 
 JS range readback synchronizes after render/reflow, not synchronously in parser-time scripts; vertical normal-flow only, no scrollbars/overflow-x/y.
 
@@ -1203,7 +1245,7 @@ op_engine::active_script_heap_reachability
 - [`op_js::trace_heap_reachability`](../crates/op_js/src/runtime.rs#L5599)
 - [`op_js::TraceWork`](../crates/op_js/src/runtime.rs#L672)
 - [`op_js::trace_js_value`](../crates/op_js/src/runtime.rs#L677)
-- [`op_engine::active_script_heap_reachability`](../crates/op_engine/src/lib.rs#L1723)
+- [`op_engine::active_script_heap_reachability`](../crates/op_engine/src/lib.rs#L1728)
 
 Read-only conservative mark at idle checkpoint; no native activation stack roots, arena sweeping, generation-safe slots, or automatic GC.
 
@@ -1222,9 +1264,9 @@ op_browser::LoadResult
 ```
 
 - [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3658)
-- [`op_layout::layout_document_with_scrolling`](../crates/op_layout/src/lib.rs#L575)
-- [`op_layout::ScrollContainer`](../crates/op_layout/src/flow.rs#L244)
-- [`op_engine::scroll_at`](../crates/op_engine/src/lib.rs#L2597)
+- [`op_layout::layout_document_with_scrolling`](../crates/op_layout/src/lib.rs#L594)
+- [`op_layout::ScrollContainer`](../crates/op_layout/src/flow.rs#L250)
+- [`op_engine::scroll_at`](../crates/op_engine/src/lib.rs#L2603)
 - [`op_paint::clip_commands_since`](../crates/op_paint/src/lib.rs#L243)
 - [`op_platform_win::NavigationEvent`](../crates/op_platform_win/src/lib.rs#L65)
 - [`op_browser::LoadResult`](../crates/op_browser/src/main.rs#L72)
@@ -1244,12 +1286,12 @@ op_platform_win::paint_command
 op_engine::click_at
 ```
 
-- [`op_css::parse_overflow`](../crates/op_css/src/computed.rs#L2115)
-- [`op_layout::collect_overflow_clips`](../crates/op_layout/src/flow.rs#L104)
-- [`op_layout::ClipRect`](../crates/op_layout/src/lib.rs#L187)
+- [`op_css::parse_overflow`](../crates/op_css/src/computed.rs#L2171)
+- [`op_layout::collect_overflow_clips`](../crates/op_layout/src/flow.rs#L108)
+- [`op_layout::ClipRect`](../crates/op_layout/src/lib.rs#L206)
 - [`op_paint::clip_commands_since`](../crates/op_paint/src/lib.rs#L243)
 - [`op_platform_win::paint_command`](../crates/op_platform_win/src/lib.rs#L1151)
-- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1838)
+- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1844)
 
 Only overflow hidden/clip block descendant clipping; no scrollTop/wheel/nested offsets, axis longhands or comprehensive positioned/inline clipping.
 
@@ -1360,7 +1402,7 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1838)
+- [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1844)
 - [`op_js::dispatch_dom_click_path_with_trust`](../crates/op_js/src/runtime.rs#L4182)
 - [`op_js::DomEventConstructor`](../crates/op_js/src/runtime.rs#L190)
 - [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3295)
@@ -1457,9 +1499,9 @@ op_paint::build_display_list
 
 - [`op_js::abort_signal`](../crates/op_js/src/runtime.rs#L2817)
 - [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1663)
-- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2737)
+- [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1674)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1484,7 +1526,7 @@ op_js::deliver_lifecycle_listeners
 - [`op_js::abort_signal`](../crates/op_js/src/runtime.rs#L2817)
 - [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2784)
 - [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2801)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3174)
 
 No generic iterable AbortSignal.any, timeout >60 seconds, or broad WebIDL DOMException conformance.
@@ -1583,7 +1625,7 @@ op_paint::build_display_list
 - [`op_js::DomListenerOptions`](../crates/op_js/src/runtime.rs#L554)
 - [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4352)
 - [`op_js::call_isolated_event_handler`](../crates/op_js/src/runtime.rs#L3232)
-- [`op_engine::active_event_listener_errors`](../crates/op_engine/src/lib.rs#L1732)
+- [`op_engine::active_event_listener_errors`](../crates/op_engine/src/lib.rs#L1737)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1671,7 +1713,7 @@ op_paint::build_display_list
 
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
 - [`op_engine::run`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L101)
-- [`op_engine::set_html_page`](../crates/op_engine/src/lib.rs#L1797)
+- [`op_engine::set_html_page`](../crates/op_engine/src/lib.rs#L1802)
 - [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7428)
 - [`op_js::elements_by_tag`](../crates/op_js/src/runtime.rs#L2365)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
@@ -1719,7 +1761,7 @@ op_paint::build_display_list
 
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
 - [`op_engine::run`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L101)
-- [`op_engine::set_html_page`](../crates/op_engine/src/lib.rs#L1797)
+- [`op_engine::set_html_page`](../crates/op_engine/src/lib.rs#L1802)
 - [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2915)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
 - [`op_dom::remove_child`](../crates/op_dom/src/lib.rs#L286)
@@ -1741,7 +1783,7 @@ op_css::compute_styles
 op_paint::build_display_list
 ```
 
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
 - [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2915)
 - [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7428)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
@@ -1766,7 +1808,7 @@ op_css::compute_styles
 op_paint::build_display_list
 ```
 
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
 - [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7428)
 - [`op_js::take_dom_operations`](../crates/op_js/src/runtime.rs#L4100)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
@@ -1792,13 +1834,13 @@ op_layout::layout_document_with_backgrounds_and_resources
 op_paint::build_display_list
 ```
 
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
 - [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7428)
 - [`op_js::take_dom_operations`](../crates/op_js/src/runtime.rs#L4100)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L224)
 - [`op_dom::append_child`](../crates/op_dom/src/lib.rs#L194)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L23)
-- [`op_layout::layout_document_with_backgrounds_and_resources`](../crates/op_layout/src/lib.rs#L555)
+- [`op_layout::layout_document_with_backgrounds_and_resources`](../crates/op_layout/src/lib.rs#L574)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
 Initial bounded createElement/appendChild/id/textContent only, with missing general DOM methods.
@@ -1816,7 +1858,7 @@ op_dom::set_text_content
 op_paint::build_display_list
 ```
 
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
 - [`op_js::install_standard_primitives`](../crates/op_js/src/runtime.rs#L1235)
 - [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7428)
 - [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2915)
@@ -1843,7 +1885,7 @@ op_paint::build_display_list
 - [`op_js::tokenize`](../crates/op_js/src/lexer.rs#L102)
 - [`op_js::conditional`](../crates/op_js/src/parser.rs#L1256)
 - [`op_js::compile_program`](../crates/op_js/src/bytecode.rs#L110)
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
 - [`op_js::typeof_value`](../crates/op_js/src/runtime.rs#L2248)
 - [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7428)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
@@ -1867,7 +1909,7 @@ op_paint::build_display_list
 op_js::evaluate
 ```
 
-- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1763)
+- [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
 - [`op_js::install_standard_primitives`](../crates/op_js/src/runtime.rs#L1235)
 - [`op_js::box_primitive`](../crates/op_js/src/runtime.rs#L2196)
 - [`op_js::construct_value`](../crates/op_js/src/runtime.rs#L6767)
@@ -1909,8 +1951,8 @@ op_engine::main
 
 - [`op_js::collect_if_needed_at_idle`](../crates/op_js/src/runtime.rs#L6121)
 - [`op_js::JsGcPauseHistogram`](../crates/op_js/src/runtime.rs#L598)
-- [`op_engine::active_script_gc_telemetry`](../crates/op_engine/src/lib.rs#L1711)
-- [`op_engine::active_document_node_slots`](../crates/op_engine/src/lib.rs#L1686)
+- [`op_engine::active_script_gc_telemetry`](../crates/op_engine/src/lib.rs#L1716)
+- [`op_engine::active_document_node_slots`](../crates/op_engine/src/lib.rs#L1691)
 - [`op_engine::main`](../crates/op_engine/src/bin/gc_stress_probe.rs#L107)
 
 Percentiles are bucket upper bounds. Native Document nodes are not reclaimed; no 30-minute Windows plateau or real-network/navigation proof.
@@ -1970,8 +2012,8 @@ op_browser::bmp_from_bgra
 ```
 
 - [`op_browser::run`](../crates/op_browser/src/bin/live_site_probe.rs#L117)
-- [`op_engine::navigate`](../crates/op_engine/src/lib.rs#L2888)
-- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2809)
+- [`op_engine::navigate`](../crates/op_engine/src/lib.rs#L2894)
+- [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 - [`op_browser::bmp_from_bgra`](../crates/op_browser/src/bin/live_site_probe.rs#L68)
 
@@ -1992,7 +2034,7 @@ op_js::apply_binary
 ```
 
 - [`op_engine::ParserScriptRunner`](../crates/op_engine/src/scripts.rs#L419)
-- [`op_engine::active_script_diagnostics`](../crates/op_engine/src/lib.rs#L1680)
+- [`op_engine::active_script_diagnostics`](../crates/op_engine/src/lib.rs#L1685)
 - [`op_browser::script_diag_`](../crates/op_browser/src/bin/live_site_probe.rs#L204)
 - [`op_js::Caret`](../crates/op_js/src/lexer.rs#L84)
 - [`op_js::bitwise_xor`](../crates/op_js/src/parser.rs#L1396)

@@ -1,5 +1,18 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Inline icons and generated decorations
+
+Ran the Release probe for GitHub Explore and MDN JavaScript against the `db1b8d0` control. Each navigation used a fresh process, a 1280 by 720 viewport and 1300 ms settling. The observations describe the initial viewport only.
+
+| Page | Connected nodes, control to updated | Paint commands, control to updated | Observed change |
+| --- | ---: | ---: | --- |
+| MDN JavaScript | 3752 to 3752 | 805 to 797 | Eight solid blue blocks became eight small external-link icons. A chevron separates Web and JavaScript. The logo, menu markers and tool icons are visible. |
+| GitHub Explore | 3949 to 3940 | 1706 to 1800 | The logo, menu markers, appearance control and several repository and feed icons are visible. The feed itself changed between responses. |
+
+For MDN, counted top-left corners of solid RGB (4, 76, 159) rectangles at least 50 by 12 pixels below row 184. The count fell from eight to zero. Visual inspection confirmed the arrows beside the links. The MDN header still places the logo above the menu and crowds the breadcrumb bar. The desktop rule requests grid columns with both min-content and fractional tracks. GitHub's star count and some text and icon alignments remain imperfect. CSS diagnostics stayed at 49 on MDN and 106 on GitHub.
+
+Sharing inline SVG work limits and caching repeated sources preserved every pixel in both viewports. A further run after fixing image hit regions matched MDN exactly. GitHub returned 3933 nodes and 1807 paint commands. Its changed pixels were confined to a 6 by 9 area in the star count. The [offline example](../examples/css/vector-icons.html) reproduces the icon types without public site assets. Native tests sample painted and transparent pixels. Native link tests cover the offline examples. Public site interactions were not exercised.
+
 ## 12 December 2026 - Navigation after memory and layout changes
 
 Ran the final Release probe with the same 1280 by 720 viewport and 1300 ms settling as the `907b93b` control. Each page was loaded in a fresh process. Peak working sets were measured as described below. The middle column isolates the CSS memory change at `3e825c0`. These individual live runs are observations, not maximum memory guarantees.

@@ -1,5 +1,13 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Static vector icons
+
+- `op_html::TreeBuilder` closes self-closing paths directly inside SVG. `op_engine::images::inline_svg` extracts approved geometry and paint attributes from direct paths. Its page-local cache keys on the resulting source and computed RGBA. No external resources are followed from SVG.
+- `op_image::SvgBudget` tracks commands, points, outline edges and scan work. The path parser flattens curves and arcs. The rasterizer accumulates subpixel coverage for fills and strokes in paint order. Standalone SVG images receive a fresh budget. Inline icons share one across the page.
+- `op_css::ComputedPseudoStyle` retains the winning mask URL, stylesheet node and `MaskSize`. The engine resolves URLs against the final stylesheet location. `GeneratedImageResources` separates ordered content images from masks indexed by host and pseudo-element.
+- `op_layout::flow::icons` measures icons and emits ordinary image boxes. `MaskCache` shares a tinted premultiplied BGRA image for each source, size, mode and background color in one layout pass.
+- `ImageBox::node` keeps the source node or pseudo-element host through layout. `append_image_hits` combines the final paint coordinates, stacking key and image clip into native hit regions, retaining uncut bounds for focus. `Engine::activate_link_at` still checks the active DOM and dispatches the cancelable click. No crate dependencies changed.
+
 ## 12 December 2026 - Nested navigation and visibility
 
 The internal `op_css::calc` parser borrows either stylesheet tokens or substituted declaration values. Media queries supply the initial font size. `computed_length` uses the element font for em in top, right, bottom and left. The four longhands can return a signed pixel length.

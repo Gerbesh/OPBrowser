@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Field notes | Vector icons</title>
+<style>
+  body { margin: 0; color: #173642; font: 16px "Segoe UI", sans-serif }
+  header, nav, nav span, .entry, .label { display: flex; align-items: center }
+  header { gap: 14px; padding: 18px 26px; background: #103c44; color: #ffffff; font-size: 21px }
+  header svg { color: #87e4c3 }
+  nav { padding: 14px 26px; background: #edf6f1; color: #385e61 }
+  nav span::after {
+    content: ""; width: 18px; height: 18px; margin-inline: 8px;
+    background-color: #427c73; mask-size: contain;
+    mask-image: url("data:image/svg+xml,%3Csvg%20width='18'%20height='18'%3E%3Cpath%20fill='none'%20stroke='black'%20stroke-width='2'%20stroke-linecap='round'%20d='M6%204L11%209L6%2014'/%3E%3C/svg%3E");
+  }
+  main { padding: 22px 26px; border: 1px solid #d5e5e3 }
+  h1 { font-size: 28px; line-height: 36px; margin: 0 0 12px }
+  .entry { justify-content: space-between; padding: 16px 0; border-top: 1px solid #d5e5e3 }
+  .label { gap: 14px; font-size: 18px }
+  .water { color: #1566ae }
+  .trail { color: #087352 }
+  .camp { color: #ab4b1b }
+  a { color: #1566ae; position: relative; padding-right: 22px }
+  a::after {
+    content: "\200b" / "Open note"; position: absolute;
+    width: 16px; height: 16px; margin-left: 4px; background-color: currentColor;
+    mask-image: url("data:image/svg+xml,%3Csvg%20width='16'%20height='16'%3E%3Cpath%20fill='none'%20stroke='black'%20stroke-width='2'%20d='M3%2013L13%203M4%203H13V12'/%3E%3C/svg%3E");
+    mask-size: cover;
+  }
+</style>
+</head>
+<body>
+<header>
+  <svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2">
+    <path d="M18 2A16 16 0 1 1 18 34A16 16 0 1 1 18 2Z"/>
+    <path d="M10 26L15 15L26 10L21 21Z" stroke-linejoin="round"/>
+    <path d="M15 15L21 21L26 10Z" fill="currentColor"/>
+  </svg>
+  <strong>Field notes</strong>
+</header>
+<nav><span>Atlas</span><span>North coast</span><strong>Day hikes</strong></nav>
+<main>
+<h1>Along the headland</h1>
+<div class="entry" id="cove">
+  <div class="label water">
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2">
+      <path d="M3 9Q6 6 9 9T15 9T21 9Q23 7 25 8M3 15Q6 12 9 15T15 15T21 15Q23 13 25 14M3 21Q6 18 9 21T15 21T21 21Q23 19 25 20"/>
+    </svg>
+    <strong>Tidal pools</strong>
+  </div>
+  <div><a href="#cove">Cove map</a></div>
+</div>
+<div class="entry" id="ridge">
+  <div class="label trail">
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2">
+      <path d="M2 23L13 4L24 23ZM8 13L12 15L15 12L19 15"/>
+    </svg>
+    <strong>Ridge walk</strong>
+  </div>
+  <div><a href="#ridge">Trail guide</a></div>
+</div>
+<div class="entry" id="camp">
+  <div class="label camp">
+    <svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor">
+      <path fill-rule="evenodd" d="M2 24L13 6L11 3L13 2L14 4L15 2L17 3L15 6L26 24ZM10 22H18L14 15Z"/>
+    </svg>
+    <strong>Clifftop camp</strong>
+  </div>
+  <div><a href="#camp">Site plan</a></div>
+</div>
+</main>
+</body>
+</html>

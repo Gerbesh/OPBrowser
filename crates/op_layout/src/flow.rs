@@ -1,3 +1,5 @@
+mod icons;
+
 use super::inline::{
     FirstLinePaint, InlineAtomic, InlineBoxStyle, InlineBoxes, InlineChar, InlineFragment,
     InlineImage, InlineStyle, Item, LineBaselines, Lines,
@@ -46,6 +48,7 @@ pub(super) fn layout(
     }
 
     let mut flex_widths = HashMap::new();
+    let mut mask_cache = masks::MaskCache::default();
     let mut context = Context {
         document,
         images,
@@ -58,6 +61,7 @@ pub(super) fn layout(
         input_scroll_starts,
         dom_order: &dom_order,
         flex_widths: &mut flex_widths,
+        mask_cache: &mut mask_cache,
         inline_boxes: InlineBoxes::default(),
         viewport_width,
         viewport_height,
@@ -100,8 +104,9 @@ pub(super) fn layout(
     }
     context.finish_deferred_inline();
     // Preserve offscreen target bounds before overflow clipping removes hit pixels.
-    let focus_regions = context.click_regions.clone();
+    let mut focus_regions = context.click_regions.clone();
     let clips = context.collect_overflow_clips();
+    context.append_image_hits(&clips, &mut focus_regions);
     let paint_groups = collect_paint_groups(
         document,
         computed_styles,
@@ -221,6 +226,7 @@ struct Context<'a, 'm> {
     dom_order: &'m HashMap<NodeId, usize>,
     // Intrinsic content sizes only, before a containing width is assigned.
     flex_widths: &'m mut HashMap<NodeId, (i32, i32)>,
+    mask_cache: &'m mut masks::MaskCache,
     inline_boxes: InlineBoxes,
     viewport_width: i32,
     viewport_height: i32,
@@ -1299,7 +1305,7 @@ impl<'a> Context<'a, '_> {
             .unwrap_or_default();
         if matches!(display, Display::Table | Display::InlineTable) {
             self.table(id, style, containing_x, layout_width_basis);
-        } else if matches!(tag, "img" | "canvas") {
+        } else if self.is_replaced(id, tag) {
             let element = self.document.element(id);
             let image = self.images.get(&id).cloned();
             if image.is_some()
@@ -1353,6 +1359,44 @@ impl<'a> Context<'a, '_> {
         self.y = saved_y;
         self.pending_margin = saved_margin;
         self.floats = saved_floats;
+    }
+
+    // Inline, flex and block images can be shifted inside independent
+    // formatting contexts. Use the final paint coordinates and clip, including
+    // icons that extend outside a zero-width inline anchor.
+    fn append_image_hits(&mut self, clips: &LayoutClips, focus: &mut Vec<ClickRegion>) {
+        if self.images_out.is_empty() {
+            return;
+        }
+        for item in &self.order {
+            let (index, paint_key) = match *item {
+                LayoutItem::Image(index) => (index, None),
+                LayoutItem::PositionedImage(index, key) => (index, Some(key)),
+                _ => continue,
+            };
+            let image = &self.images_out[index];
+            let Some(node) = image.node.filter(|_| image.visible) else {
+                continue;
+            };
+            let bounds = ClipRect {
+                x: image.x,
+                y: image.y,
+                width: image.width,
+                height: image.height,
+            };
+            let hit = |rect: ClipRect| ClickRegion {
+                node,
+                paint_key,
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            };
+            focus.push(hit(bounds));
+            self.click_regions.push(hit(
+                clips.images[index].map_or(bounds, |clip| bounds.intersect(clip))
+            ));
+        }
     }
 
     /// Intersect nested overflow clips on primitive identities before
@@ -1902,6 +1946,7 @@ impl<'a> Context<'a, '_> {
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
             flex_widths: self.flex_widths,
+            mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -2278,6 +2323,7 @@ impl<'a> Context<'a, '_> {
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
             flex_widths: self.flex_widths,
+            mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -2406,6 +2452,7 @@ impl<'a> Context<'a, '_> {
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
             flex_widths: self.flex_widths,
+            mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -2498,6 +2545,7 @@ impl<'a> Context<'a, '_> {
         let children = self.document.children(id).to_vec();
         let mut pending = Vec::new();
         let mut children_out = Vec::new();
+        self.push_flex_icon(id, PseudoElement::Before, href, width, &mut children_out);
         self.collect_flex_nodes(
             &children,
             href,
@@ -2507,6 +2555,7 @@ impl<'a> Context<'a, '_> {
             &mut children_out,
         );
         self.flush_anonymous_flex_item(&mut pending, style, constraints, &mut children_out);
+        self.push_flex_icon(id, PseudoElement::After, href, width, &mut children_out);
         // Stable ordering is visual only: anonymous items have the initial
         // order of zero and equal values retain their flattened tree order.
         children_out.sort_by_key(|item| {
@@ -3167,6 +3216,11 @@ impl<'a> Context<'a, '_> {
         let display = self.document.element(id).map_or(Display::Block, |element| {
             self.element_display(id, &element.tag_name)
         });
+        let svg = self.images.get(&id).filter(|_| {
+            self.document
+                .element(id)
+                .is_some_and(|e| e.tag_name == "svg")
+        });
         let stretch = constraints.stretches_width(style);
         style = flex_item_zero_auto_margins(style);
         let preferred_width = style.width.is_none() && !stretch;
@@ -3203,6 +3257,7 @@ impl<'a> Context<'a, '_> {
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
             flex_widths: self.flex_widths,
+            mask_cache: self.mask_cache,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -3226,7 +3281,16 @@ impl<'a> Context<'a, '_> {
             scroll_containers: Vec::new(),
         };
 
-        let natural_height = if matches!(display, Display::Table | Display::InlineTable) {
+        let natural_height = if let Some(image) = svg {
+            local.block_image(
+                (id, None),
+                href,
+                style,
+                Some(image),
+                (0, containing_width.max(1)),
+            );
+            local.images_out.first().map_or(0, |item| item.height)
+        } else if matches!(display, Display::Table | Display::InlineTable) {
             local.table(id, style, 0, containing_width.max(1));
             // The table wrapper already includes its top margin and border box.
             local
@@ -4512,6 +4576,10 @@ impl<'a> Context<'a, '_> {
     // from that box, including horizontal edges. Reading just the descendant
     // text loses padding on links and the whole row width on a nested flex.
     fn sole_flow_box(&self, id: NodeId, style: Style) -> Option<(NodeId, Display)> {
+        // A decoded SVG is one replaced box, even for a single child path.
+        if self.images.contains_key(&id) {
+            return None;
+        }
         let mut nodes: Vec<_> = self.document.children(id).iter().copied().rev().collect();
         let mut result = None;
         while let Some(child) = nodes.pop() {
@@ -4637,6 +4705,9 @@ impl<'a> Context<'a, '_> {
             };
             spacing = gap;
         };
+        if let Some(width) = self.flex_icon_width(id, PseudoElement::Before) {
+            include((width, width));
+        }
         let mut nodes: Vec<_> = self.document.children(id).iter().copied().rev().collect();
         let mut text = String::new();
         loop {
@@ -4682,6 +4753,9 @@ impl<'a> Context<'a, '_> {
                 max = max.max(descendant);
             }
             include(intrinsic_flex_outer_widths(item, row, min, max));
+        }
+        if let Some(width) = self.flex_icon_width(id, PseudoElement::After) {
+            include((width, width));
         }
         self.flex_widths.insert(id, (minimum, preferred));
         (minimum, preferred)
@@ -4767,7 +4841,7 @@ impl<'a> Context<'a, '_> {
                 if display == Display::None || self.out_of_flow_descendant(node) {
                     return;
                 }
-                if element.tag_name == "img" {
+                if self.is_replaced(node, &element.tag_name) {
                     if !self.images.contains_key(&node)
                         && let Some(alt) = attribute(element, "alt")
                     {
@@ -4814,14 +4888,20 @@ impl<'a> Context<'a, '_> {
         }
 
         let style = self.element_style(node, &element.tag_name, inherited);
-        if element.tag_name == "img" {
+        if self.is_replaced(node, &element.tag_name) {
             if let Some(image) = self.images.get(&node)
                 && let Some((width, _)) = resolve_image_size(
                     style,
                     Some(image.intrinsic_size()),
                     None,
                     width_basis,
-                    width_basis,
+                    // Intrinsic flex measurement passes a zero percentage
+                    // basis. It is not a request to scale the image to 1px.
+                    if width_basis == 0 {
+                        i32::MAX
+                    } else {
+                        width_basis
+                    },
                 )
             {
                 return width.max(0);
@@ -5517,7 +5597,7 @@ impl<'a> Context<'a, '_> {
                         }
                         _ => false,
                     };
-                    if matches!(tag, "img" | "canvas" | "br") || painted_form_control {
+                    if tag == "br" || self.is_replaced(*child, tag) || painted_form_control {
                         return None;
                     }
                     let child_style = self.element_style(*child, tag, inherited);
@@ -5804,7 +5884,7 @@ impl<'a> Context<'a, '_> {
                 }
 
                 if display == Display::Inline {
-                    current.inline.boxes = if matches!(tag, "img" | "canvas")
+                    current.inline.boxes = if self.is_replaced(id, tag)
                         && (self.images.contains_key(&id)
                             || attribute(element, "alt").is_none_or(str::is_empty))
                     {
@@ -5836,7 +5916,7 @@ impl<'a> Context<'a, '_> {
 
                 if current.float_side != FloatSide::None
                     && display != Display::Contents
-                    && !matches!(tag, "img" | "canvas")
+                    && !self.is_replaced(id, tag)
                 {
                     let side = current.float_side;
                     self.emit(items, inherited, containing_x, containing_width);
@@ -5897,7 +5977,7 @@ impl<'a> Context<'a, '_> {
                 } else if display == Display::Table {
                     self.emit(items, inherited, containing_x, containing_width);
                     self.table(id, current, containing_x, containing_width);
-                } else if matches!(tag, "img" | "canvas") {
+                } else if self.is_replaced(id, tag) {
                     if is_block_level_display(display) {
                         self.emit(items, inherited, containing_x, containing_width);
                         let image = self.images.get(&id).cloned();
@@ -6153,9 +6233,16 @@ impl<'a> Context<'a, '_> {
             return;
         }
 
+        if generated.is_mask_icon() {
+            if let Some((atomic, align)) = self.inline_mask_icon(id, pseudo, href, containing_width)
+            {
+                items.push(Item::Atomic(atomic, host_style.inline, align));
+            }
+            return;
+        }
         let mut style = computed_style(generated.style);
         if generated.replaced_image && is_block_level_display(generated.style.display) {
-            let image = self.generated_images.get(&(id, pseudo, 0)).cloned();
+            let image = self.generated_images.content.get(&(id, pseudo, 0)).cloned();
             self.emit(items, host_style, containing_x, containing_width);
             self.block_image((id, Some(pseudo)), href, style, image.as_ref(), containing);
             return;
@@ -6211,7 +6298,10 @@ impl<'a> Context<'a, '_> {
                     })
                 })),
                 op_css::GeneratedContentItem::Image { .. } => {
-                    let image = self.generated_images.get(&(target.0, target.1, index));
+                    let image = self
+                        .generated_images
+                        .content
+                        .get(&(target.0, target.1, index));
                     if image.is_some() || generated.replaced_image {
                         let mut image_style = style.inline;
                         let mut own_box = None;
@@ -6245,7 +6335,9 @@ impl<'a> Context<'a, '_> {
                         };
                         items.push(Item::Image(
                             InlineImage {
-                                node: None,
+                                node: (generated.style.pointer_events
+                                    == op_css::PointerEvents::Auto)
+                                    .then_some(target.0),
                                 width,
                                 height,
                                 image: image.cloned(),
@@ -6374,7 +6466,16 @@ impl<'a> Context<'a, '_> {
         }
         if let Some(image) = image {
             self.order.push(LayoutItem::Image(self.images_out.len()));
+            let node = target
+                .1
+                .is_none_or(|pseudo| {
+                    self.computed_styles
+                        .pseudo_style_for(target.0, pseudo)
+                        .is_some_and(|s| s.style.pointer_events == op_css::PointerEvents::Auto)
+                })
+                .then_some(target.0);
             self.images_out.push(ImageBox {
+                node,
                 x: x.saturating_add(left),
                 y: self.y.saturating_add(top),
                 width,
@@ -6389,6 +6490,10 @@ impl<'a> Context<'a, '_> {
             style.margin.bottom,
             containing_width,
         ));
+    }
+
+    fn is_replaced(&self, id: NodeId, tag: &str) -> bool {
+        matches!(tag, "img" | "canvas") || (tag == "svg" && self.images.contains_key(&id))
     }
 
     fn element_display(&self, id: NodeId, tag: &str) -> Display {

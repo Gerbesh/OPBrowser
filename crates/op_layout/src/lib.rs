@@ -5,12 +5,31 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub type ImageResources = HashMap<NodeId, Arc<RasterImage>>;
-pub type GeneratedImageResources =
-    HashMap<(NodeId, op_css::PseudoElement, usize), Arc<RasterImage>>;
+#[derive(Debug, Clone, Default)]
+pub struct GeneratedImageResources {
+    pub content: HashMap<(NodeId, op_css::PseudoElement, usize), Arc<RasterImage>>,
+    pub masks: HashMap<(NodeId, op_css::PseudoElement), Arc<RasterImage>>,
+}
+
+impl GeneratedImageResources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(
+        &mut self,
+        key: (NodeId, op_css::PseudoElement, usize),
+        image: Arc<RasterImage>,
+    ) -> Option<Arc<RasterImage>> {
+        self.content.insert(key, image)
+    }
+}
 const DEFAULT_VIEWPORT_HEIGHT: i32 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageBox {
+    /// DOM owner for the final hit rectangle, including generated images.
+    pub node: Option<NodeId>,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -776,6 +795,7 @@ impl TextMeasurer for ApproximateTextMeasurer {
 
 mod flow;
 mod inline;
+mod masks;
 mod replaced;
 
 #[cfg(test)]
@@ -1139,6 +1159,35 @@ mod tests {
 
         assert_eq!((relative.x, relative.y), (47, 35));
         assert_eq!((after.x, after.y), (32, 48));
+    }
+
+    #[test]
+    fn image_hit_uses_the_final_paint_clip_and_keeps_unclipped_focus_bounds() {
+        let document = op_html::parse_document(
+            "<body><div style='overflow:hidden;height:10px;width:80px'>\
+             <img style='display:block;width:40px;height:40px;position:relative;left:8px'></div></body>",
+        );
+        let computed = compute_styles(&document, &op_css::collect_author_styles(&document).styles);
+        let mut node = document.root();
+        while let Some(&first) = document.children(node).last() {
+            node = first;
+        }
+        assert_eq!(document.element(node).unwrap().tag_name, "img");
+        let image = RasterImage::from_premultiplied_bgra(1, 1, vec![255; 4]).unwrap();
+        let images = ImageResources::from([(node, Arc::new(image))]);
+        let page = layout_document_with_computed_styles_and_metrics(
+            &document,
+            640,
+            &images,
+            &computed,
+            &mut ApproximateTextMeasurer,
+        );
+        let image = &page.image_boxes[0];
+        let hit = page.click_regions.iter().find(|r| r.node == node).unwrap();
+        let focus = page.focus_regions.iter().find(|r| r.node == node).unwrap();
+        assert_eq!((hit.x, hit.y), (image.x, image.y));
+        assert_eq!((hit.width, hit.height), (40, 10));
+        assert_eq!((focus.width, focus.height), (40, 40));
     }
 
     #[test]

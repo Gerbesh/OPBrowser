@@ -2,6 +2,30 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S146",
+      "title": "Inline SVG paths and generated alpha masks in navigation",
+      "status": "Static path rasterization, shared image budgets, linked icons and native pixel coverage tested",
+      "steps": [
+        {"path": "crates/op_html/src/tree_builder.rs", "symbol": "fn self_closing_paths_are_siblings_only_in_inline_svg"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn compute_mask"},
+        {"path": "crates/op_net/src/images.rs", "symbol": "fn resolve_image_source"},
+        {"path": "crates/op_engine/src/images.rs", "symbol": "fn load_resources"},
+        {"path": "crates/op_engine/src/images/inline_svg.rs", "symbol": "fn path_icon"},
+        {"path": "crates/op_image/src/svg.rs", "symbol": "struct SvgBudget"},
+        {"path": "crates/op_image/src/svg/path.rs", "symbol": "fn parse"},
+        {"path": "crates/op_image/src/svg/raster.rs", "symbol": "fn draw"},
+        {"path": "crates/op_layout/src/masks.rs", "symbol": "fn tint"},
+        {"path": "crates/op_layout/src/flow/icons.rs", "symbol": "fn push_flex_icon"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn collect_generated"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn append_image_hits"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn link_with_only_a_generated_image_activates_at_its_top_edge"},
+        {"path": "crates/op_engine/tests/icon_masks.rs", "symbol": "fn generated_icons_activate_their_dom_owner_at_final_coordinates"},
+        {"path": "crates/op_engine/tests/icon_masks.rs", "symbol": "fn redirected_sheet_mask_loads_once_and_repaints_each_link_in_its_own_color"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn path_and_mask_icons_preserve_transparent_pixels_on_a_flex_row"}
+      ],
+      "limitation": "Static direct path icons and one top-left alpha tile on explicitly sized generated boxes. Transforms, complex SVG content and general CSS masking remain open."
+    },
+    {
       "id": "S145",
       "title": "Nested navigation widths and visibility from CSS to keyboard focus",
       "status": "Automatic menu widths, hidden defaults, signed offsets and native focus changes tested",

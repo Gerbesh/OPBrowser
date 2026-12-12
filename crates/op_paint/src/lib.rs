@@ -472,6 +472,7 @@ mod tests {
                 links: vec![],
             }],
             image_boxes: vec![op_layout::ImageBox {
+                node: None,
                 x: 10,
                 y: 10,
                 width: 1,
@@ -509,6 +510,7 @@ mod tests {
         let raster =
             Arc::new(RasterImage::from_premultiplied_bgra(1, 1, vec![0, 0, 0, 255]).unwrap());
         let image = |x| ImageBox {
+            node: None,
             x,
             y: 0,
             width: 1,

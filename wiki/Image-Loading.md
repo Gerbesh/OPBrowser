@@ -1,6 +1,6 @@
 # Image Loading
 
-OPBrowser supports initial `<img src>` loading for PNG, JPEG, GIF and BMP. Files,
+OPBrowser supports initial `<img src>` loading for PNG, JPEG, GIF, BMP and static SVG. Files,
 HTTP(S) resources and `data:image/...` URLs feed the same owned resource pipeline.
 Only the first frame is decoded; GIF animation is not implemented.
 
@@ -16,7 +16,7 @@ relative base, but can contain data or absolute HTTP(S) image sources.
 Network pages cannot request local files. HTTPS pages reject HTTP image downgrades;
 WinHTTP also rejects HTTPS-to-HTTP redirects. Cookies/automatic authentication stay
 disabled. Missing Content-Type or application/octet-stream permits supported raster
-signature detection; other HTTP types must be PNG/JPEG/GIF/BMP. HTML responses are
+signature detection. Other supported HTTP types include PNG, JPEG, GIF, BMP and `image/svg+xml`. HTML responses are
 rejected. Image data URLs accept percent encoding or base64; unsupported parameters
 or types fail. These policies are distinct from page-link navigation.
 
@@ -30,8 +30,8 @@ initialization. Only owned pixels cross the worker/UI channel.
 
 ## Bounds and lifecycle
 
-- At most 32 visible DOM/generated image candidates receive resource processing per page,
-  sharing one budget. Computed display:none subtrees and suppressed pseudos are skipped.
+- At most 32 ordinary image candidates and 512 generated mask references receive resource processing per page.
+  Computed display:none subtrees and suppressed pseudos are skipped. These sources share request, transfer and decoded byte limits.
 - At most eight distinct resolved sources are attempted, including failed loads.
 - Each encoded image is limited to 4 MiB; the page accepts at most 8 MiB of
   successfully returned encoded resources. Partial failed responses are bounded by
@@ -81,12 +81,22 @@ with per-pixel alpha, then restores/releases GDI objects. Fully clipped images a
 skipped. Image rectangles use the existing toolbar/scroll-aware click/cursor hit
 testing and clear when the display list is replaced.
 
-An initial bounded SVG image slice is supported before the platform raster decoder: root
-`width`/`height` and `viewBox` provide intrinsic width/height/ratio metadata, and simple
-`<rect>` content is rasterized into the same premultiplied BGRA resource used by ordinary images.
-The parser enforces the existing encoded/pixel/dimension budgets plus a rectangle-count cap. This is
-not a general SVG renderer: paths, text, transforms, gradients, filters, CSS/styling and broader SVG
-semantics remain future work.
+## Image links and hit testing
+
+The image box retains its DOM owner through inline, block and flex positioning. An image from a pseudo-element belongs to the originating element. Clicks use the final visible rectangle after overflow clipping. Focus retains the full bounds. A link containing only a generated image can navigate from the top of the image even when it extends above the text line. The engine still checks pointer events, overlapping content and canceled clicks.
+
+## SVG paths and [generated masks](CSS-Syntax-Foundation.md)
+
+The original SVG decoder uses root `width`, `height` and `viewBox` for intrinsic sizing. Static image files support `svg`, `g`, `rect` and `path`. Absolute and relative M, L, H, V, C, S, Q, T, A and Z commands produce contours. A scan converter draws fills and stroke outlines with subpixel coverage into premultiplied BGRA. SVG data URLs accept an optional UTF-8 charset. There is no SVG script execution or nested resource loading in this decoder.
+
+Inline SVG icons accept up to 16 direct paths with geometry and paint attributes. The extractor reads the initial computed color for `currentColor`. Mixed SVG trees keep their previous DOM layout. Extraction visits at most 20,000 nodes, considers up to 256 SVG roots and accepts at most 32 KiB of generated source per icon and 512 KiB per page. Each distinct icon receives up to 256 KiB of decoded pixels within the remaining page budget. Repeated geometry with the same paint shares the result.
+
+An external SVG receives a fresh work budget. All inline icons on a page share limits of 16,384 path commands, 32,768 points, 131,072 outline edges and 67,108,864 units of scan work. A separate cache for tinted masks in one layout pass allows 512 variants, up to 512 pixels per side and 1,048,576 pixels in total.
+
+The in-memory `Engine::set_html_page` entry accepts inline and data images without fetching network or file URLs. Reflow reuses decoded SVG pixels. Changes to path data, SVG paint and mask URLs do not trigger fresh decoding. Transforms, gradients, symbol references, SVG text, filters, internal stylesheets and full aspect-ratio handling remain open.
+
+    cargo run -p op_browser -- examples/css/vector-icons.html
+    cargo run -p op_browser -- --image-smoke-test examples/css/vector-icons.html
 
 Progressive loading, animation, srcset/picture, full loading-state/quirks-mode fallback semantics,
 full percentage-height propagation, WebP/AVIF, EXIF orientation and color management also remain

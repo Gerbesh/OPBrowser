@@ -1019,7 +1019,12 @@ impl PreparedDocument {
             .retain(|id, _| document.node(*id).is_some());
         self.images
             .generated
+            .content
             .retain(|(id, _, _), _| document.node(*id).is_some());
+        self.images
+            .generated
+            .masks
+            .retain(|(id, _), _| document.node(*id).is_some());
         for target in [
             &mut self.interaction.hovered,
             &mut self.interaction.active,
@@ -1799,11 +1804,12 @@ impl Engine {
             scripts::parse_and_execute(html, None, None, None);
         let style_collection = collect_author_styles_at_viewport(&document, width, height);
         let computed_styles = compute_styles(&document, &style_collection.styles);
+        let images = images::load_embedded(&self.network, &document, &computed_styles);
         let mut prepared = PreparedDocument {
             address: String::new(),
             mime_type: "text/html".into(),
             document,
-            images: images::PageImages::default(),
+            images,
             style_collection,
             style_viewport: (width, height),
             interaction: StyleInteractionState::default(),
@@ -5875,6 +5881,11 @@ mod tests {
         prepared
             .images
             .generated
+            .masks
+            .insert((parent, op_css::PseudoElement::Before), image.clone());
+        prepared
+            .images
+            .generated
             .insert((parent, op_css::PseudoElement::Before, 0), image);
         prepared.scroll_offsets.insert(parent.index(), 10);
         prepared.scroll_left_offsets.insert(parent.index(), 20);
@@ -5895,7 +5906,14 @@ mod tests {
         assert!(!prepared.stylesheet_addresses.contains_key(&parent));
         assert!(!prepared.images.elements.contains_key(&parent));
         assert!(!prepared.images.backgrounds.contains_key(&parent));
-        assert!(!prepared.images.generated.contains_key(&(
+        assert!(
+            !prepared
+                .images
+                .generated
+                .masks
+                .contains_key(&(parent, op_css::PseudoElement::Before))
+        );
+        assert!(!prepared.images.generated.content.contains_key(&(
             parent,
             op_css::PseudoElement::Before,
             0
@@ -9202,6 +9220,38 @@ mod tests {
         assert!(contains_text(&target.display_list, "Reached link target"));
         assert_eq!(engine.navigation().entries().len(), 2);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn link_with_only_a_generated_image_activates_at_its_top_edge() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/css/generated-images.html");
+        let mut engine = Engine::new();
+        let page = engine.navigate(path.to_str().unwrap(), 800, 600).unwrap();
+        let (href, x, y) = page
+            .display_list
+            .commands
+            .iter()
+            .find_map(|command| {
+                if let PaintCommand::Image {
+                    x,
+                    y,
+                    href: Some(href),
+                    ..
+                } = command
+                {
+                    Some((href, x + 1, y + 1))
+                } else {
+                    None
+                }
+            })
+            .expect("image-only link");
+        let next = engine
+            .activate_link_at(href, x, y, 800, 600)
+            .unwrap()
+            .unwrap();
+        assert!(engine.navigation().can_go_back());
+        assert!(contains_text(&next.display_list, "Link destination"));
     }
 
     #[test]

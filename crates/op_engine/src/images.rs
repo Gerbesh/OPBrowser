@@ -1,5 +1,7 @@
 //! Bounded DOM and CSS-generated image subresources on the navigation worker.
 
+mod inline_svg;
+
 use op_css::{ComputedStyleMap, Display, GeneratedContentItem, PseudoElement};
 use op_dom::{Document, NodeId};
 use op_image::RasterImage;
@@ -10,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MAX_IMAGE_NODES: usize = 32;
+const MAX_MASK_REFERENCES: usize = 512;
 const MAX_REQUESTS: usize = 8;
 const ENCODED_BUDGET: usize = 8 * 1024 * 1024;
 const PIXEL_BUDGET: usize = 32 * 1024 * 1024;
@@ -28,9 +31,35 @@ pub(super) fn load(
     computed: &ComputedStyleMap,
     stylesheet_addresses: &HashMap<NodeId, String>,
 ) -> PageImages {
+    load_resources(
+        network,
+        document,
+        Some(base),
+        computed,
+        stylesheet_addresses,
+    )
+}
+
+/// In-memory documents have no origin to resolve external subresources.
+pub(super) fn load_embedded(
+    network: &NetworkContext,
+    document: &Document,
+    computed: &ComputedStyleMap,
+) -> PageImages {
+    load_resources(network, document, None, computed, &HashMap::new())
+}
+
+fn load_resources(
+    network: &NetworkContext,
+    document: &Document,
+    page_base: Option<&str>,
+    computed: &ComputedStyleMap,
+    stylesheet_addresses: &HashMap<NodeId, String>,
+) -> PageImages {
+    let base = page_base.unwrap_or_default();
     let mut loader = Loader {
         network,
-        page_base: base,
+        page_base,
         started: Instant::now(),
         cache: HashMap::new(),
         nodes: 0,
@@ -39,6 +68,7 @@ pub(super) fn load(
         pixels: 0,
     };
     let mut images = PageImages::default();
+    let mut mask_references = 0;
     let mut search = vec![document.root()];
     let mut root = document.root();
     while let Some(id) = search.pop() {
@@ -72,6 +102,21 @@ pub(super) fn load(
                 PseudoElement::Before
             };
             if let Some(generated) = computed.pseudo_style_for(id, pseudo) {
+                if generated.style.display != Display::None
+                    && generated.is_mask_icon()
+                    && mask_references < MAX_MASK_REFERENCES
+                    && let Some((url, style_node)) = &generated.mask_image
+                {
+                    mask_references += 1;
+                    let resource_base = stylesheet_addresses
+                        .get(style_node)
+                        .map_or(base, String::as_str);
+                    // Repeated icons have a separate reference limit but share
+                    // the request cache, transfer cap and pixel budget.
+                    if let Some(image) = loader.fetch(resource_base, url) {
+                        images.generated.masks.insert((id, pseudo), image);
+                    }
+                }
                 for (index, item) in generated.items.iter().enumerate() {
                     if let GeneratedContentItem::Image { url, style_node } = item {
                         let resource_base = stylesheet_addresses
@@ -117,12 +162,18 @@ pub(super) fn load(
                 .map(|child| (*child, false)),
         );
     }
+    inline_svg::load(
+        document,
+        computed,
+        &mut images.elements,
+        PIXEL_BUDGET - loader.pixels,
+    );
     images
 }
 
 struct Loader<'a> {
     network: &'a NetworkContext,
-    page_base: &'a str,
+    page_base: Option<&'a str>,
     started: Instant,
     cache: HashMap<String, Option<Arc<RasterImage>>>,
     nodes: usize,
@@ -135,6 +186,17 @@ impl Loader<'_> {
     fn get(&mut self, base: &str, source: &str) -> Option<Arc<RasterImage>> {
         self.nodes += 1;
         if self.nodes > MAX_IMAGE_NODES {
+            return None;
+        }
+        self.fetch(base, source)
+    }
+
+    fn fetch(&mut self, base: &str, source: &str) -> Option<Arc<RasterImage>> {
+        if self.page_base.is_none()
+            && !source
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+        {
             return None;
         }
         let source = resolve_image_source(Some(base), source).ok()?;
@@ -151,7 +213,7 @@ impl Loader<'_> {
         self.requests += 1;
         let image = self
             .network
-            .load_image_for_page(&source, Some(self.page_base), ENCODED_BUDGET - self.encoded)
+            .load_image_for_page(&source, self.page_base, ENCODED_BUDGET - self.encoded)
             .ok()
             .and_then(|bytes| {
                 self.encoded += bytes.len();

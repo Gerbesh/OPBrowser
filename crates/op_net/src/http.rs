@@ -343,6 +343,7 @@ pub(crate) fn load_image(source: &str, limit: usize) -> Result<Vec<u8>, LoadErro
             && !matches!(
                 mime.as_str(),
                 "image/png"
+                    | "image/svg+xml"
                     | "image/jpeg"
                     | "image/gif"
                     | "image/bmp"
@@ -464,7 +465,7 @@ mod windows {
         let target = wide(&url.target);
         let accept = wide(match resource {
             ResourceKind::Document => "text/html",
-            ResourceKind::Image => "image/png,image/jpeg,image/gif,image/bmp",
+            ResourceKind::Image => "image/png,image/svg+xml,image/jpeg,image/gif,image/bmp",
             ResourceKind::Stylesheet => "text/css,*/*;q=0.1",
             ResourceKind::Script => "text/javascript,application/javascript,*/*;q=0.1",
             ResourceKind::Text => "text/plain,application/json,text/html,*/*;q=0.1",
@@ -942,12 +943,14 @@ mod tests {
         for headers in [
             "",
             "Content-Type: image/png\r\n",
+            "Content-Type: image/svg+xml; charset=utf-8\r\n",
             "Content-Type: application/octet-stream\r\n",
         ] {
             let (address, server) = serve(vec![response("200 OK", headers, b"12345678")]);
             assert_eq!(load_image(&address, 8).unwrap(), b"12345678");
             let requests = server.join().unwrap();
             assert!(requests[0].contains("image/png"));
+            assert!(requests[0].contains("image/svg+xml"));
         }
         let (address, server) = serve(vec![response(
             "200 OK",
