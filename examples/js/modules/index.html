@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shoreline | Observation log</title>
+<style>
+  body { margin:0; color:#123748; background:#edf4f2; font-family:"Segoe UI",sans-serif }
+  header { color:#b6edda; background:#103645; padding:22px 30px; font-size:21px; font-weight:bold }
+  main { padding:22px 30px; max-width:620px }
+  h1 { margin:4px 0 18px; font-size:31px }
+  .entry { background:white; padding:16px 20px; margin-bottom:9px; border-left:5px solid #19766f; font-size:18px }
+  .total { color:#216960; font-weight:bold; margin-top:22px }
+</style>
+<script type="module" src="view/entry.js"></script>
+<script type="module">
+  import { record, total } from "./log.js";
+  document.getElementById("second").textContent = record("Sandpipers at the inlet");
+  document.addEventListener("DOMContentLoaded", function () {
+    document.getElementById("summary").textContent = total + " observations saved in this page";
+  });
+</script>
+</head>
+<body>
+<header>Shoreline</header>
+<main>
+<h1>Morning field log</h1>
+<div class="entry" id="first">Waiting for the first entry</div>
+<div class="entry" id="second">Waiting for the second entry</div>
+<div class="total" id="summary">Loading observations</div>
+</main>
+</body>
+</html>

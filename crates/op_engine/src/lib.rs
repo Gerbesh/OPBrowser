@@ -5654,7 +5654,7 @@ mod tests {
     fn real_web_parser_diagnostics_capture_js_failure_and_skip_reasons() {
         let mut engine = Engine::new();
         engine.set_html_page(
-            "<body><script>missingCallable();</script><script type='module'>export const x=1;</script></body>",
+            "<body><script>missingCallable();</script><script type='application/json'>{}</script></body>",
             640,
             480,
         );
@@ -5677,14 +5677,18 @@ mod tests {
     }
 
     #[test]
-    fn real_web_parser_diagnostics_are_bounded_on_many_skipped_modules() {
+    fn real_web_parser_diagnostics_are_bounded_after_module_limit() {
         let mut engine = Engine::new();
         let html = format!(
             "<body>{}</body>",
             "<script type='module'>export const x=1;</script>".repeat(100)
         );
         engine.set_html_page(&html, 640, 480);
-        assert_eq!(engine.active_script_report().unwrap().skipped, 100);
+        let report = engine.active_script_report().unwrap();
+        assert_eq!(
+            (report.executed, report.failed, report.skipped),
+            (16, 0, 84)
+        );
         assert!(engine.active_script_diagnostics().unwrap().len() <= 24);
     }
 

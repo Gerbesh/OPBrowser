@@ -15,11 +15,13 @@ mod value;
 
 pub use error::{JsError, JsErrorKind};
 pub use lexer::{Token, TokenKind, tokenize};
+pub use parser::modules::{CompiledModule, compile_module};
 pub use parser::{
     AssignmentTarget, BinaryOp, CatchClause, Expression, ForInitializer, LogicalOp, ObjectProperty,
     ObjectPropertyKind, Program, Statement, SwitchCase, UnaryOp, UpdateOp, VariableDeclarator,
     VariableKind, parse_script,
 };
+pub use runtime::modules::ModuleId;
 pub use runtime::{
     CanvasFrame, DomClickDispatch, DomElementSnapshot, DomOperation, DomTextMutation,
     JsGcPauseHistogram, JsGcPhaseTimings, JsGcReport, JsGcTelemetry, JsHeapReachability,

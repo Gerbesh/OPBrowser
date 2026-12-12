@@ -1,5 +1,19 @@
 # JavaScript Engine
 
+## Static module scripts (12 December 2026)
+
+Open [Morning field log](../examples/js/modules/index.html) from the repository root.
+
+    cargo run -p op_browser -- examples/js/modules/index.html
+
+An external entry and an inline entry import the same counter. The page should show numbered entries for a heron and sandpipers and a total of two. Reloading starts a new module map.
+
+The initial subset supports side-effect, default and named imports, named aliases, exported variables and functions, export lists and default values. Imported names are live and read-only. Top-level variables stay in their module. The compiler supports `&&=`, `||=` and `??=` with one evaluation of a property receiver and key.
+
+Non-async entries run in document order with deferred scripts before DOMContentLoaded. HTTP modules must be same-origin, have a JavaScript MIME type and decode as UTF-8. Each redirect is checked before following it. Local examples resolve relative file imports. Classic scripts and modules share the request, time and size limits. A loaded module runs once per resolved URL on the page.
+
+This is an acyclic subset. Async module tags, import maps, namespace imports, dynamic imports, top-level await and full strict mode remain open. The [live report](../docs/REAL_WEB_BASELINE.md) distinguishes a script that was previously skipped from one that reached parsing and failed.
+
 ## Frame callbacks and synthetic mouse input (12 December 2026)
 
 `requestAnimationFrame(callback)` returns a handle. Pass that handle to `cancelAnimationFrame` to cancel work before dispatch. Ready callbacks share one timestamp in milliseconds relative to the page clock. New callbacks wait for another frame. The page worker uses a nominal 60 Hz interval and shares limits with timers, including 64 pending registrations, 512 registrations over the page lifetime and 16 callbacks per engine tick.

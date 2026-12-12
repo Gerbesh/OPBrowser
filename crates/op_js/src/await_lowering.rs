@@ -608,6 +608,7 @@ fn expression_await_count(expression: &Expression) -> usize {
                 + expression_await_count(alternate)
         }
         Expression::Assignment { target, value }
+        | Expression::LogicalAssignment { target, value, .. }
         | Expression::CompoundAssignment { target, value, .. } => {
             target_await_count(target) + expression_await_count(value)
         }

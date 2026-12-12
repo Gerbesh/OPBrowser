@@ -2,6 +2,27 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S153",
+      "title": "Static modules from parser queue to page mutations",
+      "status": "Live imports, scope, URL identity, filtering, redirect bases, GC, failure handling and script ordering tested",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_engine/src/scripts/modules.rs", "symbol": "fn queue_module"},
+        {"path": "crates/op_engine/src/scripts/modules.rs", "symbol": "fn fetch_module"},
+        {"path": "crates/op_net/src/lib.rs", "symbol": "fn load_module_for_page"},
+        {"path": "crates/op_net/src/http.rs", "symbol": "fn load_same_origin"},
+        {"path": "crates/op_net/src/scripts.rs", "symbol": "fn load_module"},
+        {"path": "crates/op_js/src/parser/modules.rs", "symbol": "fn compile_module"},
+        {"path": "crates/op_js/src/bytecode.rs", "symbol": "fn short_circuit"},
+        {"path": "crates/op_js/src/runtime/modules.rs", "symbol": "fn evaluate_module"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn load_binding"},
+        {"path": "crates/op_engine/src/scripts/modules.rs", "symbol": "fn evaluate_entry"},
+        {"path": "crates/op_engine/tests/module_redirects.rs", "symbol": "fn redirected_entry_resolves_relative_imports_from_its_response_url"},
+        {"path": "crates/op_engine/tests/modules.rs", "symbol": "fn shared_imports_update_the_late_dom_once_and_reset_on_navigation"}
+      ],
+      "limitation": "Acyclic static modules only. No cross-origin module scripts, async entries, dynamic imports, top-level await or full strict mode."
+    },
+    {
       "id": "S152",
       "title": "Page frame callbacks and synthetic event repaint",
       "status": "Callback batching, cancellation, microtasks, event dispatch, array operations and native repaint tested",

@@ -79,6 +79,8 @@ pub enum TokenKind {
     UnsignedShiftRightEqual,
     AmpAmp,
     PipePipe,
+    AmpAmpEqual,
+    PipePipeEqual,
     Amp,
     Pipe,
     Caret,
@@ -93,6 +95,7 @@ pub enum TokenKind {
     Ellipsis,
     Question,
     QuestionQuestion,
+    QuestionQuestionEqual,
     Colon,
     Semicolon,
     Comma,
@@ -277,13 +280,31 @@ impl<'a> Lexer<'a> {
             }
             b'.' => TokenKind::Dot,
             b':' => TokenKind::Colon,
-            b'?' if self.take(b'?') => TokenKind::QuestionQuestion,
+            b'?' if self.take(b'?') => {
+                if self.take(b'=') {
+                    TokenKind::QuestionQuestionEqual
+                } else {
+                    TokenKind::QuestionQuestion
+                }
+            }
             b'?' => TokenKind::Question,
             b';' => TokenKind::Semicolon,
             b',' => TokenKind::Comma,
-            b'&' if self.take(b'&') => TokenKind::AmpAmp,
+            b'&' if self.take(b'&') => {
+                if self.take(b'=') {
+                    TokenKind::AmpAmpEqual
+                } else {
+                    TokenKind::AmpAmp
+                }
+            }
             b'&' => TokenKind::Amp,
-            b'|' if self.take(b'|') => TokenKind::PipePipe,
+            b'|' if self.take(b'|') => {
+                if self.take(b'=') {
+                    TokenKind::PipePipeEqual
+                } else {
+                    TokenKind::PipePipe
+                }
+            }
             b'|' => TokenKind::Pipe,
             b'^' => TokenKind::Caret,
             b'~' => TokenKind::Tilde,
@@ -725,6 +746,7 @@ fn can_start_regex(previous: Option<&TokenKind>) -> bool {
                 | TokenKind::Semicolon
                 | TokenKind::Question
                 | TokenKind::QuestionQuestion
+                | TokenKind::QuestionQuestionEqual
                 | TokenKind::Return
                 | TokenKind::Throw
                 | TokenKind::Case
@@ -741,6 +763,8 @@ fn can_start_regex(previous: Option<&TokenKind>) -> bool {
                 | TokenKind::Bang
                 | TokenKind::AmpAmp
                 | TokenKind::PipePipe
+                | TokenKind::AmpAmpEqual
+                | TokenKind::PipePipeEqual
                 | TokenKind::EqualEqual
                 | TokenKind::EqualEqualEqual
         )

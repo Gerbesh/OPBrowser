@@ -1,5 +1,12 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Module loading and lexical environments
+
+- `op_engine::scripts::DeferredScript` combines classic request IDs with inline and external module entries. `ModuleMap` links static imports, remembers failed URLs and records evaluation once per resolved URL. `ParserScriptRunner::prepare_runtime` installs the complete DOM before evaluation.
+- `NetworkContext::load_module_for_page` uses script filtering and `op_net::http::load_same_origin`. WinHTTP automatic redirects are disabled for this path. Each redirect is checked before the next request. The final address becomes the import base. HTTP requires a JavaScript MIME type. Module source is UTF-8 with an optional BOM.
+- `op_js::parser::modules` separates static declarations from the body. `CompiledModule` records imports and exports. The ordinary compiler emits the executable bytecode. `Compiler::short_circuit` shares lazy evaluation across logical expressions and assignments. A skipped member write drops the saved receiver and key.
+- `op_js::runtime::modules` uses a page-local module environment as the boundary for var declarations. `ModuleId` references the evaluated environment. Imported names are immutable aliases for live exporting bindings. The GC traces loaded modules and retained closures. The host drains microtasks after the graph. No added dependency.
+
 ## 12 December 2026 - Animation frame and event dispatch
 
 - `op_js::runtime::TimerKind` distinguishes timeouts, intervals and animation frames in the existing queue. `run_due_timers` snapshots eligible callbacks and derives a shared timestamp from the navigation clock. `Engine::tick_timers` applies resulting DOM operations and schedules repaint.

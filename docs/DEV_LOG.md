@@ -4249,3 +4249,9 @@ This file is append-only project history.
 - Reproduced YouTube's two startup exceptions on a local replay. Added cancellable animation frames to the page worker, one shared timestamp per frame batch and untrusted synthetic MouseEvent dispatch. Added the array and function methods used by the same client path. Splicing checks the resulting size before shifting indexed slots.
 - Tests cover frame ordering and cancellation across GC, microtasks, event prototypes and fields, sparse arrays, argument forwarding, errors and a visible label update on a real engine tick. Formatting, strict Clippy, 1238 workspace tests and startup passed for this revision.
 - The [public comparison](REAL_WEB_BASELINE.md) confirms the animation script now completes. One WeakMap error and 27 skipped scripts remain. The initial screen did not change.
+
+## 2026-12-12 - Link static modules and keep imported bindings live
+
+- MDN delivered five module scripts that the page parser skipped. Added a deferred queue, same-origin checks at every redirect and a per-page module cache with shared loading limits. Linked acyclic dependencies before evaluation and rooted module environments for later callbacks. Added short-circuit logical assignment with a single evaluation of property targets.
+- The [field log](../examples/js/modules/index.html) ran three module bodies over loopback HTTP. Added regression tests for ordering, live bindings, scope, failures, redirect bases and MIME. Formatting, strict Clippy, 1255 workspace tests, startup and the local module example passed on the isolated revision.
+- The [public comparison](REAL_WEB_BASELINE.md) records all five MDN entries reaching the parser. Each still fails on unsupported syntax. The current same-origin policy also excludes Habr's external module.

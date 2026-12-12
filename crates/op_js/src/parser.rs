@@ -1,5 +1,7 @@
 use crate::{JsError, JsValue, Token, TokenKind, tokenize};
 
+pub(crate) mod modules;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Program {
     pub statements: Vec<Statement>,
@@ -212,6 +214,11 @@ pub enum Expression {
         op: BinaryOp,
         value: Box<Expression>,
     },
+    LogicalAssignment {
+        target: AssignmentTarget,
+        op: LogicalOp,
+        value: Box<Expression>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +294,7 @@ fn unsupported_await_location(statement: &Statement) -> &'static str {
 }
 
 struct Parser {
+    module: bool,
     tokens: Vec<Token>,
     index: usize,
     loop_depth: usize,
@@ -301,6 +309,7 @@ struct Parser {
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
         Self {
+            module: false,
             tokens,
             index: 0,
             loop_depth: 0,
@@ -1254,6 +1263,20 @@ impl Parser {
             return self.arrow_function(params, body_start, false);
         }
         let left = self.conditional()?;
+        let logical = match self.current().kind {
+            TokenKind::AmpAmpEqual => Some(LogicalOp::And),
+            TokenKind::PipePipeEqual => Some(LogicalOp::Or),
+            TokenKind::QuestionQuestionEqual => Some(LogicalOp::Nullish),
+            _ => None,
+        };
+        if let Some(op) = logical {
+            let target = assignment_target(left, self.advance().start)?;
+            return Ok(Expression::LogicalAssignment {
+                target,
+                op,
+                value: Box::new(self.assignment()?),
+            });
+        }
         let compound = if self.take(&TokenKind::Equal) {
             None
         } else if self.take(&TokenKind::PlusEqual) {
@@ -1741,6 +1764,15 @@ impl Parser {
                     body,
                     is_async: true,
                 })
+            }
+            TokenKind::Identifier(name)
+                if matches!(name.as_str(), "import" | "export")
+                    || (self.module && name == "await") =>
+            {
+                Err(JsError::syntax(
+                    token.start,
+                    "unsupported module expression",
+                ))
             }
             TokenKind::Identifier(name) => Ok(Expression::Identifier(name)),
             TokenKind::This => Ok(Expression::This),

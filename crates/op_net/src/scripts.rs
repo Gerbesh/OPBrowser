@@ -1,4 +1,4 @@
-//! Bounded classic-script source loading with script-specific filtering.
+//! Bounded classic and module script source loading with script-specific filtering.
 //! External script URLs intentionally use a same-origin subset for M4.2.
 use crate::{LoadError, has_uri_scheme, looks_like_windows_path, resolve_link};
 use std::io::Read;
@@ -56,6 +56,32 @@ pub(super) fn load(source: &str, page: &str, limit: usize) -> Result<String, Loa
         enforce_same_origin(page, &final_url)?;
         return Ok(text);
     }
+    let bytes = local_bytes(source, limit)?;
+    crate::encoding::decode_script(&bytes, None, source)
+}
+
+pub(super) fn load_module(
+    source: &str,
+    limit: usize,
+    check: impl Fn(&str) -> Result<(), LoadError>,
+) -> Result<(String, String), LoadError> {
+    let limit = limit.min(MAX_SCRIPT_BYTES);
+    let (address, bytes) = if starts(source, "http://") || starts(source, "https://") {
+        crate::http::load_module(source, limit, check)?
+    } else {
+        (source.to_owned(), local_bytes(source, limit)?)
+    };
+    // Modules always use UTF-8, independent of the page and HTTP charset.
+    let mut code = String::from_utf8(bytes).map_err(|_| LoadError::InvalidUtf8 {
+        source: address.clone(),
+    })?;
+    if code.starts_with('\u{feff}') {
+        code.remove(0);
+    }
+    Ok((address, code))
+}
+
+fn local_bytes(source: &str, limit: usize) -> Result<Vec<u8>, LoadError> {
     if has_uri_scheme(source) && !looks_like_windows_path(source) {
         return Err(LoadError::UnsupportedScheme(
             source.split(':').next().unwrap_or_default().into(),
@@ -76,7 +102,7 @@ pub(super) fn load(source: &str, page: &str, limit: usize) -> Result<String, Loa
     if bytes.len() > limit {
         return Err(LoadError::ScriptTooLarge);
     }
-    crate::encoding::decode_script(&bytes, None, source)
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -118,6 +144,41 @@ mod tests {
         assert!(
             resolve_script_source("C:\\web\\page.html", "https://example.test/run.js").is_err()
         );
+    }
+
+    #[test]
+    fn local_module_is_utf8_only_and_charges_the_bom_to_the_script_budget() {
+        let network = crate::NetworkContext::default();
+        let folder = std::env::temp_dir();
+        let path = folder.join(format!("opbrowser-module-{}.mjs", std::process::id()));
+        let page = folder.join("index.html");
+        let page = page.to_str().unwrap();
+        let src = path.to_str().unwrap();
+        let code = "\u{feff}export const value = '猫';";
+        std::fs::write(&path, code).unwrap();
+        assert_eq!(
+            network.load_module_for_page(src, page, code.len()).unwrap(),
+            (src.to_owned(), "export const value = '猫';".to_owned())
+        );
+        assert_eq!(
+            network.load_module_for_page(src, page, code.len() - 1),
+            Err(LoadError::ScriptTooLarge)
+        );
+        assert!(matches!(
+            network.load_module_for_page(src, "https://example.test/", 128),
+            Err(LoadError::InvalidLink(_))
+        ));
+        std::fs::write(&path, [0xff, 0xfe, b'x', 0]).unwrap();
+        assert!(matches!(
+            network.load_module_for_page(src, page, 128),
+            Err(LoadError::InvalidUtf8 { .. })
+        ));
+        std::fs::write(&path, vec![b' '; MAX_SCRIPT_BYTES + 1]).unwrap();
+        assert_eq!(
+            network.load_module_for_page(src, page, usize::MAX),
+            Err(LoadError::ScriptTooLarge)
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

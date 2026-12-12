@@ -80,6 +80,7 @@ pub(crate) enum Instruction {
     Binary(BinaryOp),
     Dup,
     Dup2,
+    DiscardPropertyReference,
     Pop,
     EnterScope,
     ExitScope,
@@ -994,43 +995,32 @@ impl Compiler {
             }
             Expression::Logical { left, op, right } => {
                 self.expression(left);
-                if *op == LogicalOp::Nullish {
-                    let evaluate_right = self.code.len();
-                    self.code.push(Instruction::JumpIfNullish(usize::MAX));
-                    let skip_right = self.emit_jump();
-                    self.patch_jump(evaluate_right, self.code.len());
-                    self.code.push(Instruction::Pop);
-                    self.expression(right);
-                    self.patch_jump(skip_right, self.code.len());
+                let skip = self.short_circuit(*op);
+                self.expression(right);
+                self.patch_jump(skip, self.code.len());
+            }
+            Expression::LogicalAssignment { target, op, value } => {
+                let store = self.read_assignment_target(target);
+                let skip = self.short_circuit(*op);
+                self.expression(value);
+                self.code.push(store);
+                if matches!(target, AssignmentTarget::Member { .. }) {
+                    // SetProperty consumes the saved receiver and key. On the
+                    // other branch keep the original value without a write.
+                    let done = self.emit_jump();
+                    self.patch_jump(skip, self.code.len());
+                    self.code.push(Instruction::DiscardPropertyReference);
+                    self.patch_jump(done, self.code.len());
                 } else {
-                    let short_circuit = match op {
-                        LogicalOp::And => self.emit_jump_if_false(),
-                        LogicalOp::Or => self.emit_jump_if_true(),
-                        LogicalOp::Nullish => unreachable!("handled above"),
-                    };
-                    self.code.push(Instruction::Pop);
-                    self.expression(right);
-                    let end = self.code.len();
-                    self.patch_jump(short_circuit, end);
+                    self.patch_jump(skip, self.code.len());
                 }
             }
-            Expression::CompoundAssignment { target, op, value } => match target {
-                AssignmentTarget::Identifier(name) => {
-                    self.code.push(Instruction::Load(name.clone()));
-                    self.expression(value);
-                    self.code.push(Instruction::Binary(*op));
-                    self.code.push(Instruction::Assign(name.clone()));
-                }
-                AssignmentTarget::Member { object, property } => {
-                    self.expression(object);
-                    self.expression(property);
-                    self.code.push(Instruction::Dup2);
-                    self.code.push(Instruction::GetProperty);
-                    self.expression(value);
-                    self.code.push(Instruction::Binary(*op));
-                    self.code.push(Instruction::SetProperty);
-                }
-            },
+            Expression::CompoundAssignment { target, op, value } => {
+                let store = self.read_assignment_target(target);
+                self.expression(value);
+                self.code.push(Instruction::Binary(*op));
+                self.code.push(store);
+            }
             Expression::Assignment { target, value } => match target {
                 AssignmentTarget::Identifier(name) => {
                     self.expression(value);
@@ -1044,6 +1034,41 @@ impl Compiler {
                 }
             },
         }
+    }
+
+    /// Leave the old value on top of the stack and prepare its eventual store.
+    fn read_assignment_target(&mut self, target: &AssignmentTarget) -> Instruction {
+        match target {
+            AssignmentTarget::Identifier(name) => {
+                self.code.push(Instruction::Load(name.clone()));
+                Instruction::Assign(name.clone())
+            }
+            AssignmentTarget::Member { object, property } => {
+                self.expression(object);
+                self.expression(property);
+                self.code.push(Instruction::Dup2);
+                self.code.push(Instruction::GetProperty);
+                Instruction::SetProperty
+            }
+        }
+    }
+
+    /// Return the jump that preserves the left value. Fall through to the RHS
+    /// with just the left value removed, leaving any saved reference intact.
+    fn short_circuit(&mut self, op: LogicalOp) -> usize {
+        let skip = match op {
+            LogicalOp::And => self.emit_jump_if_false(),
+            LogicalOp::Or => self.emit_jump_if_true(),
+            LogicalOp::Nullish => {
+                let evaluate_right = self.code.len();
+                self.code.push(Instruction::JumpIfNullish(usize::MAX));
+                let skip = self.emit_jump();
+                self.patch_jump(evaluate_right, self.code.len());
+                skip
+            }
+        };
+        self.code.push(Instruction::Pop);
+        skip
     }
 
     fn emit_jump(&mut self) -> usize {

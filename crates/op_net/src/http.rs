@@ -8,6 +8,7 @@ enum ResourceKind {
     Image,
     Stylesheet,
     Script,
+    Module,
     Text,
 }
 
@@ -198,30 +199,31 @@ pub(crate) fn load_stylesheet(source: &str, limit: usize) -> Result<LoadedStyles
     }
 }
 
+#[cfg(windows)]
+fn check_script_mime(content_type: &str, required: bool) -> Result<(), LoadError> {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "" if !required => Ok(()),
+        "text/javascript"
+        | "application/javascript"
+        | "application/x-javascript"
+        | "text/ecmascript"
+        | "application/ecmascript" => Ok(()),
+        _ => Err(LoadError::UnsupportedContentType(mime)),
+    }
+}
+
 pub(crate) fn load_script(source: &str, limit: usize) -> Result<(String, String), LoadError> {
     let url = HttpUrl::parse(source)?;
     #[cfg(windows)]
     {
         let response = windows::load(url, ResourceKind::Script, limit)?;
-        let mime = response
-            .content_type
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        if !mime.is_empty()
-            && !matches!(
-                mime.as_str(),
-                "text/javascript"
-                    | "application/javascript"
-                    | "application/x-javascript"
-                    | "text/ecmascript"
-                    | "application/ecmascript"
-            )
-        {
-            return Err(LoadError::UnsupportedContentType(mime));
-        }
+        check_script_mime(&response.content_type, false)?;
         let charset = crate::encoding::charset_parameter(&response.content_type);
         let text =
             crate::encoding::decode_script(&response.bytes, charset.as_deref(), &response.address)?;
@@ -232,6 +234,76 @@ pub(crate) fn load_script(source: &str, limit: usize) -> Result<(String, String)
         let _ = (url, limit);
         Err(LoadError::Network("HTTP transport requires Windows".into()))
     }
+}
+
+pub(crate) fn load_module(
+    source: &str,
+    limit: usize,
+    check: impl Fn(&str) -> Result<(), LoadError>,
+) -> Result<(String, Vec<u8>), LoadError> {
+    #[cfg(windows)]
+    {
+        let response = load_same_origin(source, ResourceKind::Module, limit, &[], false, check)?;
+        check_script_mime(&response.content_type, true)?;
+        Ok((response.address, response.bytes))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (source, limit, check);
+        Err(LoadError::Network("HTTP transport requires Windows".into()))
+    }
+}
+
+/// With WinHTTP redirects disabled, check each Location before issuing a GET.
+#[cfg(windows)]
+fn load_same_origin(
+    source: &str,
+    resource: ResourceKind,
+    limit: usize,
+    headers: &[(String, String)],
+    reject_redirect: bool,
+    check: impl Fn(&str) -> Result<(), LoadError>,
+) -> Result<windows::Response, LoadError> {
+    let mut current = source.to_owned();
+    for hop in 0..=5 {
+        let url = HttpUrl::parse(&current)?;
+        let mut response = windows::load_with_headers(url, resource, limit, headers)?;
+        if !same_origin(source, &response.address) {
+            return Err(LoadError::InvalidLink(
+                "response leaves original origin".into(),
+            ));
+        }
+        if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            if response.address != current {
+                check(&response.address)?;
+            }
+            response.redirected = hop != 0;
+            return Ok(response);
+        }
+        if reject_redirect {
+            return Err(LoadError::Network(
+                "fetch redirect disallowed by RequestInit".into(),
+            ));
+        }
+        if hop == 5 {
+            break;
+        }
+        let location = response
+            .headers
+            .iter()
+            .find(|(name, _)| name == "location")
+            .map(|(_, value)| value.as_str())
+            .ok_or_else(|| LoadError::Network("redirect without Location".into()))?;
+        let next = crate::resolve_link(Some(&current), location)?;
+        if !same_origin(source, &next) {
+            return Err(LoadError::InvalidLink(
+                "fetch redirect leaves original origin".into(),
+            ));
+        }
+        check(&next)?;
+        current = next;
+    }
+    Err(LoadError::Network("fetch redirect limit exceeded".into()))
 }
 
 /// Decode only bounded plain text/JSON/HTML source; reject binary MIME and
@@ -253,76 +325,45 @@ pub(crate) fn load_text_with_options(
 ) -> Result<crate::LoadedTextResponse, LoadError> {
     #[cfg(windows)]
     {
-        // WinHTTP auto-redirects are disabled specifically for text/fetch.
-        // Check each Location before making the next network request.
-        let mut current = source.to_owned();
-        let mut redirected = false;
-        for hop in 0..=5 {
-            let url = HttpUrl::parse(&current)?;
-            let mut response =
-                windows::load_with_headers(url, ResourceKind::Text, limit.min(64 * 1024), headers)?;
-            if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-                if reject_redirect {
-                    return Err(LoadError::Network(
-                        "fetch redirect disallowed by RequestInit".into(),
-                    ));
-                }
-                if hop == 5 {
-                    return Err(LoadError::Network("fetch redirect limit exceeded".into()));
-                }
-                let location = response
-                    .headers
-                    .iter()
-                    .find(|(name, _)| name == "location")
-                    .map(|(_, value)| value.as_str())
-                    .ok_or_else(|| LoadError::Network("redirect without Location".into()))?;
-                let next = crate::resolve_link(Some(&current), location)?;
-                if !same_origin(source, &next) {
-                    return Err(LoadError::InvalidLink(
-                        "fetch redirect leaves original origin".into(),
-                    ));
-                }
-                current = next;
-                redirected = true;
-                continue;
-            }
-            response.redirected = redirected;
-            let mime = response
-                .content_type
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            if !mime.is_empty()
-                && !matches!(
-                    mime.as_str(),
-                    "text/plain"
-                        | "text/html"
-                        | "text/javascript"
-                        | "application/javascript"
-                        | "application/json"
-                        | "text/css"
-                )
-            {
-                return Err(LoadError::UnsupportedContentType(mime));
-            }
-            let charset = crate::encoding::charset_parameter(&response.content_type);
-            let text = crate::encoding::decode_script(
-                &response.bytes,
-                charset.as_deref(),
-                &response.address,
-            )?;
-            return Ok(crate::LoadedTextResponse {
-                address: response.address,
-                text,
-                status: response.status,
-                status_text: response.status_text,
-                headers: response.headers,
-                redirected: response.redirected,
-            });
+        let response = load_same_origin(
+            source,
+            ResourceKind::Text,
+            limit.min(64 * 1024),
+            headers,
+            reject_redirect,
+            |_| Ok(()),
+        )?;
+        let mime = response
+            .content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if !mime.is_empty()
+            && !matches!(
+                mime.as_str(),
+                "text/plain"
+                    | "text/html"
+                    | "text/javascript"
+                    | "application/javascript"
+                    | "application/json"
+                    | "text/css"
+            )
+        {
+            return Err(LoadError::UnsupportedContentType(mime));
         }
-        Err(LoadError::Network("fetch redirect limit exceeded".into()))
+        let charset = crate::encoding::charset_parameter(&response.content_type);
+        let text =
+            crate::encoding::decode_script(&response.bytes, charset.as_deref(), &response.address)?;
+        Ok(crate::LoadedTextResponse {
+            address: response.address,
+            text,
+            status: response.status,
+            status_text: response.status_text,
+            headers: response.headers,
+            redirected: response.redirected,
+        })
     }
     #[cfg(not(windows))]
     {
@@ -475,7 +516,9 @@ mod windows {
                 "image/png,image/svg+xml,image/jpeg,image/gif,image/bmp,image/webp"
             }
             ResourceKind::Stylesheet => "text/css,*/*;q=0.1",
-            ResourceKind::Script => "text/javascript,application/javascript,*/*;q=0.1",
+            ResourceKind::Script | ResourceKind::Module => {
+                "text/javascript,application/javascript,*/*;q=0.1"
+            }
             ResourceKind::Text => "text/plain,application/json,text/html,*/*;q=0.1",
         });
         let accept_types = [accept.as_ptr(), null()];
@@ -512,9 +555,10 @@ mod windows {
             )?;
         }
         request.option(WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, 5)?;
+        let manual_redirects = matches!(resource, ResourceKind::Text | ResourceKind::Module);
         request.option(
             WINHTTP_OPTION_REDIRECT_POLICY,
-            if resource == ResourceKind::Text {
+            if manual_redirects {
                 WINHTTP_OPTION_REDIRECT_POLICY_NEVER
             } else {
                 WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
@@ -551,9 +595,9 @@ mod windows {
             },
             "read HTTP status",
         )?;
-        // fetch() receives a Response for 4xx/5xx; other loaders retain their
-        // prior strict status policy.
-        if resource != ResourceKind::Text && !(200..300).contains(&status) {
+        let redirect = manual_redirects && matches!(status, 301 | 302 | 303 | 307 | 308);
+        // Only fetch() receives a Response for 4xx/5xx.
+        if resource != ResourceKind::Text && !redirect && !(200..300).contains(&status) {
             return Err(LoadError::HttpStatus(status));
         }
         let status_text = query_string(&request, Some(WINHTTP_QUERY_STATUS_TEXT))?;
@@ -564,7 +608,7 @@ mod windows {
         let implicit_port = format!("{scheme}://{}{}", url.host, url.target);
         let redirected = !address.eq_ignore_ascii_case(&original)
             && !address.eq_ignore_ascii_case(&implicit_port);
-        let headers = if resource == ResourceKind::Text {
+        let headers = if resource == ResourceKind::Text || redirect {
             parse_exposed_headers(&query_string(
                 &request,
                 Some(WINHTTP_QUERY_RAW_HEADERS_CRLF),
@@ -574,9 +618,8 @@ mod windows {
         };
         let mut bytes = Vec::new();
         let mut buffer = [0u8; 16 * 1024];
-        // Redirect bodies need not be read, decoded, or charged to the text
-        // body budget. Only the next approved URL is fetched.
-        if !(resource == ResourceKind::Text && matches!(status, 301 | 302 | 303 | 307 | 308)) {
+        // Only the next approved URL is fetched. Ignore redirect bodies.
+        if !redirect {
             loop {
                 if started.elapsed()
                     > Duration::from_secs(if resource == ResourceKind::Document {
@@ -607,8 +650,9 @@ mod windows {
                         ResourceKind::Document => LoadError::DocumentTooLarge,
                         ResourceKind::Image => LoadError::ImageTooLarge,
                         ResourceKind::Stylesheet => LoadError::StylesheetTooLarge,
-                        ResourceKind::Script => LoadError::ScriptTooLarge,
-                        ResourceKind::Text => LoadError::ScriptTooLarge,
+                        ResourceKind::Script | ResourceKind::Module | ResourceKind::Text => {
+                            LoadError::ScriptTooLarge
+                        }
                     });
                 }
                 bytes.extend_from_slice(&buffer[..read as usize]);
@@ -786,6 +830,100 @@ mod tests {
             Err(LoadError::HttpStatus(404))
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn module_redirect_returns_the_final_import_base_and_decodes_utf8() {
+        let body = "\u{feff}export const title = 'Привет';";
+        let (address, server) = serve(vec![
+            response("302 Found", "Location: ../dist/app.js\r\n", &[0; 128]),
+            response(
+                "200 OK",
+                "Content-Type: Text/JavaScript; charset=windows-1251\r\n",
+                body.as_bytes(),
+            ),
+        ]);
+        let (effective, code) = crate::NetworkContext::default()
+            .load_module_for_page(&format!("{address}/src/main.js"), &address, body.len())
+            .unwrap();
+        assert_eq!(effective, format!("{address}/dist/app.js"));
+        assert_eq!(code, "export const title = 'Привет';");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].starts_with("GET /dist/app.js "));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn module_requires_javascript_mime_success_status_and_valid_bounded_utf8() {
+        let network = crate::NetworkContext::default();
+        let js = "Content-Type: application/javascript\r\n";
+        let (address, server) = serve(vec![
+            response("200 OK", "", b"x"),
+            response("200 OK", "Content-Type: text/plain\r\n", b"x"),
+            response("404 Not Found", js, b"x"),
+            response("200 OK", js, b"\xff\xfeX\0"),
+            response("200 OK", js, b"12345"),
+            response("200 OK", "", b"classic"),
+        ]);
+        let url = format!("{address}/app.js");
+        for error in [
+            LoadError::UnsupportedContentType(String::new()),
+            LoadError::UnsupportedContentType("text/plain".into()),
+            LoadError::HttpStatus(404),
+            LoadError::InvalidUtf8 {
+                source: url.clone(),
+            },
+            LoadError::ScriptTooLarge,
+        ] {
+            assert_eq!(network.load_module_for_page(&url, &address, 4), Err(error));
+        }
+        assert_eq!(
+            network.load_script_for_page(&url, &address, 7).unwrap(),
+            "classic"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn module_checks_origin_and_script_filter_before_each_redirect_request() {
+        let foreign = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        foreign.set_nonblocking(true).unwrap();
+        let other = format!("http://{}/other.js", foreign.local_addr().unwrap());
+        let (address, server) = serve(vec![
+            response("302 Found", "Location: /first.js\r\n", b""),
+            response(
+                "307 Temporary Redirect",
+                &format!("Location: {other}\r\n"),
+                b"",
+            ),
+            response("302 Found", "Location: /filtered.js\r\n", b""),
+        ]);
+        let mut network = crate::NetworkContext::default();
+        network
+            .request_filter_mut()
+            .import_adblock_rules("*filtered.js*$script");
+        let url = format!("{address}/start.js");
+        for src in [&other, &url] {
+            assert!(matches!(
+                network.load_module_for_page(src, &address, 128),
+                Err(LoadError::InvalidLink(_))
+            ));
+        }
+        assert_eq!(
+            foreign.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let filtered = format!("{address}/filtered.js");
+        for src in [&filtered, &url] {
+            assert!(matches!(
+                network.load_module_for_page(src, &address, 128),
+                Err(LoadError::BlockedRequest { url, .. }) if url == filtered
+            ));
+        }
+        assert_eq!(server.join().unwrap().len(), 3);
     }
 
     #[test]

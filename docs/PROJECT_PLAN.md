@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Static JavaScript modules
+
+[Morning field log](../examples/js/modules/index.html) loads an external entry and an inline entry sharing a live counter. Both run after parsing, in order with deferred classic scripts. The page loader checks script types, same-origin redirects, MIME and shared budgets. The JavaScript compiler also supports short-circuit logical assignment to names and properties.
+
+The [MDN retest](REAL_WEB_BASELINE.md) reached five module parsers but none of those entries executed. Computed property names, additional regular expression syntax, class fields and dynamic imports need more work. This initial subset excludes cyclic graphs, async module entries, namespace imports, import maps and top-level await.
+
 ## 12 December 2026 - Animation frame callbacks and mouse events
 
 The page VM handles `requestAnimationFrame`, `cancelAnimationFrame` and script-created `MouseEvent` instances. The frame queue shares existing timer limits and uses a nominal 60 Hz interval. Added bounded array search, extraction, in-place editing and argument forwarding for client initialization. The [live report](REAL_WEB_BASELINE.md) tracks YouTube's remaining startup failures. A compositor signal and full native pointer event integration remain open.

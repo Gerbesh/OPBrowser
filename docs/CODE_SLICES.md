@@ -1,5 +1,13 @@
 # OPBrowser Code Slices
 
+## S153 - Static modules from script tags to paint
+
+1. Queue non-async module tags in order with deferred classics. Skip inert templates, classic `nomodule` fallbacks and unsupported async module entries. At interactive ready state, use any reclaimed classic reservations before loading dependencies.
+2. Resolve a script URL from the document or an import from the importing response's final URL. Check the script filter and origin before every redirect. Share 16 script slots, eight external attempts, 128 KiB per source, 512 KiB external text and the ten-second discovery guard.
+3. Parse static imports, declarations, named export lists and default exports. Validate all edges before starting a new graph. Reject cycles and missing exports. Relative and absolute URL requests are supported. Bare names have no package resolver.
+4. Evaluate dependencies first, at most once per resolved URL. Preserve mutations made before a throw and remember the failure. Imports observe the latest exported values. Each module has its own var boundary and undefined top-level this. Unresolved assignments cannot create globals. The remaining classic VM limitations, including incomplete strict-mode semantics, still apply.
+5. Apply DOM mutations and dispatch DOMContentLoaded. The [example](../examples/js/modules/index.html) writes two numbered entries and the final total. Tests cover GC, repeated navigation, queue order, invalid graphs without partial effects, error reuse, redirects and request limits.
+
 ## S152 - Frame callback to event-driven repaint
 
 1. Register a callback on the page worker. Return a handle from the existing timer ID sequence and keep the closure reachable during idle collection. A frame cancellation affects only a frame handle.

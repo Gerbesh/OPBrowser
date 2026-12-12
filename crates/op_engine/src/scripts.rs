@@ -1,11 +1,13 @@
-//! First page-scripting vertical slice: bounded, inline classic scripts and
-//! detached DOM text mutations through OPBrowser's own JavaScript VM.
+//! Bounded classic scripts and deferred static modules in the page-owned VM.
 //! This is intentionally not a complete HTML script-processing model.
 use op_dom::{Attribute, Document, NodeId, NodeKind};
 use op_js::{DomElementSnapshot, DomOperation, JsError, JsRuntime};
 use op_net::{NetworkContext, resolve_script_source};
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
+
+mod modules;
+use modules::{DeferredScript, ModuleMap};
 
 const MAX_NODES: usize = 20_000;
 const MAX_ELEMENTS: usize = 4096;
@@ -438,6 +440,7 @@ pub(crate) fn parse_and_execute(
         page_base,
         timing,
         next_request: 0,
+        in_flight: 0,
         deferred_order: Vec::new(),
         deferred_ready: HashMap::new(),
         async_pending: 0,
@@ -467,12 +470,29 @@ pub(crate) fn parse_and_execute(
             }
             runner.drain_ready(document, &receiver);
         });
+        drop(sender);
         runner.drain_ready(&mut document, &receiver);
         runner.advance_state(&mut document, "interactive");
 
-        // Deferred classic scripts run after DOM parsing, in document order.
+        // Deferred classics and static module entries share document order.
         // Async completions arriving while we wait can still run immediately.
-        for index in std::mem::take(&mut runner.deferred_order) {
+        let mut modules = ModuleMap::default();
+        for deferred in std::mem::take(&mut runner.deferred_order) {
+            let index = match deferred {
+                DeferredScript::Classic(index) => index,
+                DeferredScript::Module(entry) => {
+                    // A small classic response may free a much larger reservation.
+                    while runner.remaining_bytes < MAX_SCRIPT_BYTES && runner.in_flight > 0 {
+                        let Ok(completion) = receiver.recv() else {
+                            break;
+                        };
+                        runner.complete(&mut document, completion);
+                    }
+                    runner.evaluate_entry(&mut document, &mut modules, entry);
+                    runner.drain_ready(&mut document, &receiver);
+                    continue;
+                }
+            };
             while !runner.deferred_ready.contains_key(&index) {
                 match receiver.recv() {
                     Ok(completion) => runner.complete(&mut document, completion),
@@ -616,7 +636,8 @@ struct ParserScriptRunner<'a> {
     page_base: Option<&'a str>,
     timing: Option<PageTiming>,
     next_request: usize,
-    deferred_order: Vec<usize>,
+    deferred_order: Vec<DeferredScript>,
+    in_flight: usize,
     deferred_ready: HashMap<usize, Result<String, op_net::LoadError>>,
     async_pending: usize,
     ready_state: &'static str,
@@ -722,9 +743,16 @@ impl ParserScriptRunner<'_> {
         let classic = type_attr
             .as_deref()
             .is_none_or(|value| matches!(value, "" | "text/javascript" | "application/javascript"));
-        if !classic || self.accepted >= MAX_SCRIPTS || (src.is_some() && has_integrity) {
+        let module = type_attr.as_deref() == Some("module");
+        if classic && element.attributes.iter().any(|a| a.name == "nomodule") {
             self.report.skipped += 1;
-            self.record_failure(if !classic {
+            self.record_failure("skip:nomodule");
+            return None;
+        }
+        if (!classic && !module) || self.accepted >= MAX_SCRIPTS || (src.is_some() && has_integrity)
+        {
+            self.report.skipped += 1;
+            self.record_failure(if !classic && !module {
                 "skip:unsupported_script_type"
             } else if self.accepted >= MAX_SCRIPTS {
                 "skip:script_count_limit"
@@ -734,7 +762,16 @@ impl ParserScriptRunner<'_> {
             return None;
         }
 
-        // On inline scripts async/defer attributes have no scheduling effect.
+        if module {
+            self.queue_module(
+                document,
+                script,
+                src,
+                element.attributes.iter().any(|a| a.name == "async"),
+            );
+            return None;
+        }
+        // On inline classic scripts async/defer attributes have no scheduling effect.
         if let Some(src) = src {
             if src.trim().is_empty() {
                 self.report.skipped += 1;
@@ -771,10 +808,13 @@ impl ParserScriptRunner<'_> {
                 None
             } else {
                 match timing {
-                    ScriptTiming::Defer => self.deferred_order.push(request.index),
+                    ScriptTiming::Defer => self
+                        .deferred_order
+                        .push(DeferredScript::Classic(request.index)),
                     ScriptTiming::Async => self.async_pending += 1,
                     ScriptTiming::Blocking => unreachable!(),
                 }
+                self.in_flight += 1;
                 Some(request)
             }
         } else {
@@ -836,6 +876,9 @@ impl ParserScriptRunner<'_> {
     }
 
     fn complete(&mut self, document: &mut Document, completed: CompletedScript) {
+        if !matches!(completed.kind, ScriptTiming::Blocking) {
+            self.in_flight -= 1;
+        }
         let used = completed.result.as_ref().map_or(0, String::len);
         self.remaining_bytes = self
             .remaining_bytes
@@ -868,7 +911,7 @@ impl ParserScriptRunner<'_> {
         }
     }
 
-    fn evaluate_code(&mut self, document: &mut Document, code: &str) {
+    fn prepare_runtime(&mut self, document: &Document) -> bool {
         let (elements, _, _) = snapshot_and_scripts(document);
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.refresh_dom_snapshot(elements);
@@ -891,26 +934,34 @@ impl ParserScriptRunner<'_> {
             };
             if runtime.install_dom_snapshot(elements).is_err() {
                 self.report.failed += 1;
-                return;
+                return false;
             }
             self.runtime = Some(runtime);
         }
         let runtime = self.runtime.as_mut().expect("runtime just installed");
         if runtime.set_page_location(self.page_base).is_err() {
             self.report.failed += 1;
-            return;
+            return false;
         }
         sync_dom_tree(document, runtime);
         if let Some(body) = find_body(document)
             && runtime.set_dom_body_node(body.index()).is_err()
         {
             self.report.failed += 1;
-            return;
+            return false;
         }
         if runtime.set_document_ready_state(self.ready_state).is_err() {
             self.report.failed += 1;
+            return false;
+        }
+        true
+    }
+
+    fn evaluate_code(&mut self, document: &mut Document, code: &str) {
+        if !self.prepare_runtime(document) {
             return;
         }
+        let runtime = self.runtime.as_mut().expect("prepared page runtime");
         match runtime.eval_script(code) {
             Ok(_) => self.report.executed += 1,
             Err(error) => {

@@ -1,5 +1,13 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Real module entry points
+
+The 1280 by 720 MDN JavaScript page produced 3752 connected nodes and 799 paint commands in both the `1c3ccbb` control and the updated Release build. The pixels matched. The control skipped all five module scripts. The new loader submitted all five to the parser, which rejected each. Reported issues included an unsupported computed property name, a regular expression flag, object literal syntax, an unexpected expression and a private field marker. The classic script still ran. The search dialog remains unavailable.
+
+The Habr module URL did not pass the same-origin rule. A previously skipped entry is now reported as a URL failure. The first screen was unchanged in this comparison. Reddit's programming community returned HTTP 403 before rendering on both runs.
+
+The [local example](../examples/js/modules/index.html) executed three module bodies from two script tags with zero failures and zero skips over loopback HTTP. A second test verifies that a redirected entry resolves its child from the final URL and that duplicate entry tags do not repeat evaluation.
+
 ## 12 December 2026 - YouTube client initialization
 
 Compared a fresh Release run at `1c3ccbb` against the browser with the new page APIs. Both used 1280 by 720 pixels and 1300 ms settling. The two home pages had 472 connected nodes, 131 paint commands and zero image primitives. The initial viewport remained pixel-identical and showed gray placeholders. Titles, thumbnails and playback are still unavailable.

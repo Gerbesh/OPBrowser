@@ -15,6 +15,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod modules;
+
 const DEFAULT_INSTRUCTION_BUDGET: usize = 1_000_000;
 const DEFAULT_OBJECT_BUDGET: usize = 100_000;
 const DEFAULT_ENVIRONMENT_BUDGET: usize = 100_000;
@@ -62,6 +64,7 @@ impl EnvironmentId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnvironmentKind {
     Global,
+    Module,
     Function,
     Block,
 }
@@ -77,6 +80,7 @@ struct Binding {
 struct Environment {
     parent: Option<EnvironmentId>,
     kind: EnvironmentKind,
+    module_code: bool,
     bindings: HashMap<String, Binding>,
     alive: bool,
     generation: usize,
@@ -756,6 +760,7 @@ pub struct JsRuntime {
     gc_pauses_over_50ms: usize,
     gc_pause_histogram: JsGcPauseHistogram,
     global_env: EnvironmentId,
+    modules: HashMap<EnvironmentId, modules::ModuleBindings>,
     object_prototype: ObjectId,
     function_prototype: ObjectId,
     event_target_prototype: ObjectId,
@@ -904,6 +909,7 @@ impl Default for JsRuntime {
         let environments = vec![Environment {
             parent: None,
             kind: EnvironmentKind::Global,
+            module_code: false,
             bindings: HashMap::new(),
             alive: true,
             generation: 0,
@@ -926,6 +932,7 @@ impl Default for JsRuntime {
             gc_pauses_over_50ms: 0,
             gc_pause_histogram: JsGcPauseHistogram::default(),
             global_env,
+            modules: HashMap::new(),
             object_prototype,
             function_prototype,
             event_target_prototype,
@@ -5850,6 +5857,8 @@ impl JsRuntime {
             pending.push(TraceWork::Object(id));
         }
         pending.push(TraceWork::Environment(self.global_env));
+        // The page can import an already evaluated module again after idle GC.
+        pending.extend(self.modules.keys().copied().map(TraceWork::Environment));
         if let Some(document) = self.dom_document {
             pending.push(TraceWork::Object(document));
         }
@@ -6429,9 +6438,20 @@ impl JsRuntime {
     }
 
     pub fn execute(&mut self, script: &CompiledScript) -> Result<JsValue, JsError> {
+        let result = self.execute_in(script, self.global_env);
+        // Module graphs instead checkpoint once after their entry point.
+        let _ = self.drain_microtasks();
+        result
+    }
+
+    fn execute_in(
+        &mut self,
+        script: &CompiledScript,
+        env: EnvironmentId,
+    ) -> Result<JsValue, JsError> {
         let mut steps = 0usize;
-        let outcome = self.run_code(&script.code, self.global_env, &mut steps, 0);
-        let result = match outcome {
+        let outcome = self.run_code(&script.code, env, &mut steps, 0);
+        match outcome {
             Ok(RunOutcome::Complete(value) | RunOutcome::Returned(value)) => Ok(value),
             Ok(RunOutcome::Thrown(value)) => {
                 Err(JsError::exception(self.describe_thrown_value(&value)))
@@ -6443,10 +6463,7 @@ impl JsRuntime {
                 Err(JsError::type_error("continue escaped script control flow"))
             }
             Err(error) => Err(error),
-        };
-        // End-of-script microtask checkpoint; never run inline inside queueMicrotask().
-        let _ = self.drain_microtasks();
-        result
+        }
     }
 
     fn run_code(
@@ -6907,6 +6924,8 @@ impl JsRuntime {
                         stack
                             .pop()
                             .expect("compiler must preserve method receiver before callee")
+                    } else if self.is_module_function(&callee) {
+                        JsValue::Undefined
                     } else {
                         JsValue::Object(self.global_object)
                     };
@@ -7112,6 +7131,11 @@ impl JsRuntime {
                     let property = stack[count - 1].clone();
                     stack.push(object);
                     stack.push(property);
+                }
+                Instruction::DiscardPropertyReference => {
+                    let value = stack.pop().expect("compiler must leave a property value");
+                    stack.truncate(stack.len() - 2);
+                    stack.push(value);
                 }
                 Instruction::Pop => {
                     stack.pop().expect("compiler must leave a value to pop");
@@ -7678,12 +7702,14 @@ impl JsRuntime {
     ) -> Result<CallOutcome, JsError> {
         // Sloppy user functions substitute the global object for null/undefined
         // this. Builtins are strict: they must receive the original receiver.
-        let this_value =
-            if !template.is_arrow && matches!(this_value, JsValue::Null | JsValue::Undefined) {
-                JsValue::Object(self.global_object)
-            } else {
-                this_value
-            };
+        let this_value = if !template.is_arrow
+            && matches!(this_value, JsValue::Null | JsValue::Undefined)
+            && !self.environments[closure.slot()].module_code
+        {
+            JsValue::Object(self.global_object)
+        } else {
+            this_value
+        };
         let function_env = self.allocate_environment(Some(closure), EnvironmentKind::Function)?;
 
         if !template.is_arrow {
@@ -11030,6 +11056,18 @@ impl JsRuntime {
 
     fn load_binding(&self, start: EnvironmentId, name: &str) -> Result<&JsValue, JsError> {
         if let Some(environment) = self.find_binding_environment(start, name) {
+            if self.environments[environment.slot()].kind == EnvironmentKind::Module
+                && let Some(import) = self
+                    .modules
+                    .get(&environment)
+                    .and_then(|m| m.imports.get(name))
+            {
+                return self.environments[import.0.slot()]
+                    .bindings
+                    .get(&import.1)
+                    .map(|binding| &binding.value)
+                    .ok_or_else(|| JsError::reference("uninitialized module binding"));
+            }
             let binding = &self.environments[environment.slot()].bindings[name];
             // A classic var global is a window property: writes through window
             // must be visible to bare-name reads without creating a second value.
@@ -11057,9 +11095,16 @@ impl JsRuntime {
     ) -> Result<(), JsError> {
         // Classic scripts currently execute in sloppy mode. An assignment
         // to an unresolvable reference creates a mutable global binding.
-        // Strict/module scripts must reject this when strict mode lands.
         let environment = if let Some(env) = self.find_binding_environment(start, name) {
             env
+        } else if self.environments[start.slot()].module_code {
+            if self.heap[self.global_object.slot()]
+                .properties
+                .contains_key(name)
+            {
+                return self.set_property(&JsValue::Object(self.global_object), name, value);
+            }
+            return Err(JsError::reference(format!("{name} is not defined")));
         } else {
             self.install_global_binding(name, value, true, VariableKind::Var);
             return Ok(());
@@ -11170,7 +11215,7 @@ impl JsRuntime {
                 .ok_or_else(|| JsError::type_error("invalid lexical environment"))?;
             if matches!(
                 environment.kind,
-                EnvironmentKind::Global | EnvironmentKind::Function
+                EnvironmentKind::Global | EnvironmentKind::Function | EnvironmentKind::Module
             ) {
                 return Ok(id);
             }
@@ -11195,11 +11240,14 @@ impl JsRuntime {
         {
             return Err(JsError::type_error("invalid parent lexical environment"));
         }
+        let module_code = kind == EnvironmentKind::Module
+            || parent.is_some_and(|id| self.environments[id.slot()].module_code);
         if let Some(slot) = self.free_environments.pop() {
             let generation = self.environments[slot].generation;
             self.environments[slot] = Environment {
                 parent,
                 kind,
+                module_code,
                 bindings: HashMap::new(),
                 alive: true,
                 generation,
@@ -11210,6 +11258,7 @@ impl JsRuntime {
             self.environments.push(Environment {
                 parent,
                 kind,
+                module_code,
                 bindings: HashMap::new(),
                 alive: true,
                 generation: 0,

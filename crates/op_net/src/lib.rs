@@ -175,6 +175,22 @@ impl NetworkContext {
         scripts::load(source, top_level_url, byte_limit)
     }
 
+    /// Load a resolved module URL, returning the base for its imports and its
+    /// UTF-8 source. Apply the page's script policy before every redirect hop.
+    pub fn load_module_for_page(
+        &self,
+        source: &str,
+        top_level_url: &str,
+        byte_limit: usize,
+    ) -> Result<(String, String), LoadError> {
+        let check = |url: &str| {
+            scripts::enforce_same_origin(top_level_url, url)?;
+            self.enforce_filter(url, ResourceType::Script, Some(top_level_url))
+        };
+        check(source)?;
+        scripts::load_module(source, byte_limit, check)
+    }
+
     /// Preserve the M4.11 callback API: HTTP errors still use its error arm.
     pub fn load_text_for_page(
         &self,
