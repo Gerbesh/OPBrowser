@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Late navigation stylesheets
+
+The engine can attempt 20 distinct stylesheet requests per document. The 2 MiB aggregate decoded text budget, per-sheet cap, 32-node limit and ten-second discovery guard remain in place. A rejected oversized sheet leaves the remaining text budget available.
+
+The [Release comparison](REAL_WEB_BASELINE.md) now shows the GitHub Explore feed and sidebar. The MDN article starts higher, but its final menu entry wraps vertically. Next isolate missing spacing and intrinsic widths in nested navigation, plus unexpectedly visible session and skip-link messages. External images, script behavior and full-site compatibility remain unverified.
+
 ## 12 December 2026 - Responsive CSS on screen
 
 Implemented comparisons and two-sided ranges, initial em/rem units, bounded length arithmetic, orientation and desktop media features. Inline and cached linked stylesheets and their color profiles respond to a viewport change. The [offline example](../examples/css/media-queries.html) switches at 768 CSS pixels.

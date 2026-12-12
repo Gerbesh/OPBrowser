@@ -4,9 +4,11 @@
     {
       "id": "S143",
       "title": "Media queries and stylesheet attributes across a viewport change",
-      "status": "Range, typed calc, cached sheets, color profiles and native pixel transitions tested",
+      "status": "Range, typed calc, bounded late sheets, cached reflow, profiles and native pixels tested",
       "steps": [
+        {"path": "crates/op_engine/src/styles.rs", "symbol": "fn load_with_text_budget"},
         {"path": "crates/op_engine/src/styles.rs", "symbol": "fn is_active_stylesheet_link"},
+        {"path": "crates/op_engine/src/styles.rs", "symbol": "fn late_stylesheets_reach_paint_without_exceeding_the_request_limit"},
         {"path": "crates/op_css/src/media.rs", "symbol": "fn media_may_match_screen"},
         {"path": "crates/op_css/src/style.rs", "symbol": "fn stylesheet_media_matches"},
         {"path": "crates/op_css/src/parser.rs", "symbol": "fn parse_stylesheet_at_viewport"},

@@ -6,6 +6,8 @@
 
 `op_engine::styles` calls `media_may_match_screen` before loading a sheet. `PreparedDocument::refresh_styles` reevaluates retained sheets and `styles::ColorProfile` records keyed by source node. `media_matches_screen` selects applicable profiles in load order. The last active definition of a name wins.
 
+`styles::load_with_text_budget` tracks distinct source attempts separately from accepted decoded bytes. The local cache retains successful and failed outcomes for this preparation. A cache hit attaches its result to a new source node in document order without spending another request.
+
 ## 12 December 2026 - Automatic flex minimums
 
 `op_css::ComputedStyle::{min_width,min_height}` keep `None` for `auto` and `Some(LengthPercentage::ZERO)` for an explicit zero. Outside the automatic flex path the layout style resolves absent minimums to zero.

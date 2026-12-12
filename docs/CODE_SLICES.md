@@ -2,10 +2,10 @@
 
 ## S143 - Responsive styles from the source to native pixels
 
-1. The engine considers supported screen links even if a width test currently fails. Keep text and profile data associated with the source DOM node.
+1. The engine considers supported screen links even if a width test currently fails. Keep text and profile data associated with the source DOM node. Load up to 20 distinct URLs within the two MiB text budget. A rejected sheet consumes an attempt but leaves the remaining decoded text budget available.
 2. On initial style collection and on resize, evaluate each style or link media attribute. Parse matching sheets in DOM order. Use the same query evaluator for nested `@media` blocks.
 3. Compute size ranges in CSS pixels. Resolve `em` and `rem` from the initial 16px font and keep fractional thresholds. Check units inside `calc()` before comparing.
-4. Select active color profiles, compute styles and reflow. The HTTP test sees a single CSS fetch across 767, 768 and 767px. A separate Windows test sees the same pixel change from red to blue and back.
+4. Select active color profiles, compute styles and reflow. The HTTP test sees a single CSS fetch across 767, 768 and 767px. A separate Windows test sees the same pixel change from red to blue and back. A late-sheet test combines visibility from sheet 17 and color from sheet 20. The next distinct source is skipped, while a cached duplicate can still apply.
 
 See the [example](../examples/css/media-queries.html). The screen profile is fixed. Resizing does not rediscover images or invoke a JavaScript media listener.
 
@@ -1696,7 +1696,7 @@ underline UA defaults before author cascade. Link glyphs/decorations consume com
 presentation in GDI, including nested/generated runs; LinkSpan still supplies measured,
 scroll-aware click regions independently of presentation.
 
-External stylesheet loads are bounded and nonfatal: up to 32 link nodes, 8 distinct
+External stylesheet loads are bounded and nonfatal: up to 32 link nodes, 20 distinct
 requests, 1 MiB per stylesheet and 2 MiB decoded CSS per document. The current activation
 subset accepts screen-capable queries and skips alternate, disabled and print-only links.
 Resize reflow rechecks media conditions on retained stylesheets without fetching CSS again.

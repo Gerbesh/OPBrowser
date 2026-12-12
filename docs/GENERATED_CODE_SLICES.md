@@ -5,10 +5,12 @@
 
 ## S143 — Media queries and stylesheet attributes across a viewport change
 
-Status: **Range, typed calc, cached sheets, color profiles and native pixel transitions tested**.
+Status: **Range, typed calc, bounded late sheets, cached reflow, profiles and native pixels tested**.
 
 ```text
+op_engine::fn load_with_text_budget
 op_engine::fn is_active_stylesheet_link
+op_engine::fn late_stylesheets_reach_paint_without_exceeding_the_request_limit
 op_css::fn media_may_match_screen
 op_css::fn stylesheet_media_matches
 op_css::fn parse_stylesheet_at_viewport
@@ -20,14 +22,16 @@ op_engine::fn media_attributes_and_rules_reflow_without_refetching_linked_css
 op_browser::fn fractional_media_breakpoint_repaints_native_pixels_on_resize
 ```
 
-- [`op_engine::fn is_active_stylesheet_link`](../crates/op_engine/src/styles.rs#L229)
+- [`op_engine::fn load_with_text_budget`](../crates/op_engine/src/styles.rs#L172)
+- [`op_engine::fn is_active_stylesheet_link`](../crates/op_engine/src/styles.rs#L241)
+- [`op_engine::fn late_stylesheets_reach_paint_without_exceeding_the_request_limit`](../crates/op_engine/src/styles.rs#L303)
 - [`op_css::fn media_may_match_screen`](../crates/op_css/src/media.rs#L48)
 - [`op_css::fn stylesheet_media_matches`](../crates/op_css/src/style.rs#L318)
 - [`op_css::fn parse_stylesheet_at_viewport`](../crates/op_css/src/parser.rs#L13)
 - [`op_css::fn matches_query_list`](../crates/op_css/src/media.rs#L70)
 - [`op_css::fn length_px`](../crates/op_css/src/media/calc.rs#L13)
 - [`op_engine::fn refresh_styles`](../crates/op_engine/src/lib.rs#L957)
-- [`op_engine::fn apply_color_profiles`](../crates/op_engine/src/styles.rs#L147)
+- [`op_engine::fn apply_color_profiles`](../crates/op_engine/src/styles.rs#L149)
 - [`op_engine::fn media_attributes_and_rules_reflow_without_refetching_linked_css`](../crates/op_engine/src/lib.rs#L5449)
 - [`op_browser::fn fractional_media_breakpoint_repaints_native_pixels_on_resize`](../crates/op_browser/src/main.rs#L874)
 
@@ -608,7 +612,7 @@ op_layout::layout
 op_paint::build_display_list
 ```
 
-- [`op_engine::load`](../crates/op_engine/src/styles.rs#L166)
+- [`op_engine::load`](../crates/op_engine/src/styles.rs#L168)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L22)
 - [`op_layout::layout`](../crates/op_layout/src/flow.rs#L16)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)

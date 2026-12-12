@@ -4187,3 +4187,9 @@ This file is append-only project history.
 - Retained potentially matching links and reevaluated media attributes on resize. Color profiles stay associated with their original sheet. Verified a single loopback CSS fetch, profile selection, cascade order and native pixel changes at 767, 768 and 767px.
 - The [example](../examples/css/media-queries.html) uses a sized navigation row because nested flex intrinsic widths still omit some gaps. Verified formatting, strict Clippy, 1,133 workspace tests, startup, both offline smoke checks and generated code links.
 - With unchanged loading limits the [public comparison](REAL_WEB_BASELINE.md) found zero unsupported media conditions in the processed sheets on GitHub Explore and MDN. Neither viewport changed. GitHub served additional navigation styles beyond the eight-request cutoff.
+
+## 2026-12-12 - Retain late navigation styles within the existing text budget
+
+- GitHub Explore served navigation rules in its seventeenth stylesheet. Tested 20-request limits with 4 MiB and 2 MiB. Both exposed the feed. Kept the 2 MiB budget and increased distinct attempts from 8 to 20. Rejected expanded text no longer exhausts the bytes needed for a later smaller sheet.
+- Added tests for sheet 17 visibility, sheet 20 color, rejection of source 21, reuse of a cached source after the limit and a Windows-1252 expansion that would exceed the available space.
+- Verified formatting, strict Clippy, 1,135 workspace tests, generated code links, startup and two offline pages. Built the Release browser and live probe. The [live report](REAL_WEB_BASELINE.md) records viewport changes, timing and peak process memory. Header spacing and visibility defects remain on both public pages.

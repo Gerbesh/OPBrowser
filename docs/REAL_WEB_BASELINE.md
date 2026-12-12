@@ -1,5 +1,28 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Navigation styles beyond the first eight sheets
+
+Compared the final 20-request Release probe with `6b65cfc` and the media-only build `e23b139` below. The viewport was 1280 by 720 with 1300 ms settling, one worker and a 45-second per-site limit. Public pages were fetched separately. The totals cover only processed styles and include CSS diagnostics beyond media queries.
+
+| Site | Total CSS diagnostics before / final | Unsupported media before / final | Changed viewport pixels | Final observation |
+| --- | ---: | ---: | ---: | --- |
+| GitHub Explore | 462 / 106 | 357 / 0 | 814549 | The feed, tabs and developer sidebar are visible. Header labels run together. Session messages appear together above the feed. |
+| MDN JavaScript | 67 / 49 | 19 / 0 | 254837 | The article moves up. The horizontal menu is cramped, its last label breaks vertically and solid blue rectangles remain in the text. |
+
+GitHub had 3950 connected nodes in each of the before and final runs, MDN had 3752. The eight-request version with the same media support produced no viewport pixel change. These measurements show a visible effect of loading later sheets. They do not establish full compatibility or a speed improvement.
+
+### Resource experiment
+
+Separate diagnostic Release builds compared GitHub Explore with three request and text limits. The process peak working set includes DOM, layout, images, scripts and native rendering. Values were sampled from the process peak counter. One observation per configuration cannot isolate CSS memory or network cost.
+
+| Attempts / text cap | Sheets retained | Decoded bytes | Reported load time | Peak working set |
+| --- | ---: | ---: | ---: | ---: |
+| 8 / 2 MiB | uninstrumented | uninstrumented | 12670 ms | 629.4 MiB |
+| 20 / 4 MiB | 17 of 17 | 3394914 | 13334 ms | 658.7 MiB |
+| 20 / 2 MiB | 15 of 17 | 1551259 | 19051 ms | 648.9 MiB |
+
+Both 20-request runs exposed the feed. The smaller budget also showed text in the first card and kept the existing memory limit on retained unique stylesheet text. The final implementation uses 20 requests and 2 MiB with the same one MiB per-response cap, source restrictions and time guards. The final independent run reported 12092 ms for GitHub and 3382 ms for MDN. The probes kept no raw pages in Git.
+
 ## 12 December 2026 - Media evaluation with unchanged stylesheet limits
 
 Compared the Release probe at `6b65cfc` with the media evaluator at 1280 by 720. Both used eight distinct stylesheet attempts, one worker, a 45-second process limit and 1300 ms settling. The two sites were fetched independently. Each pair of native screenshots had zero differing pixels.

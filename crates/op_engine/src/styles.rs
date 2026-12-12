@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const MAX_STYLESHEET_NODES: usize = 32;
-const MAX_REQUESTS: usize = 8;
+// A page can split its base theme and navigation into many small sheets.
+// Bound distinct attempts separately from the retained text and time limits.
+const MAX_REQUESTS: usize = 20;
 const TEXT_BUDGET: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Default)]
@@ -164,12 +166,20 @@ pub(super) fn apply_color_profiles(
 }
 
 pub(super) fn load(network: &NetworkContext, document: &Document, base: &str) -> LoadedStylesheets {
+    load_with_text_budget(network, document, base, TEXT_BUDGET)
+}
+
+fn load_with_text_budget(
+    network: &NetworkContext,
+    document: &Document,
+    base: &str,
+    mut remaining: usize,
+) -> LoadedStylesheets {
     let started = Instant::now();
     let mut linked = LoadedStylesheets::default();
     let mut cache: HashMap<String, Option<op_net::LoadedStylesheet>> = HashMap::new();
     let mut nodes = 0usize;
     let mut requests = 0usize;
-    let mut text_bytes = 0usize;
 
     let mut stack = vec![document.root()];
     while let Some(node) = stack.pop() {
@@ -198,7 +208,7 @@ pub(super) fn load(network: &NetworkContext, document: &Document, base: &str) ->
             }
             if cache.contains_key(&source)
                 || requests >= MAX_REQUESTS
-                || text_bytes >= TEXT_BUDGET
+                || remaining == 0
                 || started.elapsed() > Duration::from_secs(10)
             {
                 stack.extend(document.children(node).iter().rev());
@@ -207,11 +217,13 @@ pub(super) fn load(network: &NetworkContext, document: &Document, base: &str) ->
 
             requests += 1;
             let css = network
-                .load_stylesheet_for_page(&source, Some(base), TEXT_BUDGET - text_bytes)
+                .load_stylesheet_for_page(&source, Some(base), remaining)
                 .ok()
-                .filter(|loaded| {
-                    text_bytes = text_bytes.saturating_add(loaded.text.len());
-                    text_bytes <= TEXT_BUDGET
+                .and_then(|loaded| {
+                    // Legacy decoding can expand a response. Only charge text
+                    // that fits, so a later smaller sheet can still be used.
+                    remaining = remaining.checked_sub(loaded.text.len())?;
+                    Some(loaded)
                 });
 
             if let Some(css) = &css {
@@ -285,6 +297,67 @@ mod tests {
             stack.extend(document.children(node).iter().rev());
         }
         panic!("expected link");
+    }
+
+    #[test]
+    fn late_stylesheets_reach_paint_without_exceeding_the_request_limit() {
+        let mut html = String::from("<style>.panel{display:none}</style>");
+        for index in 1..=21 {
+            let css = match index {
+                17 => "@media (width>=48rem){.panel{display:block}}".to_owned(),
+                20 => ".panel{color:blue}".to_owned(),
+                21 => ".panel{display:none}".to_owned(),
+                _ => format!(".unused{index}{{display:none}}"),
+            };
+            html.push_str(&format!(
+                "<link rel='stylesheet' href='data:text/css,{css}'>"
+            ));
+        }
+        // A cache hit remains available even after the last allowed request.
+        html.push_str("<link rel='stylesheet' href='data:text/css,.unused1{display:none}'>");
+        html.push_str("<p class='panel'>Panel</p>");
+        let mut engine = crate::Engine::new();
+        let page = engine
+            .navigate(&format!("data:text/html,{html}"), 768, 480)
+            .unwrap();
+        assert_eq!(
+            engine
+                .active_document
+                .as_ref()
+                .unwrap()
+                .linked_stylesheet_texts
+                .len(),
+            21
+        );
+        assert!(page.display_list.commands.iter().any(|cmd| matches!(
+            cmd, op_paint::PaintCommand::Text { text, color, .. }
+                if text == "Panel" && (color.r, color.g, color.b) == (0, 0, 255)
+        )));
+        let narrow = engine.reflow(767, 480).unwrap();
+        assert!(!narrow.display_list.commands.iter().any(|cmd| matches!(
+            cmd, op_paint::PaintCommand::Text { text, .. } if text == "Panel"
+        )));
+    }
+
+    #[test]
+    fn oversized_decoded_sheet_leaves_room_for_smaller_late_styles() {
+        let document = parse_document(
+            "<link rel='stylesheet' href='data:text/css,a{}'>\
+             <link rel='stylesheet' href='data:text/css;charset=windows-1252,%80%80'>\
+             <link rel='stylesheet' href='data:text/css,b{}'>\
+             <link rel='stylesheet' href='data:text/css,c{}'>\
+             <link rel='stylesheet' href='data:text/css,a{}'>",
+        );
+        // Two Windows-1252 euro signs take six UTF-8 bytes after decoding.
+        let sheets = load_with_text_budget(
+            &NetworkContext::default(),
+            &document,
+            "https://example.test/",
+            6,
+        );
+        let mut texts: Vec<_> = sheets.texts.values().map(String::as_str).collect();
+        texts.sort_unstable();
+        assert_eq!(texts, ["a{}", "a{}", "b{}"]);
     }
 
     #[test]

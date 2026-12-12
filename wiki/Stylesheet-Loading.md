@@ -40,9 +40,9 @@ loads the document and image subresources.
 Current bounds per prepared document are:
 
 - at most 32 stylesheet link nodes are considered;
-- at most 8 distinct stylesheet requests are attempted;
+- at most 20 distinct stylesheet requests are attempted, including failed attempts;
 - one stylesheet is capped at 1 MiB;
-- total decoded stylesheet text is capped at 2 MiB;
+- the total decoded text of accepted unique sheets is capped at 2 MiB;
 - stylesheet discovery/loading has a 10 second overall guard;
 - HTTP stylesheet requests use a 2 second WinHTTP timeout and 5 second read deadline.
 
@@ -53,7 +53,9 @@ retains that effective base in PreparedDocument. Engine exposes active_styleshee
 for resource-base inspection. Reflow reuses this metadata without fetching again.
 
 A stylesheet load failure is nonfatal to the HTML document. The failed link contributes
-no rules and preparation continues.
+no rules and preparation continues. A response that expands past the remaining budget
+during decoding leaves space for later smaller sheets. The [live comparison](../docs/REAL_WEB_BASELINE.md)
+explains why the request count changed while the text cap stayed at 2 MiB.
 
 ## HTTP and decoding
 
