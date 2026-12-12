@@ -4199,3 +4199,9 @@ This file is append-only project history.
 - A temporary stage probe isolated the GitHub memory increase to style computation. Only four of 1758 elements declared custom properties. Store resolved maps behind Arc and reuse them across unchanged branches and pseudo styles. Skip absent pseudo content while preserving default quotes.
 - Added tests for allocation identity, nested overrides, inheritance keywords, frozen references, generated content and a wide sibling branch. Public accessors, cascade rules and resolution limits remain unchanged.
 - Verified formatting, strict Clippy, 1137 workspace tests, startup, two local smoke checks and generated code links in an isolated snapshot. Three local image pairs matched. The [Release measurements](REAL_WEB_BASELINE.md) include controls and variable live responses.
+
+## 2026-12-12 - Measure nested menus and respect hidden navigation
+
+- Traced lost navigation spacing to wrapper boxes that only measured descendant text. Include child font metrics, edges and gaps in intrinsic flex widths. Reuse measured pairs within a pass and skip unchanged automatic cross-size stretches. Removed the fixed width from the responsive navigation fixture.
+- Apply the HTML hidden default before the author cascade and protect hidden inputs. Native Tab, editing and clipboard access check the computed state. Share the bounded calculation parser between screen queries and physical offsets so a skip link can move offscreen and back on focus.
+- Verified formatting, strict Clippy, 1151 workspace tests, generated code links, startup and three offline pages. Inspected both sides of the 768px breakpoint. The [Release comparison](REAL_WEB_BASELINE.md) shows separated labels on both sites and confirms that the hidden session notices disappeared. The keyboard transition was verified with a native local test.

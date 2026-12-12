@@ -1,5 +1,14 @@
 # OPBrowser Code Slices
 
+## S145 - Visible navigation, offscreen skip links and keyboard access
+
+1. Apply the HTML hidden default before author display rules. Keep hidden inputs boxless. Attribute presence alone does not determine native tab order after style resolution.
+2. Resolve custom properties and evaluate bounded length arithmetic for physical offsets. An absolutely positioned link can sit outside the viewport and return on focus.
+3. For an auto-sized navigation row, measure each in-flow item. Include gaps, local metrics and padding across single-child wrappers. Flatten contents boxes and exclude positioned descendants. Cache the intrinsic pair within the layout pass.
+4. Keyboard focus recomputes styles and triggers native rendering. A pixel test observes the skip link appear on Tab and disappear on blur. The form tests check hidden ancestors, author display overrides, editing and clipboard handling.
+
+See the [responsive example](../examples/css/media-queries.html) and [live report](REAL_WEB_BASELINE.md). Mixed inline runs and percentage-dependent sizing still use estimates.
+
 ## S144 - Inherited variables from the cascade to paint
 
 1. Start a computation with one empty scope. Select custom property winners for each element or pseudo. Keep the parent scope for unchanged inheritance, including explicit inherit and unset.

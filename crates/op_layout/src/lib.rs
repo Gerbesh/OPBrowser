@@ -2865,6 +2865,149 @@ mod tests {
         }
 
         #[test]
+        fn flex_wrappers_keep_button_and_inline_link_padding_around_labels() {
+            let tree = render(
+                "flex-direction:row;width:500px",
+                "<div style='background:red'> <div style='display:contents'>\
+                  <button style='display:flex;padding:0 10px'><span>Docs</span></button>\
+                  <div hidden>Hidden label</div></div></div>\
+                 <div style='background:blue'><a style='padding:0 11px' href='#'>Blog</a></div>",
+            );
+            let docs = tree.text_boxes.iter().find(|t| t.text == "Docs").unwrap();
+            let blog = tree.text_boxes.iter().find(|t| t.text == "Blog").unwrap();
+            assert_eq!(rect(&tree, RED).2, docs.width + 20);
+            assert_eq!(rect(&tree, BLUE).2, blog.width + 22);
+            assert_eq!(blog.x - (docs.x + docs.width), 21);
+        }
+
+        #[test]
+        fn a_block_around_a_flex_row_preserves_the_full_row_width() {
+            let tree = render(
+                "flex-direction:row;width:500px",
+                "<nav style='background:red'><div style='display:flex;gap:12px'>\
+                   <div><div><button style='display:flex;padding:0 8px'>Start</button></div></div>\
+                   <div><a style='display:flex;padding:0 8px'>End</a></div>\
+                 </div></nav><div style='background:blue;width:10px;height:20px'></div>",
+            );
+            let text_width: i32 = tree.text_boxes.iter().map(|t| t.width).sum();
+            assert_eq!(rect(&tree, RED).2, text_width + 32 + 12);
+            assert_eq!(rect(&tree, BLUE).0, text_width + 32 + 12);
+        }
+
+        #[test]
+        fn nested_auto_flex_row_reserves_gaps_and_each_labels_own_width() {
+            for display in ["flex", "inline-flex"] {
+                let tree = render(
+                    "flex-direction:row;width:500px;align-items:center;font-size:16px",
+                    &format!(
+                        "<div>Brand</div><nav style='display:{display};margin-left:auto;\
+                         gap:28px;background:red'><span style='font-size:20px'>Overview</span>\
+                         <span>Examples</span><span>Reference</span></nav>"
+                    ),
+                );
+                let (left, _, width, _) = rect(&tree, RED);
+                let text = |s: &str| tree.text_boxes.iter().find(|t| t.text == s).unwrap();
+                let first = text("Overview");
+                let middle = text("Examples");
+                let last = text("Reference");
+                assert_eq!(width, first.width + middle.width + last.width + 2 * 28);
+                assert_eq!(left + width, 500);
+                assert_eq!(middle.x - first.x - first.width, 28);
+                assert_eq!(last.x - middle.x - middle.width, 28);
+                assert_eq!(last.x + last.width, first.x + width);
+            }
+        }
+
+        #[test]
+        fn nested_flex_counts_flattened_items_and_box_edges_once() {
+            let tree = render(
+                "flex-direction:row;width:400px",
+                "<div style='display:flex;gap:6px;box-sizing:border-box;padding:5px;background:red'>\
+                   <div style='width:32px;padding:2px;border:1px solid;margin:0 3px'></div> \n\
+                   <span style='display:contents'><span style='display:none'>Ignored</span>\
+                     <span style='display:flex;gap:7px;margin-left:auto'>\
+                       <span style='width:25px;padding:4px;box-sizing:border-box'></span>\
+                       <span style='width:30px;height:20px;background:blue'></span>\
+                     </span>\
+                   </span>\
+                 </div>",
+            );
+            assert_eq!(rect(&tree, RED).2, 10 + 44 + 6 + 25 + 7 + 30);
+            assert_eq!(rect(&tree, BLUE).0, 5 + 44 + 6 + 25 + 7);
+        }
+
+        #[test]
+        fn auto_inline_flex_inside_a_flex_label_counts_anonymous_text_once() {
+            let tree = render(
+                "flex-direction:row;font-size:20px",
+                "<div style='background:red'><span style='display:inline-flex;gap:5px'>\
+                 AB<span>XYZ</span>C</span></div><div style='width:10px;background:blue'></div>",
+            );
+            let text_width: i32 = tree.text_boxes.iter().map(|text| text.width).sum();
+            assert_eq!(rect(&tree, RED).2, text_width + 10);
+            assert_eq!(rect(&tree, BLUE).0, text_width + 10);
+        }
+
+        #[test]
+        fn nested_flex_wrap_can_shrink_below_the_full_line_width() {
+            for (wrap, width, second_y) in [("nowrap", 88, 0), ("wrap", 70, 28)] {
+                let tree = render(
+                    "flex-direction:row;width:70px",
+                    &format!(
+                        "<div style='display:flex;flex-wrap:{wrap};gap:8px;background:red'>\
+                         <span style='flex-shrink:0;width:40px;height:20px'></span>\
+                         <span style='flex-shrink:0;width:40px;height:20px;background:blue'></span>\
+                         </div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, RED).2, width);
+                assert_eq!(rect(&tree, BLUE).1, second_y);
+            }
+        }
+
+        #[test]
+        fn nested_auto_flex_rows_reuse_intrinsic_sizes_and_unchanged_stretch() {
+            #[derive(Default)]
+            struct Counter(usize);
+            impl TextMeasurer for Counter {
+                fn measure(
+                    &mut self,
+                    text: &str,
+                    size: i32,
+                    weight: FontWeight,
+                    style: FontStyle,
+                ) -> TextMetrics {
+                    if text == "Label" {
+                        self.0 += 1;
+                    }
+                    ApproximateTextMeasurer.measure(text, size, weight, style)
+                }
+            }
+            let count = |depth| {
+                let html = format!(
+                    "{}Label{}",
+                    "<div style='display:flex'>".repeat(depth),
+                    "</div>".repeat(depth)
+                );
+                let doc = op_html::parse_document(&html);
+                let styles = op_css::collect_author_styles(&doc);
+                let computed = op_css::compute_styles(&doc, &styles.styles);
+                let mut counter = Counter::default();
+                let tree = layout_document_with_computed_styles_and_metrics(
+                    &doc,
+                    800,
+                    &ImageResources::new(),
+                    &computed,
+                    &mut counter,
+                );
+                assert_eq!(tree.text_boxes[0].text, "Label");
+                assert!(counter.0 > 0);
+                counter.0
+            };
+            assert_eq!(count(6), count(2));
+        }
+
+        #[test]
         fn flex_column_as_row_item_reserves_width_for_its_children() {
             let tree = render(
                 "flex-direction:row",

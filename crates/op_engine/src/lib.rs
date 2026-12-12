@@ -437,7 +437,7 @@ impl PreparedDocument {
         y: i32,
         regions: &[op_layout::ClickRegion],
     ) -> Option<(usize, String)> {
-        let element = self.document.element(target)?;
+        let element = self.native_text_control(target, false)?;
         let attr = |name: &str| element.attributes.iter().find(|a| a.name == name);
         let kind = attr("type").map_or("text", |a| a.value.as_str());
         let editable = element.tag_name == "textarea"
@@ -729,22 +729,53 @@ impl PreparedDocument {
         true
     }
 
-    /// Read the current native/JS form selection for a clipboard operation.
-    /// Passwords never disclose their contents to the OS clipboard.
-    fn clipboard_selection(&self, cut: bool) -> Option<String> {
-        let focused = self.interaction.focused?;
-        let element = self.document.element(focused)?;
+    fn has_visible_style(&self, node: op_dom::NodeId) -> bool {
+        self.computed_styles.style_for(node).is_some_and(|style| {
+            style.display != op_css::Display::None
+                && style.visibility == op_css::Visibility::Visible
+        })
+    }
+
+    /// A focused control can become hidden or detached before the next
+    /// native action. Author display rules can also reveal an HTML hidden box.
+    fn native_text_control(
+        &self,
+        node: op_dom::NodeId,
+        writing: bool,
+    ) -> Option<&op_dom::ElementData> {
+        let element = self.document.element(node)?;
         let attr = |name: &str| element.attributes.iter().find(|a| a.name == name);
-        if attr("disabled").is_some()
-            || attr("hidden").is_some()
-            || (cut && attr("readonly").is_some())
-        {
+        if attr("disabled").is_some() || (writing && attr("readonly").is_some()) {
             return None;
         }
         let kind = attr("type").map_or("text", |a| a.value.as_str());
         if element.tag_name != "textarea"
             && (element.tag_name != "input"
-                || !matches!(kind, "text" | "search" | "email" | "url" | "tel" | "number"))
+                || !matches!(
+                    kind,
+                    "text" | "search" | "email" | "url" | "tel" | "password" | "number"
+                ))
+        {
+            return None;
+        }
+        let mut current = node;
+        while current != self.document.root() {
+            if !self.has_visible_style(current) {
+                return None;
+            }
+            current = self.document.node(current)?.parent?;
+        }
+        Some(element)
+    }
+
+    /// Read the current native/JS form selection for a clipboard operation.
+    /// Passwords never disclose their contents to the OS clipboard.
+    fn clipboard_selection(&self, cut: bool) -> Option<String> {
+        let focused = self.interaction.focused?;
+        let element = self.native_text_control(focused, cut)?;
+        let attr = |name: &str| element.attributes.iter().find(|a| a.name == name);
+        if element.tag_name == "input"
+            && attr("type").is_some_and(|a| a.value.eq_ignore_ascii_case("password"))
         {
             return None;
         }
@@ -782,11 +813,8 @@ impl PreparedDocument {
     /// Native paste uses LF internally; single-line inputs strip line breaks.
     fn normalize_clipboard_paste(&self, clipboard: &str) -> Option<String> {
         let focused = self.interaction.focused?;
-        let element = self.document.element(focused)?;
+        let element = self.native_text_control(focused, true)?;
         let tag = element.tag_name.as_str();
-        if !matches!(tag, "input" | "textarea") {
-            return None;
-        }
         let normalized = clipboard.replace("\r\n", "\n").replace('\r', "\n");
         let normalized = if tag == "input" {
             normalized.replace('\n', "")
@@ -801,25 +829,22 @@ impl PreparedDocument {
     /// and tabindex=0 in connected DOM order. Negative values are skipped.
     fn keyboard_focus_order(&self) -> Vec<op_dom::NodeId> {
         let mut ordered = Vec::new();
-        let mut stack = vec![(self.document.root(), false)];
+        let mut stack = vec![self.document.root()];
         let mut visited = 0usize;
-        while let Some((node, hidden_parent)) = stack.pop() {
+        while let Some(node) = stack.pop() {
             visited += 1;
             if visited > 16_384 {
                 break;
             }
-            let mut hidden = hidden_parent;
             if let Some(element) = self.document.element(node) {
+                if !self.has_visible_style(node) {
+                    continue;
+                }
                 let attribute = |key: &str| element.attributes.iter().find(|a| a.name == key);
-                hidden |= attribute("hidden").is_some();
-                hidden |= self.computed_styles.style_for(node).is_none_or(|style| {
-                    style.display == op_css::Display::None
-                        || style.visibility != op_css::Visibility::Visible
-                });
                 let disabled = attribute("disabled").is_some();
                 let hidden_input = element.tag_name == "input"
                     && attribute("type").is_some_and(|a| a.value.eq_ignore_ascii_case("hidden"));
-                if !hidden && !disabled && !hidden_input {
+                if !disabled && !hidden_input {
                     let natural = matches!(
                         element.tag_name.as_str(),
                         "button" | "input" | "select" | "textarea" | "summary"
@@ -834,15 +859,7 @@ impl PreparedDocument {
                     }
                 }
             }
-            if !hidden {
-                stack.extend(
-                    self.document
-                        .children(node)
-                        .iter()
-                        .rev()
-                        .map(|&child| (child, hidden)),
-                );
-            }
+            stack.extend(self.document.children(node).iter().rev().copied());
         }
         ordered.sort_by_key(|&(tabindex, order, _)| {
             (if tabindex > 0 { 0 } else { 1 }, tabindex, order)
@@ -1992,26 +2009,8 @@ impl Engine {
     ) -> Option<RenderedPage> {
         let page = self.active_document.as_mut()?;
         let focused = page.interaction.focused?;
-        let element = page.document.element(focused)?;
+        let element = page.native_text_control(focused, true)?;
         let tag = element.tag_name.clone();
-        if !matches!(tag.as_str(), "input" | "textarea")
-            || element
-                .attributes
-                .iter()
-                .any(|a| matches!(a.name.as_str(), "readonly" | "disabled" | "hidden"))
-            || (tag == "input"
-                && !matches!(
-                    element
-                        .attributes
-                        .iter()
-                        .find(|a| a.name == "type")
-                        .map(|a| a.value.as_str())
-                        .unwrap_or("text"),
-                    "text" | "search" | "email" | "url" | "tel" | "password" | "number"
-                ))
-        {
-            return None;
-        }
         let initial = if tag == "textarea" {
             page.document
                 .children(focused)
@@ -2054,11 +2053,11 @@ impl Engine {
                     scripts::dispatch_text_input_event(&mut page.document, vm, focused, true);
                 page.scripts.mutations += mutation;
                 page.finish_gc_checkpoint(checkpoint);
-                if cancel {
+                if mutation > 0 {
+                    page.refresh_styles();
+                }
+                if cancel || (mutation > 0 && page.native_text_control(focused, true).is_none()) {
                     page.editor = saved;
-                    if mutation > 0 {
-                        page.refresh_styles();
-                    }
                     return Some(page.render(width, height));
                 }
             }
@@ -4789,6 +4788,75 @@ mod tests {
         assert!(last.0 > first.1);
         engine.focus_next(true, 520, 250);
         assert_eq!(engine.take_focus_scroll_bounds().unwrap(), first);
+    }
+
+    #[test]
+    fn hidden_messages_and_controls_follow_author_display_for_tab_and_editing() {
+        let mut engine = Engine::new();
+        let display = engine.set_html_page(
+            "<body><style>.shown{display:block} #entry{display:inline}</style>\
+             <p hidden>Suppressed</p><p hidden class='shown'>Revealed</p>\
+             <div hidden><input value='ParentHidden'></div><input hidden value='Hidden'>\
+             <input type='hidden' class='shown' tabindex='1'><input disabled class='shown'>\
+             <div hidden class='shown'><input id='entry' hidden value='Ready'></div>\
+             <p id='out'>Waiting</p><script>\
+             var entry=document.getElementById('entry');\
+             entry.addEventListener('focus',function(){entry.setSelectionRange(0,5);});\
+             entry.addEventListener('input',function(){document.getElementById('out').textContent=entry.value;});\
+             </script></body>",
+            640,
+            380,
+        );
+        assert!(!contains_text(&display, "Suppressed"));
+        assert!(contains_text(&display, "Revealed"));
+        let page = engine.active_document.as_ref().unwrap();
+        assert_eq!(page.keyboard_focus_order().len(), 1);
+        engine.focus_next(false, 640, 380).unwrap();
+        assert_eq!(
+            engine.selected_clipboard_text(false).as_deref(),
+            Some("Ready")
+        );
+        let frame = engine.text_input("Updated", 640, 380).unwrap();
+        assert!(contains_text(&frame.display_list, "Updated"));
+    }
+
+    #[test]
+    fn hidden_focused_control_or_ancestor_blocks_native_edits_and_clipboard() {
+        for rule in [
+            "#owner{display:none}",
+            "#entry{display:none}",
+            "#owner{visibility:hidden} #entry{visibility:visible}",
+        ] {
+            let mut engine = Engine::new();
+            engine.set_html_page(
+                &format!(
+                    "<body><style>@media (max-width:500px){{{rule}}}</style>\
+                     <div id='owner'><textarea id='entry'>Private</textarea></div>\
+                     <script>var entry=document.getElementById('entry');\
+                     entry.focus();entry.setSelectionRange(0,7);</script></body>"
+                ),
+                640,
+                380,
+            );
+            assert_eq!(
+                engine.selected_clipboard_text(false).as_deref(),
+                Some("Private")
+            );
+            engine.reflow(400, 380).unwrap();
+            assert!(engine.focus_next(false, 400, 380).is_none(), "{rule}");
+            assert!(engine.selected_clipboard_text(false).is_none(), "{rule}");
+            assert!(engine.cut_selection(400, 380).is_none(), "{rule}");
+            assert!(
+                engine.paste_clipboard_text("paste", 400, 380).is_none(),
+                "{rule}"
+            );
+            assert!(engine.text_input("typed", 400, 380).is_none(), "{rule}");
+            engine.reflow(640, 380).unwrap();
+            assert_eq!(
+                engine.selected_clipboard_text(false).as_deref(),
+                Some("Private")
+            );
+        }
     }
 
     #[test]

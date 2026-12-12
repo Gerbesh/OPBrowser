@@ -2,6 +2,25 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S145",
+      "title": "Nested navigation widths and visibility from CSS to keyboard focus",
+      "status": "Automatic menu widths, hidden defaults, signed offsets and native focus changes tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn apply_ua_defaults"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_inset"},
+        {"path": "crates/op_css/src/calc.rs", "symbol": "fn computed_length"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn sole_flow_box"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_content_widths"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_box_content_widths"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn intrinsic_flex_outer_widths"},
+        {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_wrappers_keep_button_and_inline_link_padding_around_labels"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn keyboard_focus_order"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn native_text_control"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn offscreen_skip_link_returns_on_focus_and_hides_on_blur"}
+      ],
+      "limitation": "No find-triggered reveal, general percentage math or full intrinsic sizing of mixed and wrapping descendants."
+    },
+    {
       "id": "S144",
       "title": "Inherited CSS custom properties from a shared scope to paint",
       "status": "Allocation identity, local overrides, pseudo isolation, cycles and rendered values tested",
@@ -29,7 +48,7 @@
         {"path": "crates/op_css/src/style.rs", "symbol": "fn stylesheet_media_matches"},
         {"path": "crates/op_css/src/parser.rs", "symbol": "fn parse_stylesheet_at_viewport"},
         {"path": "crates/op_css/src/media.rs", "symbol": "fn matches_query_list"},
-        {"path": "crates/op_css/src/media/calc.rs", "symbol": "fn length_px"},
+        {"path": "crates/op_css/src/calc.rs", "symbol": "fn media_length"},
         {"path": "crates/op_engine/src/lib.rs", "symbol": "fn refresh_styles"},
         {"path": "crates/op_engine/src/styles.rs", "symbol": "fn apply_color_profiles"},
         {"path": "crates/op_engine/src/lib.rs", "symbol": "fn media_attributes_and_rules_reflow_without_refetching_linked_css"},

@@ -45,6 +45,7 @@ pub(super) fn layout(
         pending.extend(document.children(node).iter().rev());
     }
 
+    let mut flex_widths = HashMap::new();
     let mut context = Context {
         document,
         images,
@@ -56,6 +57,7 @@ pub(super) fn layout(
         scroll_left_offsets,
         input_scroll_starts,
         dom_order: &dom_order,
+        flex_widths: &mut flex_widths,
         inline_boxes: InlineBoxes::default(),
         viewport_width,
         viewport_height,
@@ -217,6 +219,8 @@ struct Context<'a, 'm> {
     scroll_left_offsets: &'a HashMap<usize, i32>,
     input_scroll_starts: &'a HashMap<usize, usize>,
     dom_order: &'m HashMap<NodeId, usize>,
+    // Intrinsic content sizes only, before a containing width is assigned.
+    flex_widths: &'m mut HashMap<NodeId, (i32, i32)>,
     inline_boxes: InlineBoxes,
     viewport_width: i32,
     viewport_height: i32,
@@ -1897,6 +1901,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            flex_widths: self.flex_widths,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -2272,6 +2277,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            flex_widths: self.flex_widths,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -2352,20 +2358,34 @@ impl<'a> Context<'a, '_> {
         let parent_height = self.flow_height_stack.last().copied().flatten();
         if style.width.is_none() {
             let metrics = resolve_block_horizontal(style, available);
-            let height = ContentHeight::resolve(
-                style,
-                parent_height,
-                metrics.padding.top,
-                metrics.padding.bottom,
-                metrics.border,
-            );
             // An auto-width inline flex box depends on its contents. A cyclic
             // percentage gap stays zero during both measurement and placement.
             if matches!(style.flex_gap.column, LengthPercentage::Percent(_)) {
                 style.flex_gap.column = LengthPercentage::ZERO;
             }
-            let intrinsic = self.flex_atomic(id, None, style, available, height, true);
-            style.width = Some(metrics.specified_width(style.box_sizing, intrinsic.width.max(1)));
+            let content = if style.flex_wrap != FlexWrap::NoWrap
+                && matches!(
+                    style.flex_direction,
+                    FlexDirection::Column | FlexDirection::ColumnReverse
+                ) {
+                // Wrapped columns need item heights to count the column tracks.
+                let height = ContentHeight::resolve(
+                    style,
+                    parent_height,
+                    metrics.padding.top,
+                    metrics.padding.bottom,
+                    metrics.border,
+                );
+                self.flex_atomic(id, None, style, available, height, true)
+                    .width
+            } else {
+                let (min, preferred) =
+                    self.flex_content_widths(id, style, Display::InlineFlex, available);
+                preferred
+                    .min(available.saturating_sub(metrics.horizontal_extras()))
+                    .max(min)
+            };
+            style.width = Some(metrics.specified_width(style.box_sizing, content.max(1)));
         }
 
         style.margin = MarginEdges::ZERO;
@@ -2385,6 +2405,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            flex_widths: self.flex_widths,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -2638,7 +2659,14 @@ impl<'a> Context<'a, '_> {
                     && child.node.is_some()
                 {
                     match cross {
-                        FlexAxis::Vertical if child.style.height.is_none() => {
+                        // A definite stretch can resolve percentage descendants.
+                        // In an auto-height row, skip re-laying out an unchanged
+                        // subtree at every nesting level.
+                        FlexAxis::Vertical
+                            if child.style.height.is_none()
+                                && (constraints.height.is_some()
+                                    || child.atomic.height != line_size) =>
+                        {
                             self.reflow_flex_item_to_outer_height(
                                 &mut child,
                                 line_size,
@@ -3145,29 +3173,15 @@ impl<'a> Context<'a, '_> {
         let mut min_content_width = 0;
         if preferred_width || (constraints.main == FlexAxis::Horizontal && minimum_style.is_some())
         {
-            let (minimum, mut preferred_text) =
-                self.flex_intrinsic_text_widths(id, style.inline, containing_width);
+            let (minimum, mut preferred) =
+                self.flex_content_widths(id, style, display, containing_width);
             let metrics = resolve_block_horizontal(style, containing_width);
             if constraints.main == FlexAxis::Vertical {
-                preferred_text = preferred_text.min(metrics.content_width).max(minimum);
+                preferred = preferred.min(metrics.content_width).max(minimum);
             }
-            let preferred_image =
-                self.table_intrinsic_image_width(id, style, containing_width.max(1));
-            // Include explicit child widths without recursively laying out a
-            // nested column just to estimate its intrinsic width.
-            let child_width = if matches!(display, Display::Flex | Display::InlineFlex)
-                && matches!(
-                    style.flex_direction,
-                    FlexDirection::Column | FlexDirection::ColumnReverse
-                ) {
-                self.table_cell_explicit_descendant_width(&TableCellSource::Element(id))
-            } else {
-                0
-            };
-            min_content_width = minimum.max(preferred_image).max(child_width);
+            min_content_width = minimum;
             if preferred_width {
-                let preferred = preferred_text.max(min_content_width).max(1);
-                style.width = Some(metrics.specified_width(style.box_sizing, preferred));
+                style.width = Some(metrics.specified_width(style.box_sizing, preferred.max(1)));
             }
         }
 
@@ -3188,6 +3202,7 @@ impl<'a> Context<'a, '_> {
             scroll_left_offsets: self.scroll_left_offsets,
             input_scroll_starts: self.input_scroll_starts,
             dom_order: self.dom_order,
+            flex_widths: self.flex_widths,
             inline_boxes: InlineBoxes::default(),
             viewport_width: self.viewport_width,
             viewport_height: self.viewport_height,
@@ -4493,6 +4508,185 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    // A block wrapper with a single in-flow box takes its intrinsic width
+    // from that box, including horizontal edges. Reading just the descendant
+    // text loses padding on links and the whole row width on a nested flex.
+    fn sole_flow_box(&self, id: NodeId, style: Style) -> Option<(NodeId, Display)> {
+        let mut nodes: Vec<_> = self.document.children(id).iter().copied().rev().collect();
+        let mut result = None;
+        while let Some(child) = nodes.pop() {
+            let node = self.document.node(child)?;
+            match &node.kind {
+                NodeKind::Text(text) => {
+                    if !matches!(
+                        style.inline.white_space,
+                        WhiteSpace::Normal | WhiteSpace::NoWrap
+                    ) || !text
+                        .chars()
+                        .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0c'))
+                    {
+                        return None;
+                    }
+                }
+                NodeKind::Element(element) => {
+                    let display = self.element_display(child, &element.tag_name);
+                    if display == Display::None || self.out_of_flow_descendant(child) {
+                        continue;
+                    }
+                    if display == Display::Contents {
+                        nodes.extend(node.children.iter().rev().copied());
+                        continue;
+                    }
+                    if result.is_some()
+                        || !matches!(
+                            display,
+                            Display::Block
+                                | Display::FlowRoot
+                                | Display::Flex
+                                | Display::Inline
+                                | Display::InlineBlock
+                                | Display::InlineFlex
+                        )
+                        || matches!(
+                            element.tag_name.as_str(),
+                            "br" | "img" | "input" | "textarea" | "svg" | "canvas"
+                        )
+                    {
+                        return None;
+                    }
+                    result = Some((child, display));
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    fn flex_content_widths(
+        &mut self,
+        mut id: NodeId,
+        mut style: Style,
+        mut display: Display,
+        width: i32,
+    ) -> (i32, i32) {
+        let mut wrappers = Vec::new();
+        while matches!(
+            display,
+            Display::Block
+                | Display::FlowRoot
+                | Display::ListItem
+                | Display::Inline
+                | Display::InlineBlock
+        ) && let Some((child, child_display)) = self.sole_flow_box(id, style)
+        {
+            let element = self.document.element(child).unwrap();
+            let mut item = self.element_style(child, &element.tag_name, style);
+            if child_display == Display::Inline {
+                // Width constraints do not apply to ordinary inline boxes.
+                item.width = None;
+                item.min_width = LengthPercentage::ZERO;
+                item.max_width = None;
+            }
+            wrappers.push(item);
+            (id, style, display) = (child, item, child_display);
+        }
+        let mut sizes = self.flex_box_content_widths(id, style, display, width);
+        for item in wrappers.into_iter().rev() {
+            sizes = intrinsic_flex_outer_widths(item, false, sizes.0, sizes.1);
+        }
+        sizes
+    }
+
+    /// Measure nested flex items without constructing a second layout tree.
+    /// Cyclic percentages have no basis here, so a container's intrinsic pair
+    /// is reusable across local contexts and subsequent flexing in this pass.
+    fn flex_box_content_widths(
+        &mut self,
+        id: NodeId,
+        style: Style,
+        display: Display,
+        width: i32,
+    ) -> (i32, i32) {
+        if !matches!(display, Display::Flex | Display::InlineFlex) {
+            let (min, preferred) = self.flex_intrinsic_text_widths(id, style.inline, width);
+            let image = self.table_intrinsic_image_width(id, style, width);
+            return (min.max(image), preferred.max(image));
+        }
+        if let Some(&sizes) = self.flex_widths.get(&id) {
+            return sizes;
+        }
+        let row = matches!(
+            style.flex_direction,
+            FlexDirection::Row | FlexDirection::RowReverse
+        );
+        let gap = resolve_length(style.flex_gap.column, 0).max(0);
+        let mut minimum = 0i32;
+        let mut preferred = 0i32;
+        let mut spacing = 0;
+        let mut include = |(min, max): (i32, i32)| {
+            // A wrapped row can put each item on its own line at min-content.
+            minimum = if row && style.flex_wrap == FlexWrap::NoWrap {
+                minimum.saturating_add(spacing).saturating_add(min)
+            } else {
+                minimum.max(min)
+            };
+            preferred = if row {
+                preferred.saturating_add(spacing).saturating_add(max)
+            } else {
+                preferred.max(max)
+            };
+            spacing = gap;
+        };
+        let mut nodes: Vec<_> = self.document.children(id).iter().copied().rev().collect();
+        let mut text = String::new();
+        loop {
+            // Adjacent text forms one anonymous item. Whitespace between
+            // element children must not create additional gaps.
+            let next = loop {
+                let Some(child) = nodes.pop() else { break None };
+                let Some(node) = self.document.node(child) else {
+                    continue;
+                };
+                match &node.kind {
+                    NodeKind::Text(value) => text.push_str(value),
+                    NodeKind::Element(element) => {
+                        let display = self.element_display(child, &element.tag_name);
+                        if display == Display::None || self.out_of_flow_descendant(child) {
+                            continue;
+                        }
+                        if display == Display::Contents {
+                            nodes.extend(node.children.iter().rev().copied());
+                            continue;
+                        }
+                        let item = self.element_style(child, &element.tag_name, style);
+                        break Some((child, display, item));
+                    }
+                    _ => {}
+                }
+            };
+            if !text.is_empty() {
+                let sizes = self.measure_table_intrinsic_text(&text, style.inline);
+                if sizes.1 > 0 {
+                    include(sizes);
+                }
+                text.clear();
+            }
+            let Some((child, display, item)) = next else {
+                break;
+            };
+            let (mut min, mut max) = self.flex_content_widths(child, item, display, 0);
+            if !matches!(display, Display::Flex | Display::InlineFlex) && item.width.is_none() {
+                let descendant =
+                    self.table_cell_explicit_descendant_width(&TableCellSource::Element(child));
+                min = min.max(descendant);
+                max = max.max(descendant);
+            }
+            include(intrinsic_flex_outer_widths(item, row, min, max));
+        }
+        self.flex_widths.insert(id, (minimum, preferred));
+        (minimum, preferred)
+    }
+
     /// Measure forced lines independently. Raw source newlines collapse
     /// in normal/nowrap, whereas a br still ends the current line.
     fn flex_intrinsic_text_widths(
@@ -4534,13 +4728,10 @@ impl<'a> Context<'a, '_> {
             text.clear();
             if let Some((node, mut item)) = inline_flex {
                 if item.width.is_none() {
-                    // Estimate the atomic width without recursively laying out
-                    // its subtree during this intrinsic pass.
-                    self.collect_table_intrinsic_text(node, &mut text);
-                    let (_, content) = self.measure_table_intrinsic_text(&text, item.inline);
+                    let (_, content) =
+                        self.flex_content_widths(node, item, Display::InlineFlex, width);
                     let metrics = resolve_block_horizontal(item, width);
                     item.width = Some(metrics.specified_width(item.box_sizing, content));
-                    text.clear();
                 }
                 let metrics = resolve_block_horizontal(flex_item_zero_auto_margins(item), width);
                 let outer = metrics
@@ -5317,19 +5508,12 @@ impl<'a> Context<'a, '_> {
                     // the controls. Input[type=hidden] and unsupported native
                     // control types still follow the existing non-render path.
                     let painted_form_control = match tag {
-                        "textarea" => attribute(element, "hidden").is_none(),
+                        "textarea" => true,
                         "input" => {
-                            attribute(element, "hidden").is_none()
-                                && matches!(
-                                    attribute(element, "type").unwrap_or("text"),
-                                    "text"
-                                        | "search"
-                                        | "email"
-                                        | "url"
-                                        | "tel"
-                                        | "password"
-                                        | "number"
-                                )
+                            matches!(
+                                attribute(element, "type").unwrap_or("text"),
+                                "text" | "search" | "email" | "url" | "tel" | "password" | "number"
+                            )
                         }
                         _ => false,
                     };
@@ -5670,12 +5854,10 @@ impl<'a> Context<'a, '_> {
                 // and size hints no longer depend on text or synthetic spaces.
                 if tag == "input" {
                     let kind = attribute(element, "type").unwrap_or("text");
-                    if attribute(element, "hidden").is_some()
-                        || !matches!(
-                            kind,
-                            "text" | "search" | "email" | "url" | "tel" | "password" | "number"
-                        )
-                    {
+                    if !matches!(
+                        kind,
+                        "text" | "search" | "email" | "url" | "tel" | "password" | "number"
+                    ) {
                         return;
                     }
                     let atomic = self.text_input_atomic(id, element, current, containing_width);
@@ -5686,9 +5868,6 @@ impl<'a> Context<'a, '_> {
                 // Textarea is an atomic multi-row control. Explicit lines may
                 // scroll independently without changing document flow geometry.
                 if tag == "textarea" {
-                    if attribute(element, "hidden").is_some() {
-                        return;
-                    }
                     let atomic = self.textarea_atomic(id, element, current, containing_width);
                     items.push(Item::Atomic(atomic, current.inline, current.vertical_align));
                     return;
@@ -6213,9 +6392,20 @@ impl<'a> Context<'a, '_> {
     }
 
     fn element_display(&self, id: NodeId, tag: &str) -> Display {
-        self.computed_styles
-            .style_for(id)
-            .map_or_else(|| fallback_display(tag), |style| style.display)
+        self.computed_styles.style_for(id).map_or_else(
+            || {
+                if self
+                    .document
+                    .element(id)
+                    .is_some_and(|e| attribute(e, "hidden").is_some())
+                {
+                    Display::None
+                } else {
+                    fallback_display(tag)
+                }
+            },
+            |style| style.display,
+        )
     }
 
     fn element_style(&self, id: NodeId, tag: &str, inherited: Style) -> Style {
@@ -6387,14 +6577,60 @@ fn apply_fixed_column_length(
     }
 }
 
-fn fixed_cell_border_box_width(style: Style, width: LengthPercentage, basis: i32) -> i32 {
+fn horizontal_box_extras(style: Style, basis: i32) -> i32 {
     let padding_left = resolve_length(style.padding.left, basis).max(0);
     let padding_right = resolve_length(style.padding.right, basis).max(0);
     let border = resolve_border_edges(style.border);
-    let extras = padding_left
+    padding_left
         .saturating_add(padding_right)
         .saturating_add(border.left.width)
-        .saturating_add(border.right.width);
+        .saturating_add(border.right.width)
+}
+
+fn intrinsic_flex_outer_widths(style: Style, row: bool, min: i32, max: i32) -> (i32, i32) {
+    let extras = horizontal_box_extras(style, 0);
+    let margins = resolve_margin(style.margin.left, 0)
+        .unwrap_or(0)
+        .saturating_add(resolve_margin(style.margin.right, 0).unwrap_or(0));
+    let fixed = |value| match value {
+        LengthPercentage::Px(_) => Some(size_to_content_width(value, style.box_sizing, 0, extras)),
+        LengthPercentage::Percent(_) => None,
+    };
+    let width = style.width.and_then(fixed);
+    let lower = fixed(style.min_width).unwrap_or(0);
+    let upper = style
+        .max_width
+        .and_then(fixed)
+        .unwrap_or(i32::MAX)
+        .max(lower);
+    let outer = |content: i32| {
+        content
+            .clamp(lower, upper)
+            .saturating_add(extras)
+            .max(1)
+            .saturating_add(margins)
+            .max(0)
+    };
+    let basis = if row {
+        style.flex_basis.and_then(fixed)
+    } else {
+        None
+    };
+    let minimum = if row {
+        min.min(width.unwrap_or(i32::MAX))
+    } else {
+        width.unwrap_or(min)
+    };
+    let preferred = outer(basis.or(width).unwrap_or(max).max(minimum));
+    if row && style.flex_shrink == 0.0 {
+        (preferred, preferred)
+    } else {
+        (outer(minimum), preferred)
+    }
+}
+
+fn fixed_cell_border_box_width(style: Style, width: LengthPercentage, basis: i32) -> i32 {
+    let extras = horizontal_box_extras(style, basis);
     let resolved = resolve_length(width, basis).max(0);
     match style.box_sizing {
         BoxSizing::ContentBox => resolved.saturating_add(extras),

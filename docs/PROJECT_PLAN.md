@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Nested menus and hidden navigation
+
+Nested flex navigation now measures item typography, gaps and box edges through ordinary wrappers. The [responsive example](../examples/css/media-queries.html) no longer needs a fixed navigation width. HTML hidden content stays out of normal rendering unless overridden by author display rules. Offscreen skip links can use calculated offsets and remain reachable by keyboard.
+
+In [Release runs](REAL_WEB_BASELINE.md) the GitHub session notices no longer occupy space. Both main menus have separated labels, including the MDN Blog link. Remaining defects include merged MDN breadcrumb text, blue blocks at external links, incomplete graphics and mixed-content intrinsic sizing. Verify the source of each artifact before changing rendering.
+
 ## 12 December 2026 - Share inherited CSS variables
 
 Elements and pseudos reuse an immutable set of resolved custom properties unless a local declaration changes their scope. The [memory comparison](REAL_WEB_BASELINE.md) measured GitHub Explore at 651.3 to 56.1 MiB peak process working set and MDN at 102.6 to 39.6 MiB in independent Release runs. The local stress page and MDN retained identical pixels. Live GitHub feed content varied. A page with many distinct overrides still creates many maps.

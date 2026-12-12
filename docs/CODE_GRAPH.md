@@ -1,12 +1,20 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Nested navigation and visibility
+
+The internal `op_css::calc` parser borrows either stylesheet tokens or substituted declaration values. Media queries supply the initial font size. `computed_length` uses the element font for em in top, right, bottom and left. The four longhands can return a signed pixel length.
+
+`op_layout::flow::Context` shares a per-layout `flex_widths` cache across subcontexts. `sole_flow_box` follows a single in-flow branch through wrappers. `flex_box_content_widths` calculates an intrinsic pair for a flex container, accounting for each item's own edges and the space between items. No additional display list or retained page cache is required.
+
+HTML hidden defaults feed the existing computed display path. `PreparedDocument::keyboard_focus_order` and `native_text_control` check computed visibility for keyboard and editing operations. No new crate dependencies.
+
 ## 12 December 2026 - Shared custom property scopes
 
 `ComputedStyleMap` stores private `Arc<CustomPropertyMap>` handles for hosts and pseudos. Public lookups still borrow a map. `compute_subtree` passes the parent's scope by reference. `compute_custom_properties` considers the cascade first, then copies the inherited values only for a local change. The existing cycle and expansion checks in `op_css::custom` apply to each new scope. There is no global cache or new dependency.
 
 ## 12 December 2026 - Screen media evaluation
 
-`op_css::media::Query` reads existing CSS tokens for both the rule parser and stylesheet collector. `Outcome` separates fixed results from conditions that need viewport dimensions. Unrecognized syntax has no result. `media::calc` evaluates typed length expressions using the same initial font size as computed styles. No new dependencies.
+`op_css::media::Query` reads existing CSS tokens for both the rule parser and stylesheet collector. `Outcome` separates fixed results from conditions that need viewport dimensions. Unrecognized syntax has no result. `op_css::calc::media_length` evaluates typed expressions using the initial font size. No new dependencies.
 
 `op_engine::styles` calls `media_may_match_screen` before loading a sheet. `PreparedDocument::refresh_styles` reevaluates retained sheets and `styles::ColorProfile` records keyed by source node. `media_matches_screen` selects applicable profiles in load order. The last active definition of a name wins.
 

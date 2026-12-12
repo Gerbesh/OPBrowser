@@ -1,5 +1,18 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Navigation after memory and layout changes
+
+Ran the final Release probe with the same 1280 by 720 viewport and 1300 ms settling as the `907b93b` control. Each page was loaded in a fresh process. Peak working sets were measured as described below. The middle column isolates the CSS memory change at `3e825c0`. These individual live runs are observations, not maximum memory guarantees.
+
+| Page | Control | Shared CSS only | Final working set peak | Visual observation |
+| --- | ---: | ---: | ---: | --- |
+| GitHub Explore | 651.3 MiB | 56.1 MiB | 54.5 MiB | Main menu labels have space between them. Hidden session notices no longer displace the feed. |
+| MDN JavaScript | 102.6 MiB | 39.6 MiB | 39.7 MiB | Main menu labels fit one line, including Blog. Skip links are outside the initial viewport. |
+
+The MDN control and final page each had 3752 connected nodes. Changed pixels were confined to the first 182 rows. The breadcrumb still lacks a separator and blue rectangles remain beside external links. GitHub returned 3963 and 3936 connected nodes. Feed content differed, so the complete image difference cannot be attributed to layout. The final probes reported 106 and 49 CSS diagnostics respectively. Icons and full site interactions remain unverified.
+
+An isolated width trace showed why a flex row could still lose spacing. A wrapper received just the measured text width even though the nested button had horizontal padding. On MDN the final inline link had the same problem. Local tests now cover both wrapper shapes and the skip link's offscreen, focused and blurred native pixels. The public page checks covered initial rendering only. No raw page payloads or identifying trace data are committed.
+
 ## 12 December 2026 - CSS custom property memory
 
 Compared the Release probe at `907b93b` against a build with only the inheritance optimization. Measurements used separate processes at 1280 by 720. The process peak working set came from Windows via psutil, polled every 20 ms. It includes all page and rendering allocations. This is neither a private heap measurement nor a total memory limit.

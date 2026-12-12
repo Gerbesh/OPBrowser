@@ -836,6 +836,16 @@ fn compute_subtree(
         let mut style = inherited_base(parent_style);
         apply_ua_defaults(&mut style, element);
         apply_author_declarations(&mut style, parent_style, &resolved);
+        // A hidden input never generates a form control, even under an
+        // author display rule. The global hidden attribute is overridable.
+        if element.tag_name == "input"
+            && element
+                .attributes
+                .iter()
+                .any(|a| a.name == "type" && a.value.eq_ignore_ascii_case("hidden"))
+        {
+            style.display = Display::None;
+        }
         generated.suppressed |= style.display == Display::None;
         if !generated.suppressed {
             apply_counter_declarations(&mut generated.counters, &resolved);
@@ -1739,7 +1749,9 @@ fn inherited_base(parent: Option<ComputedStyle>) -> ComputedStyle {
 
 fn apply_ua_defaults(style: &mut ComputedStyle, element: &ElementData) {
     let tag = element.tag_name.as_str();
-    style.display = if hidden_tag(tag) {
+    let hidden = element.namespace_uri.as_deref() == Some("http://www.w3.org/1999/xhtml")
+        && element.attributes.iter().any(|a| a.name == "hidden");
+    style.display = if hidden || hidden_tag(tag) {
         Display::None
     } else {
         match tag {
@@ -2456,6 +2468,9 @@ fn parse_inset(
     }
     if single_ident(tokens).is_some_and(|value| value.eq_ignore_ascii_case("auto")) {
         return Some(Specified::Value(None));
+    }
+    if let Some(px) = crate::calc::computed_length(tokens, font_px) {
+        return Some(Specified::Value(Some(LengthPercentage::Px(px))));
     }
     let value = parse_length_percentage_token(
         single_significant_token(tokens)?,
@@ -6205,6 +6220,41 @@ mod tests {
                 alpha: 255,
             }
         );
+    }
+
+    #[test]
+    fn hidden_is_a_display_default_while_hidden_inputs_remain_boxless() {
+        let document = parse_document(
+            "<style>#shown {display:flex} input{display:block !important}</style>
+             <div id='a' hidden>Private</div><span id='b' hidden='false'>Hidden</span>
+             <div id='shown' hidden='hidden'>Shown</div><span id='aria' aria-hidden='true'>Icon</span>
+             <input id='token' type='HIDDEN'><input id='editable' hidden>",
+        );
+        let author = collect_author_styles(&document);
+        let map = compute_styles(&document, &author.styles);
+        let display = |id| map.style_for(find_by_id(&document, id)).unwrap().display;
+        assert_eq!(display("a"), Display::None);
+        assert_eq!(display("b"), Display::None);
+        assert_eq!(display("shown"), Display::Flex);
+        assert_eq!(display("aria"), Display::Inline);
+        assert_eq!(display("token"), Display::None);
+        assert_eq!(display("editable"), Display::Block);
+    }
+
+    #[test]
+    fn inset_calculations_use_substituted_tokens_and_local_font_metrics() {
+        let document = parse_document(
+            "<style>nav { position:absolute; --offset:20em; top:calc(var(--offset)*-1);
+                font-size:12px; left:calc(1rem - 1em); bottom:8px; bottom:calc(1px / 0);
+                right:calc(1em + 2 * 3px) }</style><nav id='links'>Jump</nav>",
+        );
+        let author = collect_author_styles(&document);
+        let map = compute_styles(&document, &author.styles);
+        let edges = map.style_for(find_by_id(&document, "links")).unwrap().inset;
+        assert_eq!(edges.top, Some(LengthPercentage::Px(-240.0)));
+        assert_eq!(edges.left, Some(LengthPercentage::Px(4.0)));
+        assert_eq!(edges.bottom, Some(LengthPercentage::Px(8.0)));
+        assert_eq!(edges.right, Some(LengthPercentage::Px(18.0)));
     }
 
     #[test]

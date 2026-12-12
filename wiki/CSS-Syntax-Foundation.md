@@ -1,5 +1,13 @@
 # CSS Syntax Foundation
 
+## Hidden content and keyboard navigation (12 December 2026)
+
+HTML `hidden` supplies a default of `display:none` before the author cascade. An explicit display rule can reveal a normal element. A hidden input stays boxless. The `aria-hidden` attribute alone does not suppress painting. See the [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#hidden-elements) for the full model.
+
+An offscreen skip link can use `top:calc(var(--offset)*-1)` and return when its focus style changes. The engine resolves variables first. For the physical offset properties, em uses the element font and rem uses the initial 16px baseline. Percentage mixtures and general CSS math remain unsupported.
+
+Native Tab and text editing use computed visibility. The JavaScript focus path still checks the raw hidden attribute. Hidden-until-found content currently uses the ordinary hidden fallback without reveal on find or fragment navigation. Special embed sizing is not implemented.
+
 ## CSS variable inheritance (12 December 2026)
 
 A child or generated pseudo normally reads the same immutable variable map as its parent or host. A local override gets a separate map. Values already computed on the parent stay resolved even when a child changes a variable they referenced. The cycle detector and value limits apply when the engine builds a new map. The cache lasts for one style computation. See the [memory measurements](../docs/REAL_WEB_BASELINE.md).
@@ -10,7 +18,7 @@ Open the [responsive example](../examples/css/media-queries.html) and resize the
 
 - Width and height support exact, min/max and comparison forms such as `(width<=767.98px)` and `(32em <= width < 48rem)`. Square viewports are portrait.
 - The [media query length rules](https://www.w3.org/TR/mediaqueries-4/#units) use the initial font size. In OPBrowser `48rem` and `48em` both equal 768px even if the page changes the root font.
-- Lengths in media queries can use `calc()` with px, em, rem, parentheses, sums, differences and multiplication or division by numbers. Limits are 512 tokens and 16 nested levels inside a calculation. Ordinary CSS declarations do not gain math support from this evaluator.
+- Lengths in media queries can use `calc()` with px, em, rem, parentheses, sums, differences and multiplication or division by numbers. Limits are 512 tokens and 16 nested levels inside a calculation. The physical offset longhands also accept calculated lengths.
 - Screen, all, print, only, not, comma lists, and grouped conditions using and/or are supported. Query nesting is limited to 32 levels. Unsupported conditions are skipped with a fixed diagnostic.
 - The current desktop defaults are light colors, a fine pointer with hover, no forced colors and no motion preference. The renderer uses one output pixel per CSS pixel, equivalent to [96dpi](https://www.w3.org/TR/css-values-4/#resolution). No OS preference probing, JavaScript media listeners or live device changes are implemented.
 

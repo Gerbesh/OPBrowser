@@ -1,5 +1,11 @@
 # CSS Block Box Model
 
+## Intrinsic navigation width (12 December 2026)
+
+The [responsive navigation example](../examples/css/media-queries.html) uses an automatic row width with a 28px gap. At 768 CSS pixels all three labels should fit. Resize down to 767px to switch to the compact header.
+
+The row measures children with their own text styles and includes padding, borders and gaps. A single-child block between the row and a padded link or button preserves the inner width. Wrapping rows can shrink below the full row width. Mixed text and boxes, complex percentages, and wrapping columns that depend on height remain approximate.
+
 ## Flex rows and columns (12 December 2026)
 
 Use `display:flex` or `display:inline-flex` with `flex-direction:row`, `row-reverse`, `column` or `column-reverse`. The [offline example](../examples/css/flex-columns.html) shows an automatic top margin, reversed placement and wrapping into a second column.

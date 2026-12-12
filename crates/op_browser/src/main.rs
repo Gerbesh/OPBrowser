@@ -871,6 +871,34 @@ mod overflow_tests {
     }
 
     #[test]
+    fn offscreen_skip_link_returns_on_focus_and_hides_on_blur() {
+        let mut engine = Engine::new();
+        let initial = engine.set_html_page(
+            "<style>body{margin:0} nav{--lift:20em;position:absolute;left:0;top:calc(var(--lift)*-1);width:240px}\
+             nav a{position:absolute;left:0;width:180px;height:40px;background:#156a66}\
+             nav a:focus-within{top:calc(var(--lift) + 2px)}\
+             #next{display:block;margin-top:100px}</style>\
+             <body><div hidden><a href='#other'>Hidden</a></div>\
+             <nav><a href='#next'>Skip ahead</a></nav><a id='next' href='#other'>Next</a></body>",
+            480,
+            240,
+        );
+        let visible = |page: &op_paint::DisplayList| {
+            let pixels = op_platform_win::render_display_list_to_bgra(page, 480, 240).unwrap();
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == [0x66, 0x6a, 0x15])
+        };
+        assert!(!visible(&initial));
+        let focused = engine.focus_next(false, 480, 240).unwrap();
+        assert!(visible(&focused.display_list));
+        let blurred = engine.focus_next(false, 480, 240).unwrap();
+        assert!(!visible(&blurred.display_list));
+    }
+
+    #[test]
     fn fractional_media_breakpoint_repaints_native_pixels_on_resize() {
         let mut engine = Engine::new();
         // Put the narrow rule last so rounding 767.98px up would hide the wide color.

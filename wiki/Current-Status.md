@@ -1,5 +1,9 @@
 # Current Project Status
 
+## Main menu layout and hidden content (12 December 2026)
+
+[Automatic navigation widths](CSS-Box-Model.md) include nested padding and inter-item gaps. [Hidden elements and calculated offsets](CSS-Syntax-Foundation.md) keep session notices and offscreen links out of the initial view. In the [latest comparison](../docs/REAL_WEB_BASELINE.md), GitHub Explore and MDN had distinct main menu labels. MDN breadcrumbs and external-link decorations remain incomplete.
+
 ## CSS memory (12 December 2026)
 
 [Shared variable maps](CSS-Syntax-Foundation.md) reduce allocation on pages with large inherited themes. The [Release comparison](../docs/REAL_WEB_BASELINE.md) measured 56.1 MiB peak working set for GitHub Explore and 39.6 MiB for MDN with the memory change alone. These observations apply to the tested responses.

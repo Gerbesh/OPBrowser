@@ -1,9 +1,7 @@
 //! CSS screen media queries shared by at-rules and stylesheet attributes.
 //! Parse directly from CSS tokens so malformed input cannot turn into a match
 //! under negation. Keep unknown syntax distinct from a missing viewport.
-mod calc;
-
-use crate::{Token, TokenKind, computed::INITIAL_FONT_SIZE_PX, tokenize};
+use crate::{Token, TokenKind, calc, computed::INITIAL_FONT_SIZE_PX, tokenize};
 
 type Viewport = Option<(i32, i32)>;
 
@@ -277,7 +275,7 @@ impl<'a> Query<'a> {
     fn measure(&mut self) -> Option<Measure> {
         if matches!(self.peek()?, TokenKind::Function(f) if f.eq_ignore_ascii_case("calc")) {
             let end = crate::parser::find_matching_close_paren(self.tokens, 0)?;
-            let px = calc::length_px(&self.tokens[1..end])?;
+            let px = calc::media_length(&self.tokens[1..end])?;
             self.tokens = &self.tokens[end + 1..];
             return Some(Measure::Length(px));
         }
@@ -288,11 +286,15 @@ impl<'a> Query<'a> {
                 value.is_finite().then_some(Measure::Number(value))
             }
             TokenKind::Dimension { number, unit } => {
-                let scale = match unit.to_ascii_lowercase().as_str() {
-                    "dpi" => 1.0 / 96.0,
-                    "dpcm" => 2.54 / 96.0,
-                    "dppx" | "x" => 1.0,
-                    _ => return length(token).map(Measure::Length),
+                let scale = if unit.eq_ignore_ascii_case("dpi") {
+                    1.0 / 96.0
+                } else if unit.eq_ignore_ascii_case("dpcm") {
+                    2.54 / 96.0
+                } else if unit.eq_ignore_ascii_case("dppx") || unit.eq_ignore_ascii_case("x") {
+                    1.0
+                } else {
+                    return calc::dimension_px(number, unit, INITIAL_FONT_SIZE_PX)
+                        .map(Measure::Length);
                 };
                 let dppx = number.parse::<f64>().ok()? * scale;
                 dppx.is_finite().then_some(Measure::Resolution(dppx))
@@ -371,22 +373,6 @@ impl Comparison {
             Self::Equal => Self::Equal,
         }
     }
-}
-
-fn length(token: &TokenKind) -> Option<f64> {
-    let px = match token {
-        TokenKind::Dimension { number, unit } => {
-            // Media queries use initial font metrics, independent of the page cascade.
-            let scale = match unit.to_ascii_lowercase().as_str() {
-                "px" => 1.0,
-                "em" | "rem" => f64::from(INITIAL_FONT_SIZE_PX),
-                _ => return None,
-            };
-            number.parse::<f64>().ok()? * scale
-        }
-        _ => return None,
-    };
-    px.is_finite().then_some(px)
 }
 
 // OPBrowser's current screen profile is a light desktop with a mouse.
