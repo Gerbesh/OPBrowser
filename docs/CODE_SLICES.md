@@ -1,5 +1,13 @@
 # OPBrowser Code Slices
 
+## S149 - Document timing at parser script execution
+
+1. Sample monotonic and wall clocks just before loading. Observe the final WinHTTP response headers and completion of the document read, before HTML decoding.
+2. Pass the observations with the navigation clock to the first parser script. Compute each timestamp by adding monotonic elapsed time to the epoch origin and rounding down to milliseconds.
+3. Expose read-only `navigationStart`, `responseStart` and `responseEnd` on `performance.timing`. Keep response fields zero for pages without HTTP measurements. Check a fresh clock on reload, separately delayed headers and body, and local documents.
+
+This subset lacks exact first-byte timing, resource entries and other navigation milestones.
+
 ## S148 - Article feeds and collapsed filters
 
 1. Walk up to 64 eligible stylesheet links, resolving URLs in source order. Charge up to 48 distinct attempts. Retain up to 2 MiB of unique decoded text and separately bound cached copies to 2 MiB.

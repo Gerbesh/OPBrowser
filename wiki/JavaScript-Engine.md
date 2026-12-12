@@ -1,8 +1,20 @@
 # JavaScript Engine
 
+## Document timestamps (12 December 2026)
+
+Page scripts can read three values in `performance.timing`. The values are integer milliseconds since the Unix epoch.
+
+| Property | Observation |
+| --- | --- |
+| `navigationStart` | Start of the page clock, equal to `Math.floor(performance.timeOrigin)` |
+| `responseStart` | WinHTTP received the final document response headers. This approximates the first byte. |
+| `responseEnd` | The document body read finished, before HTML decoding. |
+
+The properties are read-only. File, data and in-memory pages report zero for both response fields. The [navigation test](../crates/op_engine/src/lib.rs) uses a local HTTP server with separate header and body delays. Subresource timing and other navigation milestones remain open.
+
 ## Loaded-document performance clock (14 November 2026)
 
-For loaded documents, the engine captures a wall/monotonic clock pair immediately before loading and passes it to the page VM. `performance.now()` therefore includes fetch time and stays monotonic; `timeOrigin` is the paired epoch value. Reload creates a fresh pair. In-memory pages retain a runtime-creation origin. Full navigation timing, including `responseStart`, remains unimplemented.
+For loaded documents, the engine captures a wall/monotonic clock pair immediately before loading and passes it to the page VM. `performance.now()` therefore includes fetch time and stays monotonic; `timeOrigin` is the paired epoch value. Reload creates a fresh pair. In-memory pages retain a runtime-creation origin. See the document timestamps above for the available network measurements.
 
 
 ## Array.prototype.sort: bounded native subset (14 November 2026)

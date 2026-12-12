@@ -406,6 +406,13 @@ pub(super) fn collect_at_idle(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PageTiming {
+    pub origin: Instant,
+    pub wall_origin: SystemTime,
+    pub response: Option<op_net::HttpResponseTiming>,
+}
+
 /// Execute blocking scripts at tree-builder pauses. External async/defer
 /// scripts fetch on bounded scoped workers; completions are handled at
 /// subsequent parser script boundaries or after DOM construction.
@@ -414,7 +421,7 @@ pub(crate) fn parse_and_execute(
     html: &str,
     network: Option<&NetworkContext>,
     page_base: Option<&str>,
-    time_origin: Option<(Instant, SystemTime)>,
+    timing: Option<PageTiming>,
 ) -> (Document, ScriptReport, Option<JsRuntime>, Vec<String>) {
     let mut runner = ParserScriptRunner {
         runtime: None,
@@ -426,7 +433,7 @@ pub(crate) fn parse_and_execute(
         started: Instant::now(),
         network,
         page_base,
-        time_origin,
+        timing,
         next_request: 0,
         deferred_order: Vec::new(),
         deferred_ready: HashMap::new(),
@@ -604,7 +611,7 @@ struct ParserScriptRunner<'a> {
     started: Instant,
     network: Option<&'a NetworkContext>,
     page_base: Option<&'a str>,
-    time_origin: Option<(Instant, SystemTime)>,
+    timing: Option<PageTiming>,
     next_request: usize,
     deferred_order: Vec<usize>,
     deferred_ready: HashMap<usize, Result<String, op_net::LoadError>>,
@@ -852,12 +859,19 @@ impl ParserScriptRunner<'_> {
         if let Some(runtime) = self.runtime.as_mut() {
             runtime.refresh_dom_snapshot(elements);
         } else {
-            let mut runtime = if let Some((origin, wall_origin)) = self.time_origin {
-                JsRuntime::with_instruction_budget_and_time_origin(
+            let mut runtime = if let Some(timing) = self.timing {
+                let mut vm = JsRuntime::with_instruction_budget_and_time_origin(
                     JS_INSTRUCTION_BUDGET,
-                    origin,
-                    wall_origin,
-                )
+                    timing.origin,
+                    timing.wall_origin,
+                );
+                if let Some(response) = timing.response {
+                    vm.set_document_response_timing(
+                        response.headers_received,
+                        response.body_finished,
+                    );
+                }
+                vm
             } else {
                 JsRuntime::with_instruction_budget(JS_INSTRUCTION_BUDGET)
             };

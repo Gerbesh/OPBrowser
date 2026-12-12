@@ -2,6 +2,22 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S149",
+      "title": "Navigation clocks from document loading to JavaScript",
+      "status": "Read-only timestamps, delayed HTTP response, reload and local pages tested",
+      "steps": [
+        {"path": "crates/op_net/src/http.rs", "symbol": "fn load_with_headers"},
+        {"path": "crates/op_net/src/lib.rs", "symbol": "struct HttpResponseTiming"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn prepare_source"},
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "struct PageTiming"},
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn evaluate_code"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn set_document_response_timing"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn install_navigation_timing"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn performance_clock_includes_document_fetch_and_resets_on_navigation"}
+      ],
+      "limitation": "responseStart uses the WinHTTP header observation. Response times are zero when unavailable."
+    },
+    {
       "id": "S148",
       "title": "Article feed columns and clipping inside atomic boxes",
       "status": "Late CSS, floated columns, collapsed filters, nested clips and scrolling tested",

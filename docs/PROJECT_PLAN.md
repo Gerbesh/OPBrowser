@@ -1,5 +1,9 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Document response timing
+
+Page scripts can read `performance.timing.navigationStart`, `responseStart` and `responseEnd`. The latter two use receipt of the final document headers and completion of the body read. WinHTTP does not supply the exact first-byte instant here. The [live retest](REAL_WEB_BASELINE.md) found one fewer YouTube script failure and no visible video feed. Continue with the remaining script errors and the limits that affect client startup. Reddit refused both public URLs before rendering.
+
 ## 12 December 2026 - Article feeds in flex containers
 
 A flex item now includes its floating columns when computing the height of its contents. Percentage columns use the containing block width. Collapsed filters inside nested flex and inline boxes keep their clips when the boxes move. This restores the Pikabu feed and prevents hidden filter labels from covering Habr articles.

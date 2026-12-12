@@ -745,6 +745,8 @@ pub struct JsRuntime {
     global_object: ObjectId,
     performance_origin: Instant,
     performance_time_origin_ms: f64,
+    response_start_ms: f64,
+    response_end_ms: f64,
     instruction_budget: usize,
     object_budget: usize,
     environment_budget: usize,
@@ -913,6 +915,8 @@ impl Default for JsRuntime {
             global_object,
             performance_origin,
             performance_time_origin_ms,
+            response_start_ms: 0.0,
+            response_end_ms: 0.0,
             instruction_budget: DEFAULT_INSTRUCTION_BUDGET,
             object_budget: DEFAULT_OBJECT_BUDGET,
             environment_budget: DEFAULT_ENVIRONMENT_BUDGET,
@@ -1312,6 +1316,61 @@ impl JsRuntime {
         }
     }
 
+    /// Supply the document transport's header and EOF observations before
+    /// installing the DOM. File, data and in-memory pages retain zeroes.
+    pub fn set_document_response_timing(
+        &mut self,
+        headers_received: Instant,
+        body_finished: Instant,
+    ) {
+        if headers_received < self.performance_origin || body_finished < headers_received {
+            return;
+        }
+        let timestamp = |instant: Instant| {
+            let elapsed = instant.duration_since(self.performance_origin);
+            (self.performance_time_origin_ms + elapsed.as_secs_f64() * 1000.0).floor()
+        };
+        self.response_start_ms = timestamp(headers_received);
+        self.response_end_ms = timestamp(body_finished);
+    }
+
+    fn install_navigation_timing(&mut self, performance: ObjectId) -> Result<(), JsError> {
+        let timing = self.allocate_object(
+            ObjectKind::Ordinary,
+            Some(self.object_prototype),
+            HashMap::from([
+                (
+                    "navigationStart".into(),
+                    JsValue::Number(self.performance_time_origin_ms.floor()),
+                ),
+                (
+                    "responseStart".into(),
+                    JsValue::Number(self.response_start_ms),
+                ),
+                ("responseEnd".into(), JsValue::Number(self.response_end_ms)),
+            ]),
+        )?;
+        self.object_mut(performance)?
+            .properties
+            .insert("timing".into(), JsValue::Object(timing));
+        for (id, name) in [
+            (performance, "timing"),
+            (timing, "navigationStart"),
+            (timing, "responseStart"),
+            (timing, "responseEnd"),
+        ] {
+            self.set_property_attributes(
+                id,
+                PropertyKey::Name(name.into()),
+                PropertyAttributes {
+                    writable: false,
+                    ..Default::default()
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Expose the loaded HTTP(S) page URL without simulating navigation.
     pub fn set_page_location(&mut self, page_url: Option<&str>) -> Result<(), JsError> {
         let href = page_url
@@ -1621,6 +1680,7 @@ impl JsRuntime {
                 ),
             ]),
         )?;
+        self.install_navigation_timing(performance)?;
         self.install_global_binding(
             "performance",
             JsValue::Object(performance),
@@ -14439,6 +14499,32 @@ mod tests {
     }
 
     #[test]
+    fn navigation_timing_uses_the_page_clock_and_read_only_integer_milliseconds() {
+        let origin = Instant::now();
+        let mut vm = JsRuntime::with_instruction_budget_and_time_origin(
+            DEFAULT_INSTRUCTION_BUDGET,
+            origin,
+            UNIX_EPOCH + Duration::from_micros(1_000_750),
+        );
+        vm.set_document_response_timing(
+            origin + Duration::from_micros(1_500),
+            origin + Duration::from_micros(5_750),
+        );
+        vm.install_dom_snapshot(Vec::<DomElementSnapshot>::new())
+            .unwrap();
+        assert_eq!(
+            vm.eval_script(
+                "var timing = performance.timing; performance.timing = null;\
+                 timing.navigationStart = 0; timing.responseStart = 0; timing.responseEnd = 0;\
+                 timing === window.performance.timing && timing.navigationStart === 1000 &&\
+                 timing.responseStart === 1002 && timing.responseEnd === 1006"
+            )
+            .unwrap(),
+            JsValue::Boolean(true)
+        );
+    }
+
+    #[test]
     fn real_web_performance_now_is_monotonic_and_has_a_stable_time_origin() {
         let mut vm = JsRuntime::new();
         vm.install_dom_snapshot(Vec::<DomElementSnapshot>::new())
@@ -14448,6 +14534,8 @@ mod tests {
                 "typeof performance === 'object' && window.performance === performance && \
                  typeof performance.now === 'function' && performance.now.length === 0 && \
                  performance.timeOrigin > 1600000000000 && \
+                 performance.timing.navigationStart === Math.floor(performance.timeOrigin) && \
+                 performance.timing.responseStart === 0 && performance.timing.responseEnd === 0 && \
                  performance.now() >= 0 && performance.now() < 60000"
             )
             .unwrap(),

@@ -20,6 +20,7 @@ pub use stylesheets::resolve_stylesheet_source;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
@@ -34,6 +35,15 @@ pub struct LoadedDocument {
     pub mime_type: String,
     pub text: String,
     pub source_kind: SourceKind,
+    pub http_timing: Option<HttpResponseTiming>,
+}
+
+/// Monotonic observations for the final successful HTTP document response.
+/// Header availability is later than the arrival of the first wire byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpResponseTiming {
+    pub headers_received: Instant,
+    pub body_finished: Instant,
 }
 
 /// Bounded basic HTTP response for the first fetch() implementation.
@@ -376,6 +386,7 @@ fn load_file_path(path: PathBuf) -> Result<LoadedDocument, LoadError> {
         mime_type: mime_for_path(&path).to_owned(),
         text,
         source_kind: SourceKind::File,
+        http_timing: None,
     })
 }
 
@@ -429,6 +440,7 @@ fn load_data_url(source: &str) -> Result<LoadedDocument, LoadError> {
         mime_type: "text/html".into(),
         text,
         source_kind: SourceKind::DataUrl,
+        http_timing: None,
     })
 }
 
@@ -593,6 +605,7 @@ mod tests {
             load_document("data:text/html;charset=utf-8,%3Ch1%3EOPBrowser%3C%2Fh1%3E").unwrap();
 
         assert_eq!(loaded.source_kind, SourceKind::DataUrl);
+        assert_eq!(loaded.http_timing, None);
         assert_eq!(loaded.mime_type, "text/html");
         assert_eq!(loaded.text, "<h1>OPBrowser</h1>");
     }
@@ -638,6 +651,7 @@ mod tests {
         fs::remove_file(&path).unwrap();
 
         assert_eq!(loaded.source_kind, SourceKind::File);
+        assert_eq!(loaded.http_timing, None);
         assert_eq!(loaded.mime_type, "text/html");
         assert_eq!(loaded.text, "<p>local file</p>");
     }

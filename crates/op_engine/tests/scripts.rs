@@ -3764,6 +3764,9 @@ fn g3_real_http_navigation_discards_old_fetch_reply_when_request_ids_repeat() {
                 let old_request_tx = old_request_tx.clone();
                 let old_replied_tx = old_replied_tx.clone();
                 move || {
+                    // Windows can inherit the listener's nonblocking mode.
+                    // Wait for the request bytes within the read timeout.
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
                     let mut data = [0_u8; 8192];
                     let size = stream.read(&mut data).unwrap();

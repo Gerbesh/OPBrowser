@@ -1,5 +1,14 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - YouTube and Reddit retest
+
+The same 1280 by 720 comparison against `ad766ed` used the public home page for YouTube and `/r/programming/` for Reddit. Both probes settled for up to 1300 ms after a successful navigation.
+
+- YouTube returned 472 connected nodes and 131 paint commands in both runs. Initial script counts changed from 13 executed, 3 failed and 27 skipped to 14 executed, 2 failed and 27 skipped. The missing timing access cleared. A non-callable value and a null or undefined property access remain. The viewport still shows gray placeholders without titles or thumbnails. Playback was not tested.
+- Reddit returned HTTP 403 for both the community URL and a separate home page request in the control and the updated build. The engine did not get a renderable document. There is no Reddit screenshot.
+
+Script count, size and origin restrictions were unchanged. No surrogate page or replacement content was used.
+
 ## 12 December 2026 - Pikabu and Habr article feeds
 
 Compared the original Release probe at `ad766ed` with the updated build. The five-site run used fresh processes at 1280 by 720, two workers, a 65 second timeout and 1300 ms settling. The observations concern the first screen. Public feeds changed between requests.

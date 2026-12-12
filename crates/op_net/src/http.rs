@@ -145,6 +145,7 @@ fn decode_document(
         mime_type: mime,
         text,
         source_kind: SourceKind::Http,
+        http_timing: None,
     })
 }
 
@@ -153,7 +154,10 @@ pub(crate) fn load(source: &str) -> Result<LoadedDocument, LoadError> {
     #[cfg(windows)]
     {
         let response = windows::load(url, ResourceKind::Document, MAX_DOCUMENT_BYTES)?;
-        decode_document(response.address, &response.content_type, response.bytes)
+        let mut document =
+            decode_document(response.address, &response.content_type, response.bytes)?;
+        document.http_timing = response.document_timing;
+        Ok(document)
     }
     #[cfg(not(windows))]
     {
@@ -409,6 +413,7 @@ mod windows {
 
     pub(super) struct Response {
         pub(super) address: String,
+        pub(super) document_timing: Option<crate::HttpResponseTiming>,
         pub(super) content_type: String,
         pub(super) bytes: Vec<u8>,
         pub(super) status: u32,
@@ -525,6 +530,9 @@ mod windows {
             unsafe { WinHttpReceiveResponse(request.0, null_mut()) },
             "receive response",
         )?;
+        // WinHTTP has delivered the final response headers at this point.
+        // Measure before querying metadata or waiting for the response body.
+        let headers_received = (resource == ResourceKind::Document).then(Instant::now);
         let mut status: u32 = 0;
         let mut length = 4;
         check(
@@ -605,6 +613,10 @@ mod windows {
         }
         Ok(Response {
             address,
+            document_timing: headers_received.map(|headers_received| crate::HttpResponseTiming {
+                headers_received,
+                body_finished: Instant::now(),
+            }),
             content_type,
             bytes,
             status,
@@ -891,7 +903,12 @@ mod tests {
             "Content-Type: text/html; charset=UTF-8\r\n",
             "<h1>Привет</h1>".as_bytes(),
         )]);
+        let started = std::time::Instant::now();
         let loaded = load(&format!("{address}/page?x=1#fragment")).unwrap();
+        let timing = loaded.http_timing.unwrap();
+        assert!(started <= timing.headers_received);
+        assert!(timing.headers_received <= timing.body_finished);
+        assert!(timing.body_finished <= std::time::Instant::now());
         assert_eq!(loaded.text, "<h1>Привет</h1>");
         assert_eq!(loaded.source_kind, SourceKind::Http);
         assert_eq!(loaded.address, format!("{address}/page?x=1"));

@@ -4224,3 +4224,9 @@ This file is append-only project history.
 - Pikabu's floating columns extended beyond the measured height of a flex item. Give the item its own formatting context. Resolve explicit percentages against the containing block, accommodate half-pixel rounding and move a float down if the remaining width is insufficient.
 - Habr served its base theme late in a list of small stylesheets. Allow 48 distinct requests across 64 eligible links, retain the existing unique text and time limits and cap duplicate copies separately. Carry overflow scopes, scrollports and hit ranges through atomic placement so the newly styled closed filters cannot cover articles.
 - Verified formatting, strict Clippy, 1207 workspace tests and startup on an isolated source snapshot. The [live report](REAL_WEB_BASELINE.md) summarizes the screenshots inspected locally, the cost of the extra CSS and remaining gaps.
+
+## 2026-12-12 - Expose measured document response times
+
+- A YouTube script read an unavailable timing object. Record the final WinHTTP header and end-of-body observations, pass them to the parser and expose read-only epoch millisecond values with the existing navigation clock. Local pages keep zero response values. No request or script budgets changed.
+- Tested the integer conversion, distinct HTTP delays, reload and local pages. A Windows test server inherited nonblocking mode and intermittently read before bytes arrived. Restore blocking mode on that accepted socket so the existing read timeout applies. Formatting, strict Clippy, 1209 workspace tests and startup passed on the isolated revision.
+- The [public retest](REAL_WEB_BASELINE.md) improved YouTube from three script errors to two. The video placeholders remain empty. Reddit returned HTTP 403 before rendering on both URLs.

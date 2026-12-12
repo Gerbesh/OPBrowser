@@ -3012,13 +3012,18 @@ impl Engine {
         viewport_width: i32,
         viewport_height: i32,
     ) -> Result<PreparedDocument, LoadError> {
-        let time_origin = (Instant::now(), SystemTime::now());
+        let origin = Instant::now();
+        let wall_origin = SystemTime::now();
         let loaded: LoadedDocument = self.network.load_document(source)?;
         let (document, script_report, runtime, diagnostics) = scripts::parse_and_execute(
             &loaded.text,
             Some(&self.network),
             Some(&loaded.address),
-            Some(time_origin),
+            Some(scripts::PageTiming {
+                origin,
+                wall_origin,
+                response: loaded.http_timing,
+            }),
         );
         let linked_stylesheets = styles::load(&self.network, &document, &loaded.address);
         let mut style_collection = collect_author_styles_with_linked_at_viewport(
@@ -10267,6 +10272,21 @@ mod tests {
     }
 
     #[test]
+    fn navigation_timing_has_no_http_response_for_data_or_in_memory_pages() {
+        let mut engine = Engine::new();
+        let html = "<p id='state'>pending</p><script>\
+                    var timing = performance.timing;\
+                    if (timing.navigationStart > 0 && timing.responseStart === 0 && timing.responseEnd === 0)\
+                      document.getElementById('state').textContent = 'local';</script>";
+        let memory = engine.set_html_page(html, 400, 300);
+        assert!(contains_text(&memory, "local"));
+        let data = engine
+            .navigate(&format!("data:text/html,{html}"), 400, 300)
+            .unwrap();
+        assert!(contains_text(&data.display_list, "local"));
+    }
+
+    #[test]
     #[cfg(windows)]
     fn performance_clock_includes_document_fetch_and_resets_on_navigation() {
         use std::io::{Read, Write};
@@ -10284,8 +10304,13 @@ mod tests {
                 let mut buffer = [0; 4096];
                 assert!(stream.read(&mut buffer).unwrap() > 0);
                 std::thread::sleep(Duration::from_millis(120));
-                let body = "<script>var observed=performance.now();var origin=performance.timeOrigin;</script><p>ok</p>";
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let body = "<script>var observed=performance.now();var origin=performance.timeOrigin;\
+                            var nav=performance.timing.navigationStart;\
+                            var headers=performance.timing.responseStart;\
+                            var finished=performance.timing.responseEnd;</script><p>ok</p>";
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                stream.write_all(body.as_bytes()).unwrap();
             }
         });
         let before = SystemTime::now()
@@ -10295,6 +10320,20 @@ mod tests {
             * 1000.0;
         let mut engine = Engine::new();
         engine.navigate(&address, 400, 300).unwrap();
+        let check_timing = |vm: &mut op_js::JsRuntime| {
+            let [nav, headers, finished, origin, observed] =
+                ["nav", "headers", "finished", "origin", "observed"].map(|name| {
+                    let op_js::JsValue::Number(n) = vm.eval_script(name).unwrap() else {
+                        panic!("missing navigation timestamp {name}");
+                    };
+                    n
+                });
+            assert_eq!(nav, origin.floor());
+            assert!(headers >= nav + 100.0, "missing header delay");
+            assert!(finished >= headers + 50.0, "missing body delay");
+            assert!(finished <= origin + observed);
+            origin
+        };
         let vm = engine
             .active_document
             .as_mut()
@@ -10302,17 +10341,8 @@ mod tests {
             .runtime
             .as_mut()
             .unwrap();
-        let op_js::JsValue::Number(first_origin) = vm.eval_script("origin").unwrap() else {
-            panic!("missing origin")
-        };
-        let op_js::JsValue::Number(first_elapsed) = vm.eval_script("observed").unwrap() else {
-            panic!("missing elapsed time")
-        };
+        let first_origin = check_timing(vm);
         assert!(first_origin >= before - 10.0);
-        assert!(
-            first_elapsed >= 100.0,
-            "fetch delay absent: {first_elapsed}"
-        );
         engine.reload(400, 300).unwrap().unwrap();
         let vm = engine
             .active_document
@@ -10321,14 +10351,8 @@ mod tests {
             .runtime
             .as_mut()
             .unwrap();
-        let op_js::JsValue::Number(second_origin) = vm.eval_script("origin").unwrap() else {
-            panic!("missing origin")
-        };
-        let op_js::JsValue::Number(second_elapsed) = vm.eval_script("observed").unwrap() else {
-            panic!("missing elapsed time")
-        };
+        let second_origin = check_timing(vm);
         assert!(second_origin > first_origin);
-        assert!(second_elapsed >= 100.0);
         server.join().unwrap();
     }
 

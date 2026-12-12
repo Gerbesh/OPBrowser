@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Network timing for page scripts
+
+- `op_net::HttpResponseTiming` holds monotonic instants observed at the final response headers and end of body. Only HTTP document loads populate `LoadedDocument::http_timing`.
+- `Engine::prepare_source` passes the paired navigation clocks and optional response through `scripts::PageTiming`. The parser supplies these to the page runtime before the initial DOM snapshot.
+- `JsRuntime::set_document_response_timing` computes integer epoch milliseconds against that same clock pair. `install_navigation_timing` exposes the three read-only values under `performance.timing`. No new dependencies or requests.
+
 ## 12 December 2026 - Feed layout and overflow
 
 - `op_engine::styles::load_with_text_budget` tracks eligible link nodes, distinct attempts and retained duplicates separately. Cached links remain eligible after the request limit. The stylesheet base and cascade order stay attached to each link.
