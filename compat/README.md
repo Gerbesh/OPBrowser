@@ -9,7 +9,7 @@ only together with the manifest version and the pinned upstream revision.
 - upstream revision: `c8c798898646638cd0c24879f8e0374e847e7d74`;
 - source scope: `test/language/**/*.js`;
 - sample: 2,000 deterministic evenly spaced paths;
-- module tests found in the sample are skipped because the current parser probe is script-only;
+- script and module goals, including module dependencies, are checked independently;
 - score: positive scripts accepted plus negative parse-error tests rejected as expected.
 
 This is a parser metric, not a JavaScript runtime or full ECMAScript conformance percentage.
@@ -65,12 +65,10 @@ version instead of silently redefining v1.
 - This is a small deliberately narrow arithmetic/equality executable
   sample, NOT full Test262 runtime coverage. It is separate from the
   independent 2000-case parse-expectation manifest and static WPT.
-- Uses a fresh original JsRuntime per test, a minimal self-hosted
-  Test262Error/assert/$ERROR/assorted assertions bootstrap and metadata
-  checks. Unsupported includes, modules, async, onlyStrict and
-  parse-negative cases are SKIP, never PASS. All other failed parses,
-  runtime assertions or wrong expected errors are FAIL. Negative
-  runtime tests must throw the expected error type.
+- A fresh OPBrowser VM runs the pinned upstream assertion files and includes
+  from the sibling harness directory. The probe checks parse and runtime
+  negative phases separately. Async tests require one successful $DONE.
+  The pinned suites now require zero failures and zero skips.
 - Manifest and observed git checkout revision must match; a copied
   tree without git metadata is reported as unverified in JSON.
 - tools/compatibility.ps1 -RuntimeOnly runs this narrow runtime sample
@@ -85,9 +83,8 @@ version instead of silently redefining v1.
   before running. The 9 October 2026 M4.16 baseline after the new
   standard primitive builtins is 59/91 = 64.84%, with 32 FAIL and
   0 SKIP. Earlier baseline before the builtins was 18/91 = 19.78%.
-- Scope caveats: classic non-strict scripts only, subset of Test262
-  harness helpers, no includes such as propertyHelper or agent,
-  no automatic strict-mode variant, no host APIs.
+- December retest passed 91/91. The probe runs one mode per file. It
+  does not run module execution tests or provide agents and browser APIs.
 
 ## Test262 runtime v2 (M4.18): broad deterministic 25-family sample
 
@@ -102,9 +99,9 @@ version instead of silently redefining v1.
 - Reproduce selection from the pinned Git checkout:
     py -3 tools/build_test262_runtime_v2.py --root <Test262/test> --output compat/test262-runtime-v2.txt --check
   The published manifest is frozen; do not regenerate it to change score.
-- Runner retains its classic sloppy-script scope and unsupported-test
-  classification. Pass percentages use attempted cases; skip counts are
-  always displayed separately, never counted as passes.
+- December retest passed 289/289, including 26 expected errors. The
+  extended and small runtime selections use the same runner. The M4
+  totals below describe earlier measurements.
 - M4.18 initial 39/179 (21.79%) after M4.17, final 65/179 (36.31%):
   all 289 listed cases retained, 110 SKIP and 114 FAIL. Typical gaps:
   Date, Symbol, eval, Function, modern syntax, property descriptors,

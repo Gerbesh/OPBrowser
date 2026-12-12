@@ -76,8 +76,10 @@ To isolate a later test, create a temporary one-row manifest and run the same co
 ### Test262 parser v1
 
 The v1 manifest contains 2,000 deterministic paths sampled across `test/language/**/*.js` at
-Test262 revision `c8c798898646638cd0c24879f8e0374e847e7d74`. Module tests encountered in
-that sample are skipped because the current probe parses classic scripts only.
+Test262 revision `c8c798898646638cd0c24879f8e0374e847e7d74`. The current parser checks
+all entries, including 25 module inputs. It uses the declared goal and strictness.
+For unflagged dependency fixtures it also recognizes static imports, exports and
+top-level await. This is a goal selection heuristic for the pinned corpus.
 
 A test passes when a positive script is accepted or a Test262 negative parse test is rejected
 during the expected parse phase. Runtime behavior, harness semantics, built-ins and module
@@ -97,9 +99,24 @@ Measured progress on the unchanged v1 manifest:
 - function/call/return parser pass: 504/1983, **25.42%**;
 - broader control/update/exception parser pass: 508/1983, **25.62%**;
 - this/new constructor parser pass: 523/1983, **26.37%**;
-- current result: 523 passed, 1,460 failed expectations, 17 module tests skipped.
+- 12 December, with module goals and strict directives enabled, **2,000/2,000** passed. This includes 1,639 accepted sources and 361 expected syntax errors.
 
-This must never be described as "26.37% JavaScript support" or full ECMAScript conformance.
+### Test262 runtime selections on 12 December 2026
+
+Use a Git checkout with both `test/` and `harness/` at the pinned revision.
+
+    ./tools/compatibility.ps1 -ExternalOnly -Test262Path target/compat-test262/test
+
+The two independent samples passed **91/91** and **289/289**, with zero skips.
+The second comprises 263 positives, 25 expected parse failures and one expected
+runtime failure. Each file gets a fresh VM. The runner compiles the original
+helpers once and runs them in that VM. It honors onlyStrict, raw and async flags
+and checks exactly one successful completion for async tests. It uses one mode per
+file and a five million instruction limit for test cases. Page budgets are unchanged.
+The script verifies the checkout, totals, negative phases and ordered runtime case
+paths. Missing files, errors and skipped entries fail the pinned regression check.
+These counts give no percentage for ECMAScript as a whole. Older milestone results
+below used earlier probes.
 
 ### WPT positioning v1
 

@@ -1,5 +1,10 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Keep all pinned JavaScript selections green
+
+- Completed all 2,000 parse expectations and both runtime selections (91 and 289 files). CI checks for regressions and missing inputs. Keep the manifests frozen and expand with separate samples.
+- Next work includes actual loading of attributed modules, wider suspension support, arbitrary precision integers and running both strictness modes where Test262 requires them. The current [results](COMPATIBILITY.md) measure one mode per file.
+
 ## 12 December 2026 - JavaScript compatibility and module execution
 
 - The [departures board](../examples/js/departures/index.html) now exercises a live module namespace, startup dynamic import, class state, collection iteration and interactive DOM repaint. The [JavaScript guide](../wiki/JavaScript-Engine.md) describes the supported features and limits.

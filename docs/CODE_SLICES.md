@@ -1,5 +1,13 @@
 # OPBrowser Code Slices
 
+## S162 - Bind a call and reuse a tail position
+
+The compiler emits deferred parameter initialization before hoisting the body. A call receives its own environment, uninitialized later parameters and constructor target. A safe recursive return reuses its frame while continuing to charge instructions. [Regression tests](../crates/op_js/tests/compatibility.rs) cover 100,000 calls, captured parameters and runaway recursion.
+
+## S161 - Consume a user iterator across suspension
+
+The VM invokes the iterator method, reads results in order and carries a live iterator into a suspended frame. A return or abrupt exit closes pending iterators. [Iterator tests](../crates/op_js/tests/iteration.rs) exercise getter errors, delegation and disposal.
+
 ## S160 - Suspend, collect and resume a generator
 
 1. The compiler emits yield, delegation and async suspension points in generator bodies. A call allocates the environment and returns an iterator. Its body waits for the first request.

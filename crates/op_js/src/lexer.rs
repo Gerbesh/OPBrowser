@@ -1,4 +1,5 @@
 use crate::JsError;
+mod regexp;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
@@ -11,6 +12,8 @@ pub struct Token {
 pub enum TokenKind {
     Number(f64),
     BigInt(i128),
+    LargeBigInt(String),
+    At,
     String(String),
     Utf16(Vec<u16>),
     RegExp(String, String),
@@ -141,6 +144,9 @@ impl<'a> Lexer<'a> {
 
     fn tokenize(mut self) -> Result<Vec<Token>, JsError> {
         let mut tokens = Vec::new();
+        let mut parens = Vec::new();
+        let mut braces = Vec::new();
+        let mut after_statement = false;
         while self.index < self.bytes.len() {
             if !self
                 .templates
@@ -153,7 +159,34 @@ impl<'a> Lexer<'a> {
                 break;
             }
             let previous = tokens.last().map(|token: &Token| &token.kind);
-            tokens.push(self.next_token(previous)?);
+            let token = self.next_token(if after_statement { None } else { previous })?;
+            after_statement = match token.kind {
+                TokenKind::LeftParen => {
+                    parens.push(statement_header(&tokens));
+                    false
+                }
+                TokenKind::RightParen => parens.pop().unwrap_or(false),
+                TokenKind::LeftBrace => {
+                    braces.push(
+                        after_statement
+                            || matches!(
+                                previous,
+                                None | Some(
+                                    TokenKind::Semicolon
+                                        | TokenKind::LeftBrace
+                                        | TokenKind::Do
+                                        | TokenKind::Else
+                                        | TokenKind::Try
+                                        | TokenKind::Finally
+                                )
+                            ),
+                    );
+                    false
+                }
+                TokenKind::RightBrace => braces.pop().unwrap_or(false),
+                _ => false,
+            };
+            tokens.push(token);
         }
         if !self.templates.is_empty() {
             return Err(JsError::syntax(self.index, "unterminated template literal"));
@@ -348,6 +381,7 @@ impl<'a> Lexer<'a> {
             b'|' => TokenKind::Pipe,
             b'^' => TokenKind::Caret,
             b'~' => TokenKind::Tilde,
+            b'@' => TokenKind::At,
             b'=' if self.take(b'>') => TokenKind::Arrow,
             b'=' if self.take(b'=') => {
                 if self.take(b'=') {
@@ -423,7 +457,13 @@ impl<'a> Lexer<'a> {
         let mut class = false;
         let mut escaped = false;
         while let Some(&byte) = self.bytes.get(self.index) {
-            if matches!(byte, b'\n' | b'\r') {
+            if matches!(byte, b'\n' | b'\r')
+                || (byte == 0xe2
+                    && matches!(
+                        self.bytes.get(self.index..self.index + 3),
+                        Some([0xe2, 0x80, 0xa8 | 0xa9])
+                    ))
+            {
                 return Err(JsError::syntax(start, "line break in regular expression"));
             }
             if escaped {
@@ -446,10 +486,18 @@ impl<'a> Lexer<'a> {
                     {
                         self.index += 1;
                     }
+                    if self.has_identifier_suffix() {
+                        return Err(JsError::syntax(
+                            self.index,
+                            "invalid regular expression flag",
+                        ));
+                    }
                     let flags = self.source[flags_start..self.index].to_owned();
                     let mut seen = std::collections::HashSet::new();
                     for flag in flags.chars() {
-                        if !matches!(flag, 'g' | 'i' | 'm' | 's' | 'u' | 'y') || !seen.insert(flag)
+                        if !matches!(flag, 'd' | 'g' | 'i' | 'm' | 's' | 'u' | 'v' | 'y')
+                            || !seen.insert(flag)
+                            || (seen.contains(&'u') && seen.contains(&'v'))
                         {
                             return Err(JsError::syntax(start, "invalid regular expression flags"));
                         }
@@ -460,6 +508,7 @@ impl<'a> Lexer<'a> {
                             "regular expression source budget exceeded",
                         ));
                     }
+                    regexp::validate(&pattern, &flags, pattern_start)?;
                     return Ok(Token {
                         kind: TokenKind::RegExp(pattern, flags),
                         start,
@@ -521,11 +570,14 @@ impl<'a> Lexer<'a> {
                 return Err(JsError::syntax(start, "invalid BigInt literal"));
             }
             let digits = self.source[digits_start..self.index - 1].replace('_', "");
-            let value = i128::from_str_radix(&digits, radix).map_err(|_| {
-                JsError::execution_limit("BigInt literal exceeds signed 128-bit range")
-            })?;
+            // Syntactic validity is independent of the VM's integer range.
+            // Preserve out-of-range literals verbatim, without a rounded value.
+            let kind = match i128::from_str_radix(&digits, radix) {
+                Ok(value) => TokenKind::BigInt(value),
+                Err(_) => TokenKind::LargeBigInt(self.source[start..self.index].to_owned()),
+            };
             return Ok(Token {
-                kind: TokenKind::BigInt(value),
+                kind,
                 start,
                 end: self.index,
             });
@@ -889,7 +941,21 @@ impl<'a> Lexer<'a> {
                     b'\\' => '\\',
                     b'\'' => '\'',
                     b'"' => '"',
-                    b'0' => '\0',
+                    b'0'..=b'7' => {
+                        // Sloppy script legacy octal escapes. The parser sees
+                        // the full directive prologue and rejects them in
+                        // strict contexts, including preceding directives.
+                        let mut n = escaped - b'0';
+                        for _ in 0..if n <= 3 { 2 } else { 1 } {
+                            let Some(next @ b'0'..=b'7') = self.bytes.get(self.index).copied()
+                            else {
+                                break;
+                            };
+                            n = n * 8 + (next - b'0');
+                            self.index += 1;
+                        }
+                        char::from(n)
+                    }
                     b'x' => self.hex_escape(2, start)?,
                     b'u' => {
                         let point = if self.bytes.get(self.index) == Some(&b'{') {
@@ -936,6 +1002,40 @@ impl<'a> Lexer<'a> {
 
         Err(JsError::syntax(start, "unterminated string literal"))
     }
+}
+
+// A slash after the body of a declaration can start a statement. A slash
+// after a function expression, object literal or ordinary call is division.
+fn statement_header(tokens: &[Token]) -> bool {
+    let mut before = tokens.iter().rev().map(|t| &t.kind).peekable();
+    if matches!(
+        before.peek(),
+        Some(
+            TokenKind::If
+                | TokenKind::While
+                | TokenKind::For
+                | TokenKind::Catch
+                | TokenKind::Switch
+        )
+    ) {
+        return true;
+    }
+    if matches!(before.peek(), Some(TokenKind::Identifier(_))) {
+        before.next();
+    }
+    if matches!(before.peek(), Some(TokenKind::Star)) {
+        before.next();
+    }
+    if !matches!(before.next(), Some(TokenKind::Function)) {
+        return false;
+    }
+    if matches!(before.peek(),Some(TokenKind::Identifier(word)) if word=="async") {
+        before.next();
+    }
+    matches!(
+        before.next(),
+        None | Some(TokenKind::Semicolon | TokenKind::LeftBrace | TokenKind::RightBrace)
+    )
 }
 
 fn can_start_regex(previous: Option<&TokenKind>) -> bool {
@@ -987,52 +1087,59 @@ fn is_identifier_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
 }
 
-// Rust's alphabetic classification approximates Unicode ID_Start. Support
-// common combining marks, decimal digits and connectors only after a start.
-// This does not implement all versions of Unicode's derived ID properties.
+// The ASCII path never initializes a regex. The existing regex-syntax
+// Unicode data is 16.0. Add the 17.0 identifier ranges separately so an
+// upgrade can remove them without changing the ECMAScript exceptions.
 fn identifier_char(ch: char, initial: bool) -> bool {
     if ch.is_ascii() {
         return is_identifier_start(ch as u8) || (!initial && ch.is_ascii_digit());
     }
     match ch as u32 {
-        0x1885 | 0x1886 | 0x2118 | 0x212e | 0x309b | 0x309c => true,
-        0xb7
-        | 0x387
-        | 0x1369..=0x1371
-        | 0x19da
-        | 0x300..=0x36f
-        | 0x483..=0x487
-        | 0x591..=0x5bd
-        | 0x5bf
-        | 0x5c1..=0x5c2
-        | 0x610..=0x61a
-        | 0x64b..=0x669
-        | 0x6f0..=0x6f9
-        | 0x900..=0x903
-        | 0x93a..=0x93c
-        | 0x93e..=0x94f
-        | 0x966..=0x96f
-        | 0x9e6..=0x9ef
-        | 0xe50..=0xe59
-        | 0x1dc0..=0x1dff
-        | 0x200c..=0x200d
-        | 0x203f..=0x2040
-        | 0x2054
-        | 0x20d0..=0x20dc
-        | 0x3099..=0x309a
-        | 0xfe00..=0xfe0f
-        | 0xfe20..=0xfe2f
-        | 0xfe33..=0xfe34
-        | 0xfe4d..=0xfe4f
-        | 0xff10..=0xff19
-        | 0xff3f
-        | 0x1d7ce..=0x1d7ff
-        | 0xe0100..=0xe01ef => !initial,
-        0x2e2f | 0x24b6..=0x24e9 | 0x1f130..=0x1f149 | 0x1f150..=0x1f169 | 0x1f170..=0x1f189 => {
-            false
-        }
-        _ => ch.is_alphabetic(),
+        0x88f
+        | 0xc5c
+        | 0xcdc
+        | 0xa7ce..=0xa7cf
+        | 0xa7d2
+        | 0xa7d4
+        | 0xa7f1
+        | 0x10940..=0x10959
+        | 0x10ec5..=0x10ec7
+        | 0x11db0..=0x11ddb
+        | 0x16ea0..=0x16eb8
+        | 0x16ebb..=0x16ed3
+        | 0x16ff2..=0x16ff6
+        | 0x187f8..=0x187ff
+        | 0x18d09..=0x18d1e
+        | 0x18d80..=0x18df2
+        | 0x1e6c0..=0x1e6de
+        | 0x1e6e0..=0x1e6e2
+        | 0x1e6e4..=0x1e6e5
+        | 0x1e6e7..=0x1e6ed
+        | 0x1e6f0..=0x1e6f4
+        | 0x1e6fe..=0x1e6ff
+        | 0x2b73a..=0x2b73f
+        | 0x2cea2..=0x2cead
+        | 0x323b0..=0x33479 => return true,
+        0x200c
+        | 0x200d
+        | 0x1acf..=0x1add
+        | 0x1ae0..=0x1aeb
+        | 0x10efa..=0x10efb
+        | 0x11b60..=0x11b67
+        | 0x11de0..=0x11de9
+        | 0x1e6e3
+        | 0x1e6e6
+        | 0x1e6ee..=0x1e6ef
+        | 0x1e6f5 => return !initial,
+        _ => {}
     }
+    use std::sync::LazyLock;
+    static START: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\p{ID_Start}").expect("Unicode ID_Start"));
+    static CONTINUE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"\p{ID_Continue}").expect("Unicode ID_Continue"));
+    let property = if initial { &START } else { &CONTINUE };
+    property.is_match(ch.encode_utf8(&mut [0; 4]))
 }
 
 #[cfg(test)]

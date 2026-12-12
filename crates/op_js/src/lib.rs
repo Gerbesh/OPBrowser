@@ -15,11 +15,11 @@ mod value;
 
 pub use error::{JsError, JsErrorKind};
 pub use lexer::{Token, TokenKind, tokenize};
-pub use parser::modules::{CompiledModule, compile_module};
+pub use parser::modules::{CompiledModule, compile_module, parse_module};
 pub use parser::{
     ArrayBinding, AssignmentTarget, BinaryOp, CatchClause, ChainStep, Expression, ForInitializer,
-    LogicalOp, ObjectBinding, ObjectProperty, ObjectPropertyKind, Program, Statement, SwitchCase,
-    TemplateStrings, UnaryOp, UpdateOp, VariableDeclarator, VariableKind, parse_script,
+    ImportPhase, LogicalOp, ObjectBinding, ObjectProperty, ObjectPropertyKind, Program, Statement,
+    SwitchCase, TemplateStrings, UnaryOp, UpdateOp, VariableDeclarator, VariableKind, parse_script,
 };
 pub use runtime::modules::{ModuleId, ModuleRequest};
 pub use runtime::{

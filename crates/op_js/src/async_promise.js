@@ -233,16 +233,16 @@ function _opPromiseLength(values) {
         }
         return promise;
     }
-    Promise.all = function(values) {
+    Promise.all = function all(values) {
         "use strict";
         return combine(this, values, true);
     };
-    Promise.race = function(values) {
+    Promise.race = function race(values) {
         "use strict";
         return combine(this, values, false);
     };
 })(Function.prototype.call.bind(Function.prototype.call), Symbol.iterator, _opPromiseLength, TypeError);
-Promise.allSettled = function(values) {
+Promise.allSettled = function allSettled(values) {
     return new Promise(function(resolve, reject) {
         try {
             var count = _opPromiseLength(values);

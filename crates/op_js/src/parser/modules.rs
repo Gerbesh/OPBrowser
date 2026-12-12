@@ -54,7 +54,17 @@ impl CompiledModule {
 }
 
 pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
+    Ok(read_module(source, false)?.expect("executing module parser"))
+}
+
+/// Validate a module without requiring the host to load its dependencies.
+pub fn parse_module(source: &str) -> Result<(), JsError> {
+    read_module(source, true).map(drop)
+}
+
+fn read_module(source: &str, syntax_only: bool) -> Result<Option<CompiledModule>, JsError> {
     let mut parser = Parser::new(tokenize(source)?, source);
+    parser.syntax_only = syntax_only;
     parser.module = true;
     let mut statements = Vec::new();
     let mut await_result = false;
@@ -63,10 +73,13 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
     let mut exports = HashMap::new();
     while !parser.check(&TokenKind::Eof) {
         let offset = parser.current().start;
-        if parser.take_word("await") {
+        if !parser.starts_using_declaration() && parser.take_word("await") {
             // A final await needs a completion checkpoint, no continuation.
             let result = parser.assignment()?;
             parser.optional_semicolon();
+            if syntax_only {
+                continue;
+            }
             if !parser.check(&TokenKind::Eof) {
                 return Err(JsError::syntax(
                     offset,
@@ -88,6 +101,9 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
             }
             let request = parser.module_import()?;
             for (_, name) in &request.names {
+                if parser.invalid_binding_identifier(name) {
+                    return Err(JsError::syntax(offset, "reserved import binding"));
+                }
                 add_local(&mut locals, name, offset)?;
             }
             imports.push(request);
@@ -108,6 +124,7 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
                     return Err(JsError::syntax(offset, "expected re-export specifier"));
                 };
                 let mut names = Vec::new();
+                parser.import_attributes()?;
                 for name in reexports {
                     let local = exports.get_mut(&name).expect("recorded export");
                     let alias = format!("*reexport{}-{}*", imports.len(), names.len());
@@ -152,7 +169,13 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
         };
         let mut names = Vec::new();
         match &statement {
-            Statement::Variable { declarations, .. } => {
+            Statement::Variable { declarations, .. } | Statement::Using { declarations, .. } => {
+                if export && matches!(statement, Statement::Using { .. }) {
+                    return Err(JsError::syntax(
+                        offset,
+                        "using cannot be an export declaration",
+                    ));
+                }
                 for d in declarations {
                     d.gather_names(&mut names);
                 }
@@ -177,12 +200,15 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
     if exports.values().any(|name| !locals.contains(name)) {
         return Err(JsError::syntax(0, "export refers to an undeclared name"));
     }
-    Ok(CompiledModule {
+    if syntax_only {
+        return Ok(None);
+    }
+    Ok(Some(CompiledModule {
         body: compile_program(&Program { statements }),
         await_result,
         imports,
         exports,
-    })
+    }))
 }
 
 fn add_local(locals: &mut HashSet<String>, name: &str, offset: usize) -> Result<(), JsError> {
@@ -216,8 +242,8 @@ fn add_export(
 }
 
 impl Parser {
-    fn take_word(&mut self, word: &str) -> bool {
-        if matches!(&self.current().kind, TokenKind::Identifier(name) if name==word) {
+    pub(super) fn take_word(&mut self, word: &str) -> bool {
+        if self.literal_word(self.current(), word) {
             self.advance();
             true
         } else {
@@ -243,13 +269,20 @@ impl Parser {
         }
         let mut names = Vec::new();
         while !self.take(&TokenKind::RightBrace) {
-            let name = self.module_name(importing)?;
+            let token = self.current().clone();
+            let name = if importing {
+                self.advance();
+                super::identifier_name(&token.kind)
+                    .ok_or_else(|| JsError::syntax(token.start, "expected imported name"))?
+            } else {
+                self.module_name(false)?
+            };
             let alias = if self.take_word("as") {
                 self.module_name(!importing)?
-            } else if name == "default" {
+            } else if importing && !matches!(token.kind, TokenKind::Identifier(_)) {
                 return Err(JsError::syntax(
                     self.previous().start,
-                    "expected default import alias",
+                    "reserved imported name requires an alias",
                 ));
             } else {
                 name.clone()
@@ -275,10 +308,79 @@ impl Parser {
         self.module_names(true)
     }
 
+    fn import_attributes(&mut self) -> Result<(), JsError> {
+        if !self.take_word("with") {
+            return Ok(());
+        }
+        if !self.take(&TokenKind::LeftBrace) {
+            return Err(JsError::syntax(
+                self.current().start,
+                "expected import attributes",
+            ));
+        }
+        let mut keys = HashSet::new();
+        while !self.take(&TokenKind::RightBrace) {
+            let t = self.advance();
+            let key = match &t.kind {
+                TokenKind::String(s) => s.clone(),
+                kind => super::identifier_name(kind)
+                    .ok_or_else(|| JsError::syntax(t.start, "expected attribute key"))?,
+            };
+            if !keys.insert(key) {
+                return Err(JsError::syntax(t.start, "duplicate import attribute"));
+            }
+            if !self.take(&TokenKind::Colon) || !matches!(self.current().kind, TokenKind::String(_))
+            {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "expected string attribute value",
+                ));
+            }
+            self.advance();
+            if !self.take(&TokenKind::Comma) && !self.check(&TokenKind::RightBrace) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "missing attribute separator",
+                ));
+            }
+        }
+        if !keys.is_empty() && !self.syntax_only {
+            return Err(JsError::execution_limit(
+                "module attributes require a supporting loader",
+            ));
+        }
+        Ok(())
+    }
+
     fn module_import(&mut self) -> Result<Import, JsError> {
         let mut names = Vec::new();
         if !matches!(self.current().kind, TokenKind::String(_)) {
-            if matches!(self.current().kind, TokenKind::Identifier(_)) {
+            // defer/source can also be the local name of an ordinary default import.
+            let deferred = self.literal_word(self.current(), "defer")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| matches!(t.kind, TokenKind::Star));
+            let source = self.literal_word(self.current(), "source")
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| matches!(t.kind, TokenKind::Identifier(_)))
+                && self
+                    .tokens
+                    .get(self.index + 2)
+                    .is_some_and(|t| self.literal_word(t, "from"));
+            if source || deferred {
+                let pos = self.advance().start;
+                if !self.syntax_only {
+                    return Err(JsError::execution_limit(format!(
+                        "host does not implement this import phase at {pos}"
+                    )));
+                }
+            }
+            if source {
+                names.push(("source".into(), self.module_name(false)?));
+            } else if matches!(self.current().kind, TokenKind::Identifier(_)) {
                 names.push(("default".into(), self.module_name(false)?));
                 if self.take(&TokenKind::Comma) {
                     names.extend(self.import_names()?);
@@ -294,12 +396,7 @@ impl Parser {
         let TokenKind::String(specifier) = token.kind else {
             return Err(JsError::syntax(token.start, "expected module specifier"));
         };
-        if self.take_word("with") || self.take_word("assert") {
-            return Err(JsError::syntax(
-                token.end,
-                "import attributes are unsupported",
-            ));
-        }
+        self.import_attributes()?;
         self.optional_semicolon();
         Ok(Import { specifier, names })
     }

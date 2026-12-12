@@ -14,14 +14,13 @@ Public repository: https://github.com/Gerbesh/OPBrowser
 [Code Slicer](docs/GENERATED_CODE_SLICES.md) ·
 [Known WPT reference divergences](docs/KNOWN_TEST_DIVERGENCES.md).
 
-Documentation snapshot (8 October 2026): frozen **WPT Static v1 strict
-197/200 (98.5%)**, WPT-metadata-aware **198/200 (99%, separately reported)**,
-WPT Positioning v1 **53/100 (53%)**, Test262 Parser v1 **523/1983 (26.37%)**
-parse-only. These are *narrow pinned subsets*, not overall browser readiness.
-Test262 runtime M4.18 adds a pinned and deterministic 289-case selection
-across 25 language and built-in families. On the supported classic-script
-harness subset, 65/179 (36.31%) pass and 110 unsupported cases are explicitly
-SKIP. This is broader but still not a full Test262 or website score.
+On 12 December 2026 the native engine matched **2,000/2,000** pinned Test262
+parse expectations. The runtime samples passed **91/91** and **289/289**
+with zero skips. They measure three fixed selections. See the [method and
+limits](docs/COMPATIBILITY.md) before comparing the numbers with other suites.
+The October WPT snapshot remains 197/200 static strict, 198/200 with upstream
+fuzzy tolerances and 53/100 positioning.
+
 M4.19 adds String.prototype.charAt, Array.prototype.push/pop,
 and SyntaxError inheritance for malformed JSON.parse. The pinned broad
 runtime v2 reaches 78/179 (43.58%) with the same 110 explicit SKIPs.

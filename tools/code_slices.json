@@ -2,6 +2,32 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S162",
+      "title": "Bind parameters and reuse a tail position",
+      "status": "Eligible named calls retain one activation and charge every instruction",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/bytecode.rs", "symbol": "fn compile_function_template"},
+        {"path": "crates/op_js/src/bytecode.rs", "symbol": "fn parameter_list"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn call_user_function"},
+        {"path": "crates/op_js/src/runtime/tail.rs", "symbol": "fn restart_tail"}
+      ],
+      "limitation": "Closures, protected calls and functions observing their activation retain normal recursion limits."
+    },
+    {
+      "id": "S161",
+      "title": "Consume a user iterator across suspension",
+      "status": "Custom iterators resume and close during normal and abrupt control flow",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn run_frame"},
+        {"path": "crates/op_js/src/runtime/iteration.rs", "symbol": "fn iterator_start"},
+        {"path": "crates/op_js/src/runtime/iteration.rs", "symbol": "fn iterator_next"},
+        {"path": "crates/op_js/src/runtime/iteration.rs", "symbol": "fn iterator_close"}
+      ],
+      "limitation": "Generator catch and finally bodies cannot suspend."
+    },
+    {
       "id": "S160",
       "title": "Resume generator frames and async requests",
       "status": "A suspended function retains its lexical environment and stack across yields and idle GC",
@@ -14,7 +40,7 @@
         {"path": "crates/op_js/src/runtime.rs", "symbol": "fn run_frame"},
         {"path": "crates/op_js/src/runtime.rs", "symbol": "fn drain_microtasks"}
       ],
-      "limitation": "Yield inside a protected region and delegation to arbitrary async iterators remain unsupported."
+      "limitation": "Suspension inside catch and finally and some asynchronous delegation remain unsupported."
     },
     {
       "id": "S159",

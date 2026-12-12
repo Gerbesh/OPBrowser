@@ -1,4 +1,4 @@
-use op_js::parse_script;
+use op_js::{JsErrorKind, parse_module, parse_script};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,7 @@ struct Counts {
     passed: usize,
     positive: usize,
     negative_parse: usize,
+    modules: usize,
     skipped_modules: usize,
 }
 
@@ -59,19 +60,47 @@ fn main() {
             std::process::exit(2);
         });
         let metadata = frontmatter(&source);
-        if metadata.is_some_and(is_module_test) {
-            counts.skipped_modules += 1;
-            continue;
+        let negative_parse = metadata.is_some_and(|meta| {
+            meta.contains("negative:")
+                && (meta.contains("phase: parse") || meta.contains("phase: early"))
+        });
+        // Module dependencies commonly omit Test262 flags. Only infer a
+        // fixture's goal when its source contains a static module declaration.
+        let fixture = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with("_FIXTURE.js"))
+            && source.lines().map(str::trim_start).any(|l| {
+                l.starts_with("export ") || l.starts_with("import ") || l.starts_with("await ")
+            });
+        let result = if metadata.is_some_and(is_module_test) || fixture {
+            counts.modules += 1;
+            parse_module(&source)
+        } else if metadata.is_some_and(|m| has_flag(m, "onlyStrict")) {
+            parse_script(&format!("\"use strict\";\n{source}")).map(|_| ())
+        } else {
+            parse_script(&source).map(|_| ())
+        };
+        let parsed = result.is_ok();
+        let matched = if negative_parse {
+            matches!(&result,Err(error) if error.kind==JsErrorKind::Syntax)
+        } else {
+            parsed
+        };
+        if !matched {
+            let error = result.err().map_or_else(
+                || "expected syntax rejection".to_string(),
+                |e| e.to_string().replace(['\n', '\r'], " "),
+            );
+            println!(
+                "  FAIL {}\t{error}",
+                path.strip_prefix(&config.root).unwrap_or(&path).display()
+            );
         }
-
-        let negative_parse = metadata
-            .is_some_and(|meta| meta.contains("negative:") && meta.contains("phase: parse"));
-        let parsed = parse_script(&source).is_ok();
-
         counts.files += 1;
         if negative_parse {
             counts.negative_parse += 1;
-            if !parsed {
+            if matched {
                 counts.passed += 1;
             }
         } else {
@@ -89,6 +118,7 @@ fn main() {
     println!("parse_expectation_passed={}", counts.passed);
     println!("positive_tests={}", counts.positive);
     println!("negative_parse_tests={}", counts.negative_parse);
+    println!("modules={}", counts.modules);
     println!("skipped_modules={}", counts.skipped_modules);
     println!("parse_expectation_percent={percent:.2}");
 
@@ -155,13 +185,14 @@ fn percent(passed: usize, total: usize) -> f64 {
 }
 
 fn is_module_test(metadata: &str) -> bool {
+    has_flag(metadata, "module")
+}
+fn has_flag(metadata: &str, wanted: &str) -> bool {
     metadata.lines().any(|line| {
         let line = line.trim();
         line.starts_with("flags:")
             && line.split_once(':').is_some_and(|(_, flags)| {
-                flags
-                    .split([',', '[', ']', ' '])
-                    .any(|flag| flag == "module")
+                flags.split([',', '[', ']', ' ']).any(|flag| flag == wanted)
             })
     })
 }
@@ -190,7 +221,7 @@ fn write_json(path: &Path, upstream: &str, counts: &Counts, percent: f64) -> std
             "  \"passed\": {},\n",
             "  \"positive\": {},\n",
             "  \"negative_parse\": {},\n",
-            "  \"skipped_modules\": {},\n",
+            "  \"modules\": {}, \"skipped_modules\": {},\n",
             "  \"percent\": {:.2}\n",
             "}}\n"
         ),
@@ -199,6 +230,7 @@ fn write_json(path: &Path, upstream: &str, counts: &Counts, percent: f64) -> std
         counts.passed,
         counts.positive,
         counts.negative_parse,
+        counts.modules,
         counts.skipped_modules,
         percent
     );

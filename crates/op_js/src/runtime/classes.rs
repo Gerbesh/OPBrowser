@@ -228,6 +228,7 @@ impl JsRuntime {
             } else {
                 let env = self.allocate_environment(Some(closure), EnvironmentKind::Function)?;
                 self.class_binding(env, "this", receiver.clone())?;
+                self.class_binding(env, "\0new-target", JsValue::Undefined)?;
                 if member.kind != MemberKind::StaticBlock {
                     field_scope = Some(env);
                 }
@@ -287,13 +288,6 @@ impl JsRuntime {
                 CallOutcome::Value(value) => value,
             }
         };
-        let scope = if template.derived {
-            let call = self.allocate_environment(Some(scope), EnvironmentKind::Block)?;
-            self.class_binding(call, "\0new-target", JsValue::Object(new_target))?;
-            call
-        } else {
-            scope
-        };
         match constructor {
             Some(member) => self.call_user_function(
                 id,
@@ -303,6 +297,7 @@ impl JsRuntime {
                 arguments,
                 steps,
                 depth,
+                Some(new_target),
             ),
             None => Ok(CallOutcome::Value(this_value)),
         }
@@ -355,7 +350,14 @@ impl JsRuntime {
                         Some(proto),
                         HashMap::new(),
                     )?);
-                    return match self.call_value(base, receiver.clone(), arguments, steps, depth)? {
+                    return match self.call_with_new_target(
+                        base,
+                        receiver.clone(),
+                        arguments,
+                        steps,
+                        depth,
+                        Some(new_target),
+                    )? {
                         CallOutcome::Value(JsValue::Object(id)) => {
                             Ok(CallOutcome::Value(JsValue::Object(id)))
                         }

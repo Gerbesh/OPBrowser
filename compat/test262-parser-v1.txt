@@ -1,7 +1,7 @@
 # OPBrowser Test262 parser subset v1
 # upstream=c8c798898646638cd0c24879f8e0374e847e7d74
 # entries=2000
-# scope=test/language deterministic even-spaced sample; module tests skipped by runner
+# scope=test/language deterministic even-spaced sample including scripts and modules
 language/arguments-object/10.5-7-b-4-s.js
 language/arguments-object/10.6-13-c-3-s.js
 language/arguments-object/arguments-caller.js

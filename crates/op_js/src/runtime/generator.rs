@@ -31,6 +31,9 @@ pub(super) struct Frame {
     pub completion: JsValue,
     pub delegated: Option<Delegate>,
     pub awaiting: bool,
+    pub iterators: Vec<JsValue>,
+    pub child: Option<Box<Frame>>,
+    pub abrupt: Option<RunOutcome>,
 }
 
 #[derive(Debug)]
@@ -41,12 +44,35 @@ pub(super) enum Delegate {
 
 impl State {
     pub fn trace(&self, pending: &mut Vec<TraceWork>) {
-        pending.push(TraceWork::Environment(self.frame.env));
-        trace_js_value(pending, &self.frame.completion);
-        for value in &self.frame.stack {
+        self.frame.trace(pending);
+    }
+}
+
+impl Frame {
+    pub fn new(env: EnvironmentId) -> Self {
+        Self {
+            env,
+            stack: Vec::new(),
+            ip: 0,
+            completion: JsValue::Undefined,
+            delegated: None,
+            awaiting: false,
+            iterators: Vec::new(),
+            child: None,
+            abrupt: None,
+        }
+    }
+
+    fn trace(&self, pending: &mut Vec<TraceWork>) {
+        if let Some(child) = &self.child {
+            child.trace(pending);
+        }
+        pending.push(TraceWork::Environment(self.env));
+        trace_js_value(pending, &self.completion);
+        for value in self.stack.iter().chain(&self.iterators) {
             trace_js_value(pending, value);
         }
-        match &self.frame.delegated {
+        match &self.delegated {
             Some(Delegate::Iterator(id)) => pending.push(TraceWork::Object(*id)),
             Some(Delegate::Snapshot(values)) => {
                 for value in values {
@@ -89,6 +115,7 @@ impl JsRuntime {
             _ => self.object_prototype,
         };
         let is_async = template.is_async;
+        let is_generator = template.is_generator;
         let id = self.allocate_object(
             ObjectKind::Generator,
             Some(if is_async {
@@ -128,21 +155,22 @@ impl JsRuntime {
                 )?;
             }
         }
-        let frame = Frame {
-            env,
-            stack: Vec::new(),
-            ip: 0,
-            completion: JsValue::Undefined,
-            delegated: None,
-            awaiting: false,
-        };
+        let frame = Frame::new(env);
         self.generators.insert(id, Some(State { template, frame }));
         if is_async {
-            let outer = self.allocate_object(ObjectKind::Ordinary, Some(proto), HashMap::new())?;
+            let outer = if is_generator {
+                JsValue::Object(self.allocate_object(
+                    ObjectKind::Ordinary,
+                    Some(proto),
+                    HashMap::new(),
+                )?)
+            } else {
+                JsValue::Undefined
+            };
             return self.call_value(
                 self.async_generator_factory.clone(),
                 JsValue::Undefined,
-                vec![JsValue::Object(id), JsValue::Object(outer)],
+                vec![JsValue::Object(id), outer],
                 steps,
                 depth + 1,
             );
@@ -220,31 +248,34 @@ impl JsRuntime {
         // Always remove the running flag, including on an instruction limit.
         let mut parked = None;
         let result = (|| {
+            let mut active = &mut frame;
+            while let Some(ref mut child) = active.child {
+                active = child;
+            }
             if op == Op::Throw || op == Op::Return {
-                if let Some(Delegate::Iterator(nested)) = frame.delegated {
+                if let Some(Delegate::Iterator(nested)) = active.delegated {
                     self.generator_step(nested, op, input.clone(), steps, depth + 1)?;
                 }
-                return Ok(if op == Op::Throw {
-                    Step::Throw(input)
+                active.abrupt = Some(if op == Op::Throw {
+                    RunOutcome::Thrown(input)
                 } else {
-                    Step::Return(input)
+                    RunOutcome::Returned(input)
                 });
-            }
-            if frame.ip != 0 {
-                if let Some(delegate) = &mut frame.delegated {
+            } else if active.ip != 0 {
+                if let Some(delegate) = &mut active.delegated {
                     match delegate.advance(self, input, steps, depth)? {
                         Step::Return(done) => {
-                            frame.delegated = None;
-                            frame.stack.push(done);
+                            active.delegated = None;
+                            active.stack.push(done);
                         }
-                        Step::Throw(err) => return Ok(Step::Throw(err)),
+                        Step::Throw(err) => active.abrupt = Some(RunOutcome::Thrown(err)),
                         yielded => {
                             parked = Some(frame);
                             return Ok(yielded);
                         }
                     }
                 } else {
-                    frame.stack.push(input);
+                    active.stack.push(input);
                 }
             }
             let start = frame.env;
@@ -300,6 +331,6 @@ impl JsRuntime {
                 }
             }
         }
-        Ok(Ok(self.iterable_snapshot(value)?))
+        self.consume_iterable(value, steps, depth)
     }
 }

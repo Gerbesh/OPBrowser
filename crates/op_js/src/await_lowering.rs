@@ -449,13 +449,13 @@ fn split(expression: Expression, serial: &mut usize, resumed: &str) -> Option<Sp
                 },
             })
         }
-        Expression::Unpack { names, value } => {
+        Expression::Destructure { pattern, value } => {
             let part = split(*value, serial, resumed)?;
             Some(Split {
                 before: part.before,
                 awaited: part.awaited,
-                after: Expression::Unpack {
-                    names,
+                after: Expression::Destructure {
+                    pattern,
                     value: Box::new(part.after),
                 },
             })
@@ -592,10 +592,15 @@ fn split_statement(
 fn expression_await_count(expression: &Expression) -> usize {
     match expression {
         Expression::Await(argument) => 1 + expression_await_count(argument),
-        Expression::TemplateStrings(_) | Expression::ImportMeta => 0,
-        Expression::Unpack { value, .. }
-        | Expression::DynamicImport(value)
-        | Expression::Yield { value, .. } => expression_await_count(value),
+        Expression::TemplateStrings(_) | Expression::ImportMeta | Expression::NewTarget => 0,
+        Expression::DynamicImport {
+            specifier, options, ..
+        } => {
+            expression_await_count(specifier) + options.as_deref().map_or(0, expression_await_count)
+        }
+        Expression::Destructure { value, .. } | Expression::Yield { value, .. } => {
+            expression_await_count(value)
+        }
         Expression::Spread(item) => expression_await_count(item),
         Expression::Chain { base, steps } => {
             expression_await_count(base)
@@ -671,6 +676,7 @@ fn expression_await_count(expression: &Expression) -> usize {
         }
         Expression::Sequence(expressions) => expressions.iter().map(expression_await_count).sum(),
         Expression::Literal(_)
+        | Expression::LargeBigInt(_)
         | Expression::RegExp { .. }
         | Expression::Arrow { .. }
         | Expression::Function { .. }
@@ -846,6 +852,9 @@ fn guarded_await(statement: &Statement) -> Option<(Expression, Expression)> {
 /// A leftover await in a short-circuit RHS, loop, try or unsupported target
 /// must not accidentally compile into the unreachable bytecode Await variant.
 pub(crate) fn supports_awaits(statement: &Statement, expected: usize) -> bool {
+    if contains_async_iteration(statement) {
+        return true;
+    }
     if let Some(branch) = branches::conditional_write(statement) {
         return supports_awaits(&branch, expected);
     }
@@ -949,7 +958,39 @@ pub(crate) fn supports_awaits(statement: &Statement, expected: usize) -> bool {
     split_statement(candidate, &mut serial, &resumed).is_none()
 }
 
+// Async iteration must retain the loop's lexical environment, pending jumps
+// and operand stack across awaits. Run the entire function in a resumable
+// frame. Protected bodies now keep a resumable child frame as well.
+fn contains_async_iteration(statement: &Statement) -> bool {
+    match statement {
+        Statement::ForOf { is_await: true, .. } => true,
+        Statement::ForOf { body, .. }
+        | Statement::ForIn { body, .. }
+        | Statement::While { body, .. }
+        | Statement::DoWhile { body, .. }
+        | Statement::For { body, .. }
+        | Statement::Labeled { body, .. } => contains_async_iteration(body),
+        Statement::Block(body) => body.iter().any(contains_async_iteration),
+        Statement::Try { block, .. } => block.iter().any(contains_async_iteration),
+        Statement::If {
+            consequent,
+            alternate,
+            ..
+        } => {
+            contains_async_iteration(consequent)
+                || alternate.as_deref().is_some_and(contains_async_iteration)
+        }
+        Statement::Switch { cases, .. } => cases
+            .iter()
+            .any(|case| case.consequent.iter().any(contains_async_iteration)),
+        _ => false,
+    }
+}
+
 pub(crate) fn lower_async_await(statements: Vec<Statement>) -> Vec<Statement> {
+    if statements.iter().any(contains_async_iteration) {
+        return statements;
+    }
     let mut serial = 0;
     lower_sequence(statements, &mut serial)
 }
@@ -964,6 +1005,8 @@ fn lower_sequence(statements: Vec<Statement>, serial: &mut usize) -> Vec<Stateme
             name,
             iterable,
             body,
+            is_await: false,
+            is_using: false,
         } = &statement
             && statement_await_count(body) > 0
         {

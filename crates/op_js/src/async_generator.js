@@ -12,6 +12,7 @@
             }
             return P.resolve(result.value).then(function(value) {
                 if (result.awaiting) return step("next", value);
+                if (outer === undefined) return value;
                 return { value: value, done: result.done };
             }, function(reason) {
                 return step("throw", reason);
@@ -23,6 +24,9 @@
             tail = p;
             return p;
         }
+        // Ordinary async functions containing suspension instructions start
+        // immediately and expose only a single completion promise.
+        if (outer === undefined) return step("next");
         outer.next = function(value) { return enqueue("next", value); };
         outer.return = function(value) { return enqueue("return", value); };
         outer.throw = function(value) { return enqueue("throw", value); };

@@ -1,5 +1,17 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Complete the three pinned Test262 selections
+
+Repeated the three frozen selections from commit `6297d11` with the expanded probes and upstream harness. Both columns use revision `c8c798898646638cd0c24879f8e0374e847e7d74` and the same paths in the same order. No entries were skipped. The earlier published probes skipped module goals and unsupported flags. The comparison probe selected 17 explicit module goals on the old engine. The final parser also recognized eight module dependencies without explicit flags. The difference therefore includes both better goal selection and engine changes.
+
+| Selection | Previous engine with expanded probes | Current engine |
+| --- | ---: | ---: |
+| Parser v1 | 1,665 / 2,000 | 2,000 / 2,000 |
+| Runtime v1 | 91 / 91 | 91 / 91 |
+| Runtime v2 | 227 / 289 | 289 / 289 |
+
+The [method](COMPATIBILITY.md) separates parse acceptance, expected syntax errors and execution. Passing these samples leaves substantial language and Web API work.
+
 ## 12 December 2026 - Modern scripts and the five-site retest
 
 Built both native Release binaries and repeated the public suite at 1280 by 720 pixels with 1300 ms settling. The control was `11b3991`. Counts show script bodies executed, failures and skips in that order. Public content, requests and markup can vary between visits.

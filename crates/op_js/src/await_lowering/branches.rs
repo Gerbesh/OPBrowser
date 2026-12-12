@@ -9,7 +9,7 @@ pub(super) fn conditional_write(statement: &Statement) -> Option<Statement> {
         return None;
     };
     let value = match write {
-        Expression::Unpack { value, .. }
+        Expression::Destructure { value, .. }
         | Expression::Assignment {
             target: AssignmentTarget::Identifier(_),
             value,
@@ -30,7 +30,7 @@ pub(super) fn conditional_write(statement: &Statement) -> Option<Statement> {
     let branch = |result: &Expression| {
         let mut write = write.clone();
         match &mut write {
-            Expression::Unpack { value, .. } | Expression::Assignment { value, .. } => {
+            Expression::Destructure { value, .. } | Expression::Assignment { value, .. } => {
                 **value = result.clone()
             }
             _ => unreachable!(),

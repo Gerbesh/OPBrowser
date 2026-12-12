@@ -1,4 +1,4 @@
-use op_js::{JsRuntime, JsValue, parse_script};
+use op_js::{JsRuntime, JsValue, compile_script, parse_script};
 
 #[test]
 fn rejected_await_enters_catch_and_preserves_receiver_across_gc() {
@@ -93,7 +93,9 @@ fn logical_await_in_comma_expressions_only_runs_the_selected_path() {
     assert_eq!(vm.global("trace"), Some(&JsValue::String("yaz".into())));
     vm.eval_script("trace='';run(false);step('a');").unwrap();
     assert_eq!(vm.global("trace"), Some(&JsValue::String("xaz".into())));
-    assert!(parse_script("async function f(){try{await 0}finally{}}").is_err());
+    let syntax = "async function f(){try{await 0}finally{}}";
+    parse_script(syntax).unwrap();
+    assert!(compile_script(syntax).is_err());
 }
 
 #[test]
@@ -152,7 +154,9 @@ fn for_of_waits_in_order_and_stops_on_rejection() {
     vm.eval_script("complete('a')").unwrap();
     assert_eq!(vm.global("trace"), Some(&JsValue::String("ab".into())));
     assert_eq!(vm.global("answer"), Some(&JsValue::String("failed".into())));
-    assert!(parse_script("async function f(){for(const x of xs){await x; break;}}").is_err());
+    let syntax = "async function f(){for(const x of xs){await x; break;}}";
+    parse_script(syntax).unwrap();
+    assert!(compile_script(syntax).is_err());
 }
 
 #[test]

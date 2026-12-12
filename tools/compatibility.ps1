@@ -30,6 +30,88 @@ function Invoke-CargoCheck {
     }
 }
 
+function Read-Test262Report {
+    param([string]$Path, [string]$Manifest, [string]$Revision)
+
+    $Suite = [System.IO.Path]::GetFileNameWithoutExtension($Manifest)
+    $Lines = Get-Content -LiteralPath $Manifest -Encoding utf8
+    $Files = @($Lines | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith("#") })
+    # These are the pinned sample sizes and phase counts, independent of what
+    # the probe managed to read. A new sample needs a new, explicit baseline.
+    $Counts = @{ schema_version = 1; skipped_modules = 0 }
+    switch -CaseSensitive ($Suite) {
+        "test262-parser-v1" {
+            $Counts += @{ passed = 2000; total = 2000; positive = 1639; negative_parse = 361; modules = 25 }
+        }
+        "test262-runtime-v1" {
+            $Counts += @{ passed = 91; positive_passed = 91; runtime_negative_passed = 0; parse_negative_passed = 0 }
+        }
+        "test262-runtime-v2" {
+            $Counts += @{ passed = 289; positive_passed = 263; runtime_negative_passed = 1; parse_negative_passed = 25 }
+        }
+        default { throw "Unknown Test262 suite $Suite" }
+    }
+    if ($Lines -cnotcontains "# upstream=$Revision" -or $Lines -cnotcontains "# entries=$($Counts.passed)" -or
+        $Files.Count -ne $Counts.passed) {
+        throw "$Suite manifest does not match the pinned revision and sample size"
+    }
+
+    $Json = Get-Content -LiteralPath $Path -Raw -Encoding utf8
+    $Report = ConvertFrom-Json -InputObject $Json
+    if (-not $Json.TrimStart().StartsWith("{") -or $Report.suite -isnot [string] -or $Report.suite -cne $Suite -or
+        $Report.upstream -isnot [string] -or $Report.upstream -cne $Revision) {
+        throw "$Suite report has an invalid suite or revision in $Path"
+    }
+    $Runtime = $Suite -ne "test262-parser-v1"
+    if ($Runtime) {
+        if ($Report.revision_verified -isnot [bool] -or -not $Report.revision_verified) {
+            throw "$Suite did not verify its Test262 checkout"
+        }
+        $Counts += @{
+            listed = $Files.Count; attempted = $Files.Count; failed = 0; skipped = 0
+            skipped_async = 0; skipped_strict = 0; skipped_parse_negative = 0
+            skipped_includes = 0; skipped_other = 0
+        }
+    }
+    foreach ($Field in $Counts.Keys) {
+        $Value = $Report.$Field
+        if (($Value -isnot [long] -and $Value -isnot [int]) -or $Value -ne $Counts[$Field]) {
+            throw "$Suite expected $Field=$($Counts[$Field]), got '$Value' in $Path"
+        }
+    }
+    if (($Report.percent -isnot [double] -and $Report.percent -isnot [long] -and $Report.percent -isnot [int]) -or
+        $Report.percent -ne 100) {
+        throw "$Suite expected percent=100 in $Path"
+    }
+    if ($Runtime) {
+        if ($Report.cases -isnot [array] -or $Report.cases.Count -ne $Files.Count) {
+            throw "$Suite requires exactly $($Files.Count) case results"
+        }
+        for ($Index = 0; $Index -lt $Files.Count; $Index++) {
+            $Case = $Report.cases[$Index]
+            if ($Case.file -isnot [string] -or $Case.file -cne $Files[$Index] -or
+                $Case.status -isnot [string] -or $Case.status -cne "pass" -or
+                $Case.detail -isnot [string] -or $Case.detail.Length -ne 0) {
+                throw "$Suite expected a passing case for $($Files[$Index]) at index $Index in $Path"
+            }
+        }
+    }
+    return $Report
+}
+
+function Invoke-Test262Probe {
+    param([string]$Binary, [string]$Manifest, [string]$Path)
+
+    # A previous successful JSON file must never count as a new measurement.
+    $Fresh = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+    & $Cargo run -p op_js --quiet --bin $Binary -- $ResolvedTest262 --manifest $Manifest --json-out $Fresh | Out-Host
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Fresh -PathType Leaf)) {
+        throw "$Binary failed to produce a fresh report for $Manifest (exit code $LASTEXITCODE)"
+    }
+    Move-Item -LiteralPath $Fresh -Destination $Path -Force
+    Read-Test262Report -Path $Path -Manifest $Manifest -Revision $Test262Revision
+}
+
 function Write-ShieldsBadge {
     param(
         [string]$Path,
@@ -63,17 +145,24 @@ try {
     $Summary = @("# OPBrowser compatibility", "")
 
     if ($Test262Path) {
-        $ResolvedTest262 = (Resolve-Path $Test262Path).Path
+        $ResolvedTest262 = (Resolve-Path -LiteralPath $Test262Path).Path
+        $Checkout = Split-Path -Parent $ResolvedTest262
+        $Test262Revision = (Get-Content (Join-Path $RepoRoot "compat\upstream.env") -Raw | ConvertFrom-StringData).TEST262_REVISION
+        $ActualRevision = & git -C $Checkout rev-parse HEAD
+        if ($LASTEXITCODE -ne 0 -or $Test262Revision -cnotmatch '^[0-9a-f]{40}$' -or $ActualRevision -cne $Test262Revision) {
+            throw "Test262 checkout must match compat/upstream.env ($Test262Revision)"
+        }
+        foreach ($Helper in "sta.js", "assert.js") {
+            if (-not (Test-Path -LiteralPath (Join-Path $Checkout "harness\$Helper") -PathType Leaf)) {
+                throw "Missing Test262 harness/$Helper next to $ResolvedTest262"
+            }
+        }
         if (-not $RuntimeOnly) {
             $Test262Manifest = Join-Path $RepoRoot "compat\test262-parser-v1.txt"
             $Test262Json = Join-Path $ResolvedOutput "test262-parser-v1.json"
             Write-Host ""
             Write-Host "== Test262 parser subset v1 =="
-            & $Cargo run -p op_js --quiet --bin test262_probe -- $ResolvedTest262 --manifest $Test262Manifest --json-out $Test262Json
-            if ($LASTEXITCODE -ne 0) {
-                throw "Test262 parser subset failed with exit code $LASTEXITCODE"
-            }
-            $Metric = Get-Content $Test262Json -Raw | ConvertFrom-Json
+            $Metric = Invoke-Test262Probe "test262_probe" $Test262Manifest $Test262Json
             Write-ShieldsBadge -Path (Join-Path $ResolvedOutput "test262-parser-v1-badge.json") -Label "Test262 parser v1" -Percent $Metric.percent -Passed $Metric.passed -Total $Metric.total
             $Summary += ("- Test262 parser v1: **{0:N2}%** ({1}/{2}), upstream {3}" -f $Metric.percent, $Metric.passed, $Metric.total, $Metric.upstream)
         } else {
@@ -84,11 +173,7 @@ try {
         $RuntimeJson = Join-Path $ResolvedOutput "test262-runtime-v1.json"
         Write-Host ""
         Write-Host "== Test262 runtime classic-script subset v1 =="
-        & $Cargo run -p op_js --quiet --bin test262_runtime_probe -- $ResolvedTest262 --manifest $RuntimeManifest --json-out $RuntimeJson
-        if ($LASTEXITCODE -ne 0) {
-            throw "Test262 runtime probe failed with exit code $LASTEXITCODE"
-        }
-        $RuntimeMetric = Get-Content $RuntimeJson -Raw | ConvertFrom-Json
+        $RuntimeMetric = Invoke-Test262Probe "test262_runtime_probe" $RuntimeManifest $RuntimeJson
         Write-ShieldsBadge -Path (Join-Path $ResolvedOutput "test262-runtime-v1-badge.json") -Label "Test262 runtime v1" -Percent $RuntimeMetric.percent -Passed $RuntimeMetric.passed -Total $RuntimeMetric.attempted
         $Summary += ("- Test262 runtime v1: **{0:N2}%** ({1}/{2} attempted); {3} explicitly skipped; pinned revision verified={4}. Narrow classic-script sample only." -f $RuntimeMetric.percent, $RuntimeMetric.passed, $RuntimeMetric.attempted, $RuntimeMetric.skipped, $RuntimeMetric.revision_verified)
 
@@ -96,11 +181,7 @@ try {
         $RuntimeV2Json = Join-Path $ResolvedOutput "test262-runtime-v2.json"
         Write-Host ""
         Write-Host "== Test262 runtime broader sample v2 =="
-        & $Cargo run -p op_js --quiet --bin test262_runtime_probe -- $ResolvedTest262 --manifest $RuntimeV2Manifest --json-out $RuntimeV2Json
-        if ($LASTEXITCODE -ne 0) {
-            throw "Test262 runtime v2 probe failed with exit code $LASTEXITCODE"
-        }
-        $RuntimeV2Metric = Get-Content $RuntimeV2Json -Raw | ConvertFrom-Json
+        $RuntimeV2Metric = Invoke-Test262Probe "test262_runtime_probe" $RuntimeV2Manifest $RuntimeV2Json
         Write-ShieldsBadge -Path (Join-Path $ResolvedOutput "test262-runtime-v2-badge.json") -Label "Test262 runtime v2" -Percent $RuntimeV2Metric.percent -Passed $RuntimeV2Metric.passed -Total $RuntimeV2Metric.attempted
         $Summary += ("- Test262 runtime v2: **{0:N2}%** ({1}/{2} attempted); {3} explicitly skipped among {4} listed in 25 families; pinned revision verified={5}. Not full ECMAScript coverage." -f $RuntimeV2Metric.percent, $RuntimeV2Metric.passed, $RuntimeV2Metric.attempted, $RuntimeV2Metric.skipped, $RuntimeV2Metric.listed, $RuntimeV2Metric.revision_verified)
     } else {

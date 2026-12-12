@@ -1,6 +1,6 @@
-//! Bounded Test262 classic-script runtime subset probe.
+//! Bounded Test262 script probe with explicit strict, parse and async phases.
 //! The manifest, pinned upstream tree and explicit skip counts define the metric;
-//! this is not a full Test262 harness, strict-mode test, or browser Web API test.
+//! this is not a full Test262 harness, or browser Web API test.
 use op_js::{JsError, JsErrorKind, JsRuntime, parse_script};
 use std::fs;
 use std::path::PathBuf;
@@ -56,6 +56,7 @@ struct Counts {
     skipped_unsupported_flags: usize,
     positive: usize,
     negative_runtime: usize,
+    negative_parse: usize,
 }
 impl Counts {
     fn attempted(&self) -> usize {
@@ -167,59 +168,143 @@ fn failure_kind(error: &JsError) -> &str {
     }
 }
 
+// A fresh VM per case, including fresh harness globals. Cache only the
+// unexecuted helper bytecode from the adjacent pinned harness directory.
+#[derive(Default)]
+struct Harness {
+    root: Option<PathBuf>,
+    helpers: std::collections::HashMap<String, op_js::CompiledScript>,
+}
+impl Harness {
+    fn install(&mut self, vm: &mut JsRuntime, name: &str) -> Result<(), String> {
+        if !name.ends_with(".js")
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            || name.contains("..")
+        {
+            return Err("invalid harness file name".into());
+        }
+        let root = self.root.as_ref().ok_or("missing harness directory")?;
+        if !self.helpers.contains_key(name) {
+            let text = fs::read_to_string(root.join(name)).map_err(|e| e.to_string())?;
+            let script = op_js::compile_script(&text).map_err(|e| e.to_string())?;
+            self.helpers.insert(name.into(), script);
+        }
+        vm.execute(&self.helpers[name]).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn evaluate(source: &str) -> Outcome {
+    evaluate_case(source, &mut Harness::default())
+}
+
+fn evaluate_case(source: &str, harness: &mut Harness) -> Outcome {
     let Some(meta) = frontmatter(source) else {
         return Outcome::Skip("missing frontmatter");
     };
     let flags = words(meta, "flags");
-    if flags.iter().any(|s| s == "module") {
+    let flag = |name: &str| flags.iter().any(|f| f == name);
+    if flag("module") {
         return Outcome::Skip("module");
     }
-    if flags.iter().any(|s| s == "async") {
-        return Outcome::Skip("async");
-    }
-    if flags.iter().any(|s| s == "onlyStrict") {
-        return Outcome::Skip("onlyStrict");
-    }
-    if flags.iter().any(|s| s != "noStrict" && s != "raw") {
+    if flags.iter().any(|f| {
+        !matches!(
+            f.as_str(),
+            "generated" | "async" | "onlyStrict" | "noStrict" | "raw"
+        )
+    }) {
         return Outcome::Skip("unsupported flags");
     }
-    if let Some((phase, _)) = negative(meta) {
-        if phase == "parse" || phase == "early" {
-            return Outcome::Skip("parse negative");
+    let strict;
+    let input = if flag("onlyStrict") {
+        strict = format!("\"use strict\";\n{source}");
+        &strict
+    } else {
+        source
+    };
+    let negative = negative(meta);
+    let parsed = parse_script(input);
+    if let Some((phase, expected)) = negative {
+        if matches!(phase, "parse" | "early") {
+            return match parsed {
+                Err(error) if failure_kind(&error) == expected => Outcome::Pass,
+                Err(error) => Outcome::Fail(format!("expected {expected}, got {error}")),
+                Ok(_) => Outcome::Fail(format!("missing parse {expected}")),
+            };
         }
         if phase != "runtime" {
             return Outcome::Skip("unsupported negative phase");
         }
     }
-    if !words(meta, "includes")
-        .iter()
-        .all(|include| include == "assert.js" || include == "sta.js")
-    {
-        return Outcome::Skip("unsupported include");
-    }
-    // Do not count parse failures as passing a runtime-negative test.
-    if let Err(error) = parse_script(source) {
+    if let Err(error) = parsed {
         return Outcome::Fail(format!("parse: {error}"));
     }
-    let mut vm = JsRuntime::new();
-    if !flags.iter().any(|s| s == "raw")
-        && let Err(error) = vm.eval_script(BOOTSTRAP)
-    {
-        return Outcome::Fail(format!("test harness: {error}"));
+    // Include workloads such as the upstream 100,000-iteration tail-call
+    // helper without lifting the independent page VM limits.
+    let mut vm = JsRuntime::with_instruction_budget(5_000_000);
+    if let Err(error) = vm.install_test262_host() {
+        return Outcome::Fail(format!("test262 host: {error}"));
     }
-    let result = vm.eval_script(source);
-    match negative(meta) {
-        Some(("runtime", expected)) => match result {
+    if !flag("raw") {
+        if harness.root.is_some() {
+            for name in ["sta.js", "assert.js"] {
+                if let Err(e) = harness.install(&mut vm, name) {
+                    return Outcome::Fail(format!("harness {name}: {e}"));
+                }
+            }
+        } else if let Err(e) = vm.eval_script(BOOTSTRAP) {
+            return Outcome::Fail(format!("test harness: {e}"));
+        }
+    }
+    for name in words(meta, "includes") {
+        if matches!(name.as_str(), "assert.js" | "sta.js") {
+            continue;
+        }
+        if harness.root.is_none() {
+            return Outcome::Skip("unsupported include");
+        }
+        if let Err(e) = harness.install(&mut vm, &name) {
+            return Outcome::Fail(format!("harness {name}: {e}"));
+        }
+    }
+    if flag("async") && let Err(e)=vm.eval_script("var $doneCount=0, $doneFailure; function $DONE(error){$doneCount++;if(error!==undefined)$doneFailure=error;}"){
+        return Outcome::Fail(format!("async harness: {e}"));
+    }
+    let result = vm.eval_script(input);
+    if let Some(("runtime", expected)) = negative {
+        return match result {
             Err(error) if failure_kind(&error) == expected => Outcome::Pass,
             Err(error) => Outcome::Fail(format!("expected {expected}, got {error}")),
             Ok(_) => Outcome::Fail(format!("expected runtime {expected}, did not throw")),
-        },
-        _ => match result {
-            Ok(_) => Outcome::Pass,
-            Err(error) => Outcome::Fail(format!("runtime: {error}")),
-        },
+        };
     }
+    if let Err(e) = result {
+        return Outcome::Fail(format!("runtime: {e}"));
+    }
+    if flag("async") {
+        for _ in 0..8 {
+            if vm.drain_microtasks() != 0 {
+                return Outcome::Fail("async job failed".into());
+            }
+            if vm.eval_script("$doneCount > 0").ok() == Some(op_js::JsValue::Boolean(true)) {
+                break;
+            }
+        }
+        if vm
+            .eval_script("$doneCount===1 && $doneFailure===undefined")
+            .ok()
+            != Some(op_js::JsValue::Boolean(true))
+        {
+            let detail = vm
+                .eval_script("''+$doneCount+' '+($doneFailure && $doneFailure.message)")
+                .ok();
+            return Outcome::Fail(format!("expected one successful $DONE: {detail:?}"));
+        }
+    }
+    Outcome::Pass
 }
 
 #[derive(Debug)]
@@ -325,6 +410,10 @@ fn run(config: &Options) -> Result<(Counts, Vec<CaseReport>), String> {
     let manifest = fs::read_to_string(&config.manifest).map_err(|e| e.to_string())?;
     let mut counts = Counts::default();
     let mut cases = Vec::new();
+    let mut harness = Harness {
+        root: config.root.parent().map(|p| p.join("harness")),
+        ..Default::default()
+    };
     for entry in manifest
         .lines()
         .map(str::trim)
@@ -336,13 +425,17 @@ fn run(config: &Options) -> Result<(Counts, Vec<CaseReport>), String> {
         }
         let path = config.root.join(entry);
         let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let outcome = evaluate(&source);
+        let outcome = evaluate_case(&source, &mut harness);
         counts.listed += 1;
         let (status, detail) = match outcome {
             Outcome::Pass => {
                 counts.passed += 1;
-                if frontmatter(&source).and_then(negative).is_some() {
-                    counts.negative_runtime += 1;
+                if let Some((phase, _)) = frontmatter(&source).and_then(negative) {
+                    if matches!(phase, "parse" | "early") {
+                        counts.negative_parse += 1;
+                    } else {
+                        counts.negative_runtime += 1;
+                    }
                 } else {
                     counts.positive += 1;
                 }
@@ -392,7 +485,7 @@ fn report_json(
             "  \"skipped\": {}, \"skipped_modules\": {}, \"skipped_async\": {},\n",
             "  \"skipped_strict\": {}, \"skipped_parse_negative\": {},\n",
             "  \"skipped_includes\": {}, \"skipped_other\": {},\n",
-            "  \"positive_passed\": {}, \"runtime_negative_passed\": {},\n",
+            "  \"positive_passed\": {}, \"runtime_negative_passed\": {}, \"parse_negative_passed\": {},\n",
             "  \"percent\": {:.2},\n  \"cases\": [\n"
         ),
         escape_json(
@@ -417,6 +510,7 @@ fn report_json(
         counts.skipped_unsupported_flags,
         counts.positive,
         counts.negative_runtime,
+        counts.negative_parse,
         counts.percent()
     );
     for (index, (name, status, detail)) in cases.iter().enumerate() {
@@ -446,7 +540,7 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(2);
     });
-    println!("Test262 runtime subset (classic sloppy scripts; pinned external fixtures)");
+    println!("Test262 runtime subset (pinned external helpers, strict, async and negative phases)");
     println!("upstream_revision_verified={verified}");
     println!(
         "listed={} attempted={} passed={} failed={} skipped={} percent={:.2}",
@@ -515,6 +609,33 @@ mod tests {
         assert!(matches!(evaluate(wrong_negative), Outcome::Fail(_)));
     }
     #[test]
+    fn asynchronous_and_parse_results_require_the_right_completion() {
+        for body in [
+            "",
+            "$DONE(1);",
+            "$DONE();$DONE();",
+            "Promise.reject(42).catch($DONE);",
+        ] {
+            assert!(matches!(
+                evaluate(&format!("/*---\nflags: [async, generated]\n---*/\n{body}")),
+                Outcome::Fail(_)
+            ));
+        }
+        assert_eq!(
+            evaluate("/*---\nflags: [async]\n---*/\nPromise.resolve().then($DONE)"),
+            Outcome::Pass
+        );
+        assert_eq!(
+            evaluate("/*---\nnegative:\n  phase: parse\n  type: SyntaxError\n---*/\nlet x=;"),
+            Outcome::Pass
+        );
+        assert!(
+            Harness::default()
+                .install(&mut JsRuntime::new(), "../escape.js")
+                .is_err()
+        );
+    }
+    #[test]
     fn skips_are_not_counted_as_passes() {
         assert_eq!(
             evaluate("/*---\nflags: [module]\n---*/\n"),
@@ -522,11 +643,11 @@ mod tests {
         );
         assert_eq!(
             evaluate("/*---\nflags: [onlyStrict]\n---*/\n"),
-            Outcome::Skip("onlyStrict")
+            Outcome::Pass
         );
         assert_eq!(
             evaluate("/*---\nnegative:\n  phase: parse\n  type: SyntaxError\n---*/\n"),
-            Outcome::Skip("parse negative")
+            Outcome::Fail("missing parse SyntaxError".into())
         );
         assert_eq!(
             evaluate("/*---\nincludes: [propertyHelper.js]\n---*/\n"),

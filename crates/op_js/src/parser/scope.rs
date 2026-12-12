@@ -3,7 +3,9 @@ use super::*;
 // Visit all branches, including the separately compiled try regions, but
 // never descend into another function. Initializers stay in source order.
 pub(crate) fn var_names(statements: &[Statement]) -> Vec<&String> {
-    let mut pending = statements.iter().rev().collect::<Vec<_>>();
+    walk_vars(statements.iter().rev().collect())
+}
+fn walk_vars(mut pending: Vec<&Statement>) -> Vec<&String> {
     let mut names = Vec::new();
     while let Some(statement) = pending.pop() {
         match statement {
@@ -26,6 +28,7 @@ pub(crate) fn var_names(statements: &[Statement]) -> Vec<&String> {
             }
             Statement::While { body, .. }
             | Statement::DoWhile { body, .. }
+            | Statement::With { body, .. }
             | Statement::Labeled { body, .. } => pending.push(body),
             Statement::For {
                 initializer, body, ..
@@ -77,13 +80,20 @@ pub(crate) fn var_names(statements: &[Statement]) -> Vec<&String> {
 }
 
 pub(super) fn check_block(body: &[Statement], offset: usize) -> Result<(), JsError> {
+    check_declarations(body.iter(), offset)
+}
+pub(super) fn check_declarations<'a>(
+    body: impl Iterator<Item = &'a Statement> + Clone,
+    offset: usize,
+) -> Result<(), JsError> {
     use std::collections::HashMap;
     // Block generator and async declarations cannot participate in the
     // legacy sloppy-mode duplicate ordinary function exception.
-    if !body.iter().any(|s| {
+    if !body.clone().any(|s| {
         matches!(
             s,
             Statement::FunctionDeclaration { .. }
+                | Statement::Using { .. }
                 | Statement::Variable {
                     kind: VariableKind::Let | VariableKind::Const,
                     ..
@@ -94,7 +104,7 @@ pub(super) fn check_block(body: &[Statement], offset: usize) -> Result<(), JsErr
     }
     let mut lexical = HashMap::new();
     let mut bindings = Vec::new();
-    for statement in body {
+    for statement in body.clone() {
         bindings.clear();
         let ordinary = match statement {
             Statement::FunctionDeclaration {
@@ -109,7 +119,8 @@ pub(super) fn check_block(body: &[Statement], offset: usize) -> Result<(), JsErr
             Statement::Variable {
                 declarations,
                 kind: VariableKind::Const | VariableKind::Let,
-            } => {
+            }
+            | Statement::Using { declarations, .. } => {
                 for decl in declarations {
                     decl.gather_names(&mut bindings);
                 }
@@ -128,7 +139,10 @@ pub(super) fn check_block(body: &[Statement], offset: usize) -> Result<(), JsErr
             }
         }
     }
-    if var_names(body).iter().any(|n| lexical.contains_key(*n)) {
+    if walk_vars(body.collect())
+        .iter()
+        .any(|n| lexical.contains_key(*n))
+    {
         return Err(JsError::syntax(offset, "block binding conflicts with var"));
     }
     Ok(())

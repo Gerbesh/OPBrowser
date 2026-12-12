@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassDefinition {
+    pub decorators: Vec<Expression>,
     pub name: Option<String>,
     pub parent: Option<Expression>,
     pub members: Vec<ClassMember>,
@@ -20,6 +21,7 @@ pub enum MemberKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassMember {
+    pub decorators: Vec<Expression>,
     pub name: String,
     pub computed: Option<Expression>,
     pub private: bool,
@@ -41,7 +43,11 @@ pub(super) struct ClassScope {
 
 impl Parser {
     pub(super) fn class_declaration(&mut self) -> Result<Statement, JsError> {
-        let value = self.class_expression(true)?;
+        let value = if self.check(&TokenKind::At) {
+            self.decorated_class(true)?
+        } else {
+            self.class_expression(true)?
+        };
         let Expression::Class(definition) = &value else {
             unreachable!()
         };
@@ -56,6 +62,76 @@ impl Parser {
         })
     }
 
+    pub(super) fn decorated_class(&mut self, require_name: bool) -> Result<Expression, JsError> {
+        let decorators = self.decorators()?;
+        if !self.literal_word(self.current(), "class") {
+            return Err(JsError::syntax(
+                self.current().start,
+                "expected class after decorators",
+            ));
+        }
+        self.advance();
+        let mut class = self.class_expression(require_name)?;
+        let Expression::Class(definition) = &mut class else {
+            unreachable!()
+        };
+        definition.decorators = decorators;
+        Ok(class)
+    }
+
+    // DecoratorMemberExpression is a restricted chain of dotted properties.
+    // An arbitrary expression must be parenthesized. Retain the expressions
+    // for syntax consumers; no decorator is silently discarded by compilation.
+    fn decorators(&mut self) -> Result<Vec<Expression>, JsError> {
+        let mut decorators = Vec::new();
+        while self.take(&TokenKind::At) {
+            if !self.syntax_only {
+                return Err(JsError::execution_limit(
+                    "class decorator execution is unsupported",
+                ));
+            }
+            if decorators.len() >= 128 {
+                return Err(JsError::execution_limit("too many decorators"));
+            }
+            if self.check(&TokenKind::LeftParen) {
+                decorators.push(self.parenthesized_expression("decorator")?);
+                continue;
+            }
+            let token = self.advance().clone();
+            let TokenKind::Identifier(name) = token.kind else {
+                return Err(JsError::syntax(
+                    token.start,
+                    "expected decorator identifier",
+                ));
+            };
+            if self.reserved_identifier(&name) || matches!(name.as_str(), "import" | "export") {
+                return Err(JsError::syntax(token.start, "invalid decorator identifier"));
+            }
+            let mut expr = Expression::Identifier(name);
+            while self.take(&TokenKind::Dot) {
+                let key = self.advance().clone();
+                expr = if let TokenKind::PrivateIdentifier(name) = key.kind {
+                    self.private_member(expr, name, key.start)?
+                } else {
+                    let name = identifier_name(&key.kind)
+                        .ok_or_else(|| JsError::syntax(key.start, "expected decorator property"))?;
+                    Expression::Member {
+                        object: Box::new(expr),
+                        property: Box::new(Expression::Literal(JsValue::String(name))),
+                    }
+                };
+            }
+            if self.take(&TokenKind::LeftParen) {
+                expr = Expression::Call {
+                    callee: Box::new(expr),
+                    arguments: self.arguments_after_left_paren()?,
+                };
+            }
+            decorators.push(expr);
+        }
+        Ok(decorators)
+    }
+
     pub(super) fn class_expression(&mut self, require_name: bool) -> Result<Expression, JsError> {
         if self.class_scopes.len() >= 32 {
             return Err(JsError::syntax(
@@ -65,6 +141,12 @@ impl Parser {
         }
         let name = match &self.current().kind {
             TokenKind::Identifier(name) if name != "extends" => {
+                if self.invalid_binding_identifier(name)
+                    || Self::strict_reserved(name)
+                    || matches!(name.as_str(), "arguments" | "eval")
+                {
+                    return Err(JsError::syntax(self.current().start, "invalid class name"));
+                }
                 let name = name.clone();
                 self.advance();
                 Some(name)
@@ -94,7 +176,20 @@ impl Parser {
             if members.len() >= 4096 {
                 return Err(JsError::syntax(offset, "class member limit exceeded"));
             }
-            let member = self.class_member(parent.is_some())?;
+            let decorators = self.decorators()?;
+            let mut member = self.class_member(parent.is_some())?;
+            if !decorators.is_empty()
+                && matches!(
+                    member.kind,
+                    MemberKind::Constructor | MemberKind::StaticBlock
+                )
+            {
+                return Err(JsError::syntax(
+                    offset,
+                    "cannot decorate a constructor or static block",
+                ));
+            }
+            member.decorators = decorators;
             if member.kind == MemberKind::Constructor {
                 if has_constructor {
                     return Err(JsError::syntax(offset, "duplicate constructor"));
@@ -134,6 +229,7 @@ impl Parser {
             }
         }
         Ok(Expression::Class(Box::new(ClassDefinition {
+            decorators: Vec::new(),
             name,
             parent,
             members,
@@ -185,6 +281,7 @@ impl Parser {
                 unreachable!()
             };
             return Ok(ClassMember {
+                decorators: Vec::new(),
                 name: String::new(),
                 computed: None,
                 private: false,
@@ -268,6 +365,7 @@ impl Parser {
             (Vec::new(), body)
         };
         Ok(ClassMember {
+            decorators: Vec::new(),
             name,
             computed,
             private,

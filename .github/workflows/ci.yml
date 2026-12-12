@@ -117,7 +117,7 @@ jobs:
 
           git clone --filter=blob:none --no-checkout https://github.com/tc39/test262.git $test262
           git -C $test262 sparse-checkout init --cone
-          git -C $test262 sparse-checkout set test
+          git -C $test262 sparse-checkout set test harness
           git -C $test262 checkout $env:TEST262_REVISION
           if ((git -C $test262 rev-parse HEAD) -ne $env:TEST262_REVISION) {
             throw "Test262 checkout does not match pinned revision"
@@ -189,7 +189,7 @@ jobs:
 
           git rm -rf --ignore-unmatch .
           cp "$publish_dir/"* .
-          git add summary.md test262-parser-v1-badge.json wpt-static-v1-badge.json wpt-positioning-v1-badge.json
+          git add summary.md test262-parser-v1-badge.json test262-runtime-v1-badge.json test262-runtime-v2-badge.json wpt-static-v1-badge.json wpt-positioning-v1-badge.json
 
           if git diff --cached --quiet; then
             echo "Compatibility metrics are unchanged."

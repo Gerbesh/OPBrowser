@@ -47,19 +47,26 @@ mod collections;
 mod fragment;
 mod generator;
 mod inert;
+mod iteration;
 mod lists;
 mod mouse;
 mod node;
 mod observer;
 mod pattern;
 mod proxy;
+mod realms;
 mod selectors;
 mod standard;
+mod tail;
 mod url;
 mod walker;
+mod with_scope;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EnvironmentId(usize);
+
+// Reserved internal identity, analogous to the derived-constructor this slot.
+const UNINITIALIZED_PARAMETER: u64 = u64::MAX - 1;
 
 impl EnvironmentId {
     const INDEX_BITS: u32 = usize::BITS / 2;
@@ -85,6 +92,7 @@ enum EnvironmentKind {
     Module,
     Function,
     Block,
+    With(ObjectId),
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +107,7 @@ struct Environment {
     parent: Option<EnvironmentId>,
     kind: EnvironmentKind,
     strict: bool,
+    has_with: bool,
     bindings: HashMap<String, Binding>,
     alive: bool,
     generation: usize,
@@ -209,6 +218,7 @@ enum BuiltinFunction {
     ArrayUnshift,
     Eval,
     FunctionConstructor,
+    Test262CreateRealm,
     FunctionPrototype,
     FunctionCall,
     FunctionApply,
@@ -811,8 +821,15 @@ pub struct NativeKeyboardInput<'a> {
     pub repeat: bool,
 }
 
+enum NativeEventData<'a> {
+    Keyboard(NativeKeyboardInput<'a>),
+    Submit(Option<usize>),
+    Toggle(bool),
+}
+
 #[derive(Debug)]
 pub struct JsRuntime {
+    test_realms: Option<Box<realms::Registry>>,
     heap: Vec<JsObject>,
     environments: Vec<Environment>,
     free_objects: Vec<usize>,
@@ -830,6 +847,7 @@ pub struct JsRuntime {
     gc_pause_histogram: JsGcPauseHistogram,
     global_env: EnvironmentId,
     key_order: HashMap<ObjectId, HashMap<String, usize>>,
+    symbol_order: HashMap<(ObjectId, u64), usize>,
     key_serial: usize,
     modules: HashMap<EnvironmentId, modules::ModuleBindings>,
     imports: modules::ImportQueue,
@@ -922,6 +940,7 @@ pub struct JsRuntime {
     buffers: buffers::State,
     generators: HashMap<ObjectId, Option<generator::State>>,
     async_generator_factory: JsValue,
+    async_from_sync: JsValue,
     collections: collections::State,
     symbol_registry: HashMap<String, JsValue>,
     next_symbol_id: u64,
@@ -1002,6 +1021,7 @@ impl Default for JsRuntime {
             parent: None,
             kind: EnvironmentKind::Global,
             strict: false,
+            has_with: false,
             bindings: HashMap::new(),
             alive: true,
             generation: 0,
@@ -1024,7 +1044,9 @@ impl Default for JsRuntime {
             gc_pauses_over_50ms: 0,
             gc_pause_histogram: JsGcPauseHistogram::default(),
             global_env,
+            test_realms: None,
             key_order: HashMap::new(),
+            symbol_order: HashMap::new(),
             key_serial: 0,
             modules: HashMap::new(),
             imports: Default::default(),
@@ -1116,6 +1138,7 @@ impl Default for JsRuntime {
             buffers: buffers::State::default(),
             generators: HashMap::new(),
             async_generator_factory: JsValue::Undefined,
+            async_from_sync: JsValue::Undefined,
             collections: collections::State::default(),
             symbol_registry: HashMap::new(),
             next_symbol_id: 16,
@@ -1436,6 +1459,9 @@ impl Default for JsRuntime {
         runtime.async_generator_factory = runtime
             .eval_script(include_str!("async_generator.js"))
             .expect("async generator wrapper");
+        runtime.async_from_sync = runtime.eval_script(
+            "(function(P) {return function(r){var done = !!r.done; return P.resolve(r.value).then(function(value){return {done:done,value:value};});};})(Promise)"
+        ).expect("async-from-sync iterator adapter");
         runtime.imports.factory=Some(runtime.eval_script("(function(P){return function(){let pair={};pair.promise=new P(function(resolve,reject){pair.resolve=resolve;pair.reject=reject});return pair}})(Promise)").expect("module promise capability"));
 
         runtime
@@ -2191,6 +2217,9 @@ impl JsRuntime {
                     "valueOf",
                     BuiltinFunction::BoxedPrimitiveValueOf(name),
                 )?;
+                self.object_mut(primitive_value)?
+                    .properties
+                    .insert("length".into(), JsValue::Number(0.0));
                 let primitive_string = self.allocate_lifecycle_method(
                     "toString",
                     BuiltinFunction::BoxedPrimitiveToString(name),
@@ -2300,6 +2329,14 @@ impl JsRuntime {
                 self.object_mut(constructor_id)?
                     .properties
                     .insert(method.into(), JsValue::Object(method_id));
+                self.set_property_attributes(
+                    constructor_id,
+                    PropertyKey::Name(method.into()),
+                    PropertyAttributes {
+                        enumerable: false,
+                        ..Default::default()
+                    },
+                )?;
             }
         }
         let mut math_props = HashMap::from([
@@ -2410,6 +2447,7 @@ impl JsRuntime {
             (8, "asyncIterator"),
             (9, "dispose"),
             (10, "asyncDispose"),
+            (11, "unscopables"),
         ] {
             self.object_mut(symbol_constructor)?.properties.insert(
                 name.into(),
@@ -2972,6 +3010,19 @@ impl JsRuntime {
                 ("stringify".into(), JsValue::Object(stringify)),
             ]),
         )?;
+        self.object_mut(stringify)?
+            .properties
+            .insert("length".into(), JsValue::Number(3.0));
+        for name in ["parse", "stringify"] {
+            self.set_property_attributes(
+                object,
+                PropertyKey::Name(name.into()),
+                PropertyAttributes {
+                    enumerable: false,
+                    ..Default::default()
+                },
+            )?;
+        }
         self.install_global_binding("JSON", JsValue::Object(object), false, VariableKind::Const);
         Ok(())
     }
@@ -4681,7 +4732,37 @@ impl JsRuntime {
             true,
             true,
             true,
-            Some((input.key, input.code, input.shift, input.ctrl, input.repeat)),
+            Some(NativeEventData::Keyboard(input)),
+        )
+    }
+
+    pub fn dispatch_dom_submit_path(
+        &mut self,
+        path: &[usize],
+        submitter: Option<usize>,
+    ) -> Result<DomClickDispatch, JsError> {
+        self.dispatch_dom_native_event_path(
+            path,
+            "submit",
+            true,
+            true,
+            true,
+            Some(NativeEventData::Submit(submitter)),
+        )
+    }
+
+    pub fn dispatch_dom_toggle_path(
+        &mut self,
+        path: &[usize],
+        open: bool,
+    ) -> Result<DomClickDispatch, JsError> {
+        self.dispatch_dom_native_event_path(
+            path,
+            "toggle",
+            false,
+            false,
+            true,
+            Some(NativeEventData::Toggle(open)),
         )
     }
 
@@ -4692,7 +4773,7 @@ impl JsRuntime {
         bubbles: bool,
         cancelable: bool,
         trusted: bool,
-        keyboard: Option<(&str, &str, bool, bool, bool)>,
+        data: Option<NativeEventData<'_>>,
     ) -> Result<DomClickDispatch, JsError> {
         if path.is_empty() || (event_type == "click" && !self.has_dom_click_path_listener(path)) {
             return Ok(DomClickDispatch {
@@ -4755,7 +4836,36 @@ impl JsRuntime {
                 ("__stopImmediatePropagation".into(), JsValue::Boolean(false)),
             ]),
         )?;
-        if let Some((key, code, shift, ctrl, repeat)) = keyboard {
+        if let Some(NativeEventData::Toggle(open)) = data {
+            let properties = &mut self.object_mut(event)?.properties;
+            properties.insert(
+                "oldState".into(),
+                JsValue::String(if open { "closed" } else { "open" }.into()),
+            );
+            properties.insert(
+                "newState".into(),
+                JsValue::String(if open { "open" } else { "closed" }.into()),
+            );
+            properties.insert("composed".into(), JsValue::Boolean(false));
+        }
+        if let Some(NativeEventData::Submit(submitter)) = data {
+            let value = match submitter {
+                Some(id) => JsValue::Object(self.dom_element_object(id)?),
+                None => JsValue::Null,
+            };
+            self.object_mut(event)?
+                .properties
+                .insert("submitter".into(), value);
+        }
+        if let Some(NativeEventData::Keyboard(NativeKeyboardInput {
+            key,
+            code,
+            shift,
+            ctrl,
+            repeat,
+            ..
+        })) = data
+        {
             let properties = &mut self.object_mut(event)?.properties;
             properties.insert("key".into(), JsValue::String(key.into()));
             properties.insert("code".into(), JsValue::String(code.into()));
@@ -5933,7 +6043,11 @@ impl JsRuntime {
             pending.push(TraceWork::Object(id));
         }
         pending.push(TraceWork::Environment(self.global_env));
+        if let Some(registry) = &self.test_realms {
+            registry.trace(&mut pending);
+        }
         trace_js_value(&mut pending, &self.async_generator_factory);
+        trace_js_value(&mut pending, &self.async_from_sync);
         if let Some(proto) = self.collections.iterator_prototype {
             pending.push(TraceWork::Object(proto));
         }
@@ -6247,6 +6361,9 @@ impl JsRuntime {
                     if let Some(parent) = environment.parent {
                         pending.push(TraceWork::Environment(parent));
                     }
+                    if let EnvironmentKind::With(object) = environment.kind {
+                        pending.push(TraceWork::Object(object));
+                    }
                     for binding in environment.bindings.values() {
                         trace_js_value(&mut pending, &binding.value);
                     }
@@ -6283,6 +6400,7 @@ impl JsRuntime {
         self.header_values.retain(|id, _| marked_owner(id));
         self.generators.retain(|id, _| marked_owner(id));
         self.key_order.retain(|id, _| marked_owner(id));
+        self.symbol_order.retain(|(id, _), _| marked_owner(id));
         self.boxed_values.retain(|id, _| marked_owner(id));
         self.url_params.retain(|id, _| marked_owner(id));
         self.buffers.sweep(marked_owner);
@@ -6594,9 +6712,47 @@ impl JsRuntime {
         call_depth: usize,
         frame: &mut Option<generator::Frame>,
     ) -> Result<RunOutcome, JsError> {
+        let mut iterators = frame
+            .as_mut()
+            .map(|state| std::mem::take(&mut state.iterators))
+            .unwrap_or_default();
+        let outcome =
+            self.run_frame_inner(code, start_env, steps, call_depth, frame, &mut iterators);
+        if let Some(state) = frame {
+            state.iterators = iterators;
+        } else if !iterators.is_empty() && *steps <= self.instruction_budget {
+            let close = self.finish_iterators(&mut iterators, steps, call_depth);
+            if matches!(
+                outcome,
+                Ok(RunOutcome::Returned(_)
+                    | RunOutcome::Break(_)
+                    | RunOutcome::Continue(_)
+                    | RunOutcome::Complete(_))
+            ) && let CallOutcome::Thrown(error) = close?
+            {
+                return Ok(RunOutcome::Thrown(error));
+            }
+        }
+        outcome
+    }
+
+    fn run_frame_inner(
+        &mut self,
+        code: &[Instruction],
+        start_env: EnvironmentId,
+        steps: &mut usize,
+        call_depth: usize,
+        frame: &mut Option<generator::Frame>,
+        iterators: &mut Vec<JsValue>,
+    ) -> Result<RunOutcome, JsError> {
         let _execution = ActiveExecutionGuard::enter(Arc::clone(&self.active_execution_depth));
         let resumable = frame.is_some();
+        let mut suspended_try = frame.as_mut().and_then(|state| state.child.take());
         let (mut stack, mut completion, mut env, mut ip) = match frame.take() {
+            Some(generator::Frame {
+                abrupt: Some(outcome),
+                ..
+            }) => return Ok(outcome),
             Some(state) => (state.stack, state.completion, state.env, state.ip),
             None => (Vec::new(), JsValue::Undefined, start_env, 0usize),
         };
@@ -6652,6 +6808,7 @@ impl JsRuntime {
                         completion,
                         delegated,
                         awaiting: matches!(instruction, Instruction::GeneratorAwait),
+                        ..generator::Frame::new(env)
                     });
                     return Ok(RunOutcome::Complete(value));
                 }
@@ -6666,12 +6823,34 @@ impl JsRuntime {
                             .map_or(JsValue::Null, JsValue::Object),
                     );
                 }
-                Instruction::Load(name) | Instruction::TypeofBinding(name) => {
+                Instruction::Load(name)
+                | Instruction::LoadCallee(name)
+                | Instruction::TypeofBinding(name) => {
                     let type_query = matches!(instruction, Instruction::TypeofBinding(_));
-                    let value = match self.read_binding(env, name, type_query, steps, call_depth)? {
+                    let mut receiver = None;
+                    let value = match self.read_binding(
+                        env,
+                        name,
+                        type_query,
+                        steps,
+                        call_depth,
+                        &mut receiver,
+                    )? {
                         CallOutcome::Value(value) => value,
                         CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
                     };
+                    if matches!(instruction, Instruction::LoadCallee(_)) {
+                        stack.push(match receiver {
+                            Some(id) => JsValue::Object(id),
+                            // A sloppy foreign function substitutes its own global object.
+                            None if self.is_strict_function(&value)
+                                || self.foreign_realm(&value).is_some() =>
+                            {
+                                JsValue::Undefined
+                            }
+                            None => JsValue::Object(self.global_object),
+                        });
+                    }
                     stack.push(if type_query {
                         self.typeof_value(&value)?
                     } else {
@@ -6693,25 +6872,69 @@ impl JsRuntime {
                         return Err(JsError::type_error("cannot destructure null or undefined"));
                     }
                 }
-                Instruction::ObjectRest(excluded) => {
-                    let source = stack.pop().expect("compiler must push the binding source");
+                Instruction::DupAt(offset) => {
+                    let index = stack.len() - 1 - *offset;
+                    stack.push(stack[index].clone());
+                }
+                Instruction::PatternKey(offset) => {
+                    let index = stack.len() - 1 - *offset;
+                    let key = match self.coerce_with_methods(
+                        stack[index].clone(),
+                        ["toString", "valueOf"],
+                        steps,
+                        call_depth,
+                    )? {
+                        CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
+                        CallOutcome::Value(value) => value,
+                    };
+                    stack[index] = match key {
+                        JsValue::Symbol(_) | JsValue::String(_) | JsValue::Utf16(_) => key,
+                        JsValue::Number(0.0) => JsValue::String("0".into()),
+                        other => JsValue::String(to_property_key(other)),
+                    };
+                }
+                Instruction::InferBindingName(name) => {
+                    if let Some(JsValue::Object(id)) = stack.last()
+                        && matches!(self.object(*id)?.properties.get("name"), Some(JsValue::String(value)) if value.is_empty())
+                    {
+                        self.object_mut(*id)?
+                            .properties
+                            .insert("name".into(), JsValue::String(name.clone()));
+                    }
+                }
+                Instruction::PrepareParameters(names) => {
+                    for name in names {
+                        self.environments[env.slot()].bindings.insert(
+                            name.clone(),
+                            Binding {
+                                value: JsValue::Symbol(JsSymbol {
+                                    id: UNINITIALIZED_PARAMETER,
+                                    description: None,
+                                }),
+                                mutable: true,
+                                declaration_kind: VariableKind::Var,
+                            },
+                        );
+                    }
+                }
+                Instruction::ObjectRest { saved, refs } => {
+                    let end = stack.len() - *refs;
+                    let start = end - *saved - 1;
+                    let mut inputs = stack.drain(start..end);
+                    let source = inputs.next().expect("binding source");
+                    let excluded: Vec<PropertyKey> = inputs
+                        .map(|key| match key {
+                            JsValue::Symbol(symbol) => PropertyKey::Symbol(symbol.id),
+                            other => PropertyKey::Name(to_property_key(other)),
+                        })
+                        .collect();
                     let target = self.allocate_object(
                         ObjectKind::Ordinary,
                         Some(self.object_prototype),
                         HashMap::new(),
                     )?;
-                    self.copy_data_properties(target, source, excluded)?;
+                    self.copy_data_properties(target, source, &excluded)?;
                     stack.push(JsValue::Object(target));
-                }
-                Instruction::ArrayTail(start) => {
-                    let source = stack.pop().expect("array binding source");
-                    let values = match self.snapshot_or_generator(&source, steps, call_depth)? {
-                        Ok(values) => values,
-                        Err(e) => return Ok(RunOutcome::Thrown(e)),
-                    };
-                    stack.push(
-                        self.js_array_from_values(values.into_iter().skip(*start).collect())?,
-                    );
                 }
                 Instruction::Assign(name) => {
                     let value = stack
@@ -6725,10 +6948,11 @@ impl JsRuntime {
                     }
                 }
                 Instruction::UpdateBinding { name, op, prefix } => {
-                    let previous = match self.read_binding(env, name, false, steps, call_depth)? {
-                        CallOutcome::Value(value) => value,
-                        CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
-                    };
+                    let previous =
+                        match self.read_binding(env, name, false, steps, call_depth, &mut None)? {
+                            CallOutcome::Value(value) => value,
+                            CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
+                        };
                     if matches!(previous, JsValue::Symbol(_)) {
                         return Err(JsError::type_error("cannot convert Symbol to number"));
                     }
@@ -6795,6 +7019,26 @@ impl JsRuntime {
                             _ => {}
                         }
                     } else {
+                        if let JsValue::Object(method) = value
+                            && matches!(self.object(method)?.function.as_ref().map(|f|&f.implementation),Some(FunctionImplementation::User{template,..}) if template.is_method && template.name.is_none())
+                        {
+                            let base = match &key {
+                                JsValue::Symbol(s) => s
+                                    .description
+                                    .as_ref()
+                                    .map(|v| format!("[{v}]"))
+                                    .unwrap_or_default(),
+                                _ => key.to_js_string(),
+                            };
+                            let name = match kind {
+                                ObjectPropertyKind::Getter => format!("get {base}"),
+                                ObjectPropertyKind::Setter => format!("set {base}"),
+                                _ => base,
+                            };
+                            self.object_mut(method)?
+                                .properties
+                                .insert("name".into(), JsValue::String(name));
+                        }
                         let key = match key {
                             JsValue::Symbol(symbol) => PropertyKey::Symbol(symbol.id),
                             key => PropertyKey::Name(to_property_key(key)),
@@ -6806,9 +7050,20 @@ impl JsRuntime {
                     let value = self.allocate_regexp_object(pattern, flags)?;
                     stack.push(JsValue::Object(value));
                 }
-                Instruction::DynamicImport => {
+                Instruction::DynamicImport { phase, options } => {
+                    let options = if *options {
+                        stack.pop().expect("dynamic import options")
+                    } else {
+                        JsValue::Undefined
+                    };
                     let specifier = stack.pop().expect("dynamic import operand");
-                    stack.push(self.queue_import(env, specifier, steps, call_depth)?);
+                    stack.push(self.queue_import(
+                        env,
+                        specifier,
+                        (*phase, options),
+                        steps,
+                        call_depth,
+                    )?);
                 }
                 Instruction::ImportMeta => stack.push(self.import_meta(env)?),
                 Instruction::TemplateStrings(site) => stack.push(self.template_strings(site)?),
@@ -6851,6 +7106,20 @@ impl JsRuntime {
                         properties,
                     )?;
                     stack.push(JsValue::Object(id));
+                }
+                Instruction::IteratorStart(_)
+                | Instruction::IteratorUsing
+                | Instruction::IteratorNext
+                | Instruction::IteratorUnpack
+                | Instruction::IteratorValue
+                | Instruction::IteratorSkip
+                | Instruction::IteratorRest
+                | Instruction::IteratorClose(_) => {
+                    if let Some(e) =
+                        self.run_iterator_op(instruction, &mut stack, iterators, steps, call_depth)?
+                    {
+                        return Ok(RunOutcome::Thrown(e));
+                    }
                 }
                 Instruction::ToForOfValues => {
                     let iterable = stack.pop().expect("compiler must push iterable");
@@ -6980,11 +7249,22 @@ impl JsRuntime {
                     } else {
                         None
                     };
+                    // Return an accessor to the interpreter so it runs under this
+                    // frame's budget and preserves the exact thrown JS value.
+                    let mut getter = None;
                     let result = if let JsValue::Symbol(symbol) = key {
-                        self.get_symbol_property(&target, &symbol)
+                        self.read_symbol(&target, &symbol, Some(&mut getter))
                     } else {
-                        self.get_property(&target, &to_property_key(key))
+                        self.read_property(&target, &to_property_key(key), Some(&mut getter))
                     };
+                    if let Some(function) = getter {
+                        match self.call_value(function, target, vec![], steps, call_depth + 1)? {
+                            CallOutcome::Value(v) => stack.push(v),
+                            CallOutcome::Thrown(e) => return Ok(RunOutcome::Thrown(e)),
+                        }
+                        ip += 1;
+                        continue;
+                    }
                     let result = result.map_err(|error| {
                         if trace_calls
                             && matches!(target, JsValue::Null | JsValue::Undefined)
@@ -7059,7 +7339,9 @@ impl JsRuntime {
                         stack
                             .pop()
                             .expect("compiler must preserve method receiver before callee")
-                    } else if self.is_strict_function(&callee) {
+                    } else if self.is_strict_function(&callee)
+                        || self.foreign_realm(&callee).is_some()
+                    {
                         JsValue::Undefined
                     } else {
                         JsValue::Object(self.global_object)
@@ -7094,6 +7376,16 @@ impl JsRuntime {
                     } else {
                         None
                     };
+                    if !resumable
+                        && env == start_env
+                        && !*direct_eval
+                        && self.restart_tail(code, ip, env, &callee, &arguments)
+                    {
+                        stack.clear();
+                        completion = JsValue::Undefined;
+                        ip = 0;
+                        continue;
+                    }
                     let result = if *direct_eval && self.is_intrinsic_eval(&callee)? {
                         self.dynamic_eval(arguments, env, steps, call_depth + 1)?
                     } else {
@@ -7151,9 +7443,23 @@ impl JsRuntime {
                 }
                 Instruction::DeleteBinding(name) => {
                     // An absent identifier is not a ReferenceError for delete.
-                    stack.push(JsValue::Boolean(
-                        self.find_binding_environment(env, name).is_none(),
-                    ));
+                    match self.with_receiver(env, name, steps, call_depth)? {
+                        CallOutcome::Thrown(e) => return Ok(RunOutcome::Thrown(e)),
+                        CallOutcome::Value(object @ JsValue::Object(_)) => {
+                            match self.with_property(
+                                "deleteProperty",
+                                vec![object, JsValue::String(name.clone())],
+                                steps,
+                                call_depth,
+                            )? {
+                                CallOutcome::Value(value) => stack.push(value),
+                                CallOutcome::Thrown(e) => return Ok(RunOutcome::Thrown(e)),
+                            }
+                        }
+                        _ => stack.push(JsValue::Boolean(
+                            self.find_binding_environment(env, name).is_none(),
+                        )),
+                    }
                 }
                 Instruction::DeleteProperty => {
                     let key = stack.pop().expect("compiler must push delete key");
@@ -7194,6 +7500,7 @@ impl JsRuntime {
                                     {
                                         false
                                     } else {
+                                        self.symbol_order.remove(&(id, symbol.id));
                                         let object = self.object_mut(id)?;
                                         if let Some(properties) = &mut object.symbol_properties {
                                             properties.remove(&symbol.id);
@@ -7301,6 +7608,10 @@ impl JsRuntime {
                 Instruction::EnterScope => {
                     env = self.allocate_environment(Some(env), EnvironmentKind::Block)?;
                 }
+                Instruction::EnterWith => {
+                    let value = stack.pop().expect("compiler must push the with object");
+                    env = self.enter_with(env, value)?;
+                }
                 Instruction::ExitScope => {
                     env = self.parent_environment(env)?;
                 }
@@ -7352,46 +7663,94 @@ impl JsRuntime {
                     continue_unwind,
                     labeled_breaks,
                     labeled_continues,
-                } => match self.run_try(template, env, steps, call_depth)? {
-                    RunOutcome::Complete(value) => completion = value,
-                    RunOutcome::Break(label) => {
-                        let destination = match &label {
-                            Some(label) => labeled_breaks
-                                .iter()
-                                .find(|jump| &jump.name == label)
-                                .map(|jump| (jump.target, jump.unwind)),
-                            None => break_target.map(|target| (target, *break_unwind)),
-                        };
-                        let Some((target, unwind)) = destination else {
-                            return Ok(RunOutcome::Break(label));
-                        };
-                        debug_assert!(target != usize::MAX && target <= code.len());
-                        for _ in 0..unwind {
-                            env = self.parent_environment(env)?;
+                } => {
+                    let result = if resumable {
+                        if call_depth >= self.call_depth_budget {
+                            return Err(JsError::execution_limit("try frame nesting exceeded"));
                         }
-                        ip = target;
-                        continue;
-                    }
-                    RunOutcome::Continue(label) => {
-                        let destination = match &label {
-                            Some(label) => labeled_continues
-                                .iter()
-                                .find(|jump| &jump.name == label)
-                                .map(|jump| (jump.target, jump.unwind)),
-                            None => continue_target.map(|target| (target, *continue_unwind)),
+                        let mut child = Some(
+                            suspended_try
+                                .take()
+                                .map(|state| *state)
+                                .unwrap_or_else(|| generator::Frame::new(env)),
+                        );
+                        let outcome = match self.run_frame(
+                            &template.try_code,
+                            env,
+                            steps,
+                            call_depth + 1,
+                            &mut child,
+                        ) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                if let Some(value) = self.error_object_from_runtime_error(&error)? {
+                                    RunOutcome::Thrown(value)
+                                } else {
+                                    return Err(error);
+                                }
+                            }
                         };
-                        let Some((target, unwind)) = destination else {
-                            return Ok(RunOutcome::Continue(label));
-                        };
-                        debug_assert!(target != usize::MAX && target <= code.len());
-                        for _ in 0..unwind {
-                            env = self.parent_environment(env)?;
+                        if let Some(child) = child {
+                            *frame = Some(generator::Frame {
+                                stack,
+                                completion,
+                                ip,
+                                awaiting: child.awaiting,
+                                child: Some(Box::new(child)),
+                                ..generator::Frame::new(env)
+                            });
+                            return Ok(outcome);
                         }
-                        ip = target;
-                        continue;
+                        outcome
+                    } else {
+                        self.run_code_catching_runtime_errors(
+                            &template.try_code,
+                            env,
+                            steps,
+                            call_depth,
+                        )?
+                    };
+                    match self.complete_try(template, env, steps, call_depth, result)? {
+                        RunOutcome::Complete(value) => completion = value,
+                        RunOutcome::Break(label) => {
+                            let destination = match &label {
+                                Some(label) => labeled_breaks
+                                    .iter()
+                                    .find(|jump| &jump.name == label)
+                                    .map(|jump| (jump.target, jump.unwind)),
+                                None => break_target.map(|target| (target, *break_unwind)),
+                            };
+                            let Some((target, unwind)) = destination else {
+                                return Ok(RunOutcome::Break(label));
+                            };
+                            debug_assert!(target != usize::MAX && target <= code.len());
+                            for _ in 0..unwind {
+                                env = self.parent_environment(env)?;
+                            }
+                            ip = target;
+                            continue;
+                        }
+                        RunOutcome::Continue(label) => {
+                            let destination = match &label {
+                                Some(label) => labeled_continues
+                                    .iter()
+                                    .find(|jump| &jump.name == label)
+                                    .map(|jump| (jump.target, jump.unwind)),
+                                None => continue_target.map(|target| (target, *continue_unwind)),
+                            };
+                            let Some((target, unwind)) = destination else {
+                                return Ok(RunOutcome::Continue(label));
+                            };
+                            debug_assert!(target != usize::MAX && target <= code.len());
+                            for _ in 0..unwind {
+                                env = self.parent_environment(env)?;
+                            }
+                            ip = target;
+                            continue;
+                        }
+                        outcome => return Ok(outcome),
                     }
-                    outcome => return Ok(outcome),
-                },
+                }
                 Instruction::Throw => {
                     let value = stack.pop().expect("compiler must push thrown value");
                     return Ok(RunOutcome::Thrown(value));
@@ -7419,16 +7778,14 @@ impl JsRuntime {
         Ok(RunOutcome::Complete(completion))
     }
 
-    fn run_try(
+    fn complete_try(
         &mut self,
         template: &TryTemplate,
         env: EnvironmentId,
         steps: &mut usize,
         call_depth: usize,
+        mut outcome: RunOutcome,
     ) -> Result<RunOutcome, JsError> {
-        let mut outcome =
-            self.run_code_catching_runtime_errors(&template.try_code, env, steps, call_depth)?;
-
         if let RunOutcome::Thrown(value) = outcome.clone()
             && let Some(catch_code) = &template.catch_code
         {
@@ -7477,6 +7834,7 @@ impl JsRuntime {
         }
     }
 
+    #[inline(always)]
     fn call_value(
         &mut self,
         callee: JsValue,
@@ -7484,6 +7842,21 @@ impl JsRuntime {
         arguments: Vec<JsValue>,
         steps: &mut usize,
         call_depth: usize,
+    ) -> Result<CallOutcome, JsError> {
+        if self.test_realms.is_some() {
+            return self.call_in_test_realm(callee, this_value, arguments, steps, call_depth);
+        }
+        self.call_with_new_target(callee, this_value, arguments, steps, call_depth, None)
+    }
+
+    fn call_with_new_target(
+        &mut self,
+        callee: JsValue,
+        this_value: JsValue,
+        arguments: Vec<JsValue>,
+        steps: &mut usize,
+        call_depth: usize,
+        new_target: Option<ObjectId>,
     ) -> Result<CallOutcome, JsError> {
         let _execution = ActiveExecutionGuard::enter(Arc::clone(&self.active_execution_depth));
         if call_depth > self.call_depth_budget {
@@ -7514,6 +7887,9 @@ impl JsRuntime {
             }
             FunctionImplementation::Builtin(BuiltinFunction::FunctionConstructor) => {
                 self.dynamic_function(arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Test262CreateRealm) => {
+                self.create_test_realm()
             }
             FunctionImplementation::Builtin(BuiltinFunction::FunctionPrototype) => {
                 Ok(CallOutcome::Value(JsValue::Undefined))
@@ -7897,7 +8273,7 @@ impl JsRuntime {
                 Err(JsError::type_error("class constructor requires new"))
             }
             FunctionImplementation::User { template, closure } => self.call_user_function(
-                id, template, closure, this_value, arguments, steps, call_depth,
+                id, template, closure, this_value, arguments, steps, call_depth, new_target,
             ),
         }
     }
@@ -7912,6 +8288,7 @@ impl JsRuntime {
         arguments: Vec<JsValue>,
         steps: &mut usize,
         call_depth: usize,
+        new_target: Option<ObjectId>,
     ) -> Result<CallOutcome, JsError> {
         // Sloppy user functions substitute the global object for null/undefined
         // this. Builtins are strict: they must receive the original receiver.
@@ -7929,6 +8306,14 @@ impl JsRuntime {
         self.environments[function_env.slot()].strict |= template.strict || template.is_method;
 
         if !template.is_arrow {
+            self.environments[function_env.slot()].bindings.insert(
+                "\0new-target".into(),
+                Binding {
+                    value: new_target.map_or(JsValue::Undefined, JsValue::Object),
+                    mutable: false,
+                    declaration_kind: VariableKind::Const,
+                },
+            );
             self.environments[function_env.slot()].bindings.insert(
                 "this".into(),
                 Binding {
@@ -7985,7 +8370,9 @@ impl JsRuntime {
                 },
             );
         }
-        if template.is_generator {
+        if template.is_generator
+            || (template.is_async && template.code.iter().any(Instruction::suspends_async))
+        {
             return self.start_generator(function_id, template, function_env, steps, call_depth);
         }
         let outcome = self.run_code(&template.code, function_env, steps, call_depth);
@@ -11066,6 +11453,7 @@ impl JsRuntime {
             | BuiltinFunction::Eval
             | BuiltinFunction::BigInt
             | BuiltinFunction::FunctionConstructor
+            | BuiltinFunction::Test262CreateRealm
             | BuiltinFunction::FunctionPrototype
             | BuiltinFunction::FunctionCall
             | BuiltinFunction::FunctionApply
@@ -11176,6 +11564,15 @@ impl JsRuntime {
         steps: &mut usize,
         call_depth: usize,
     ) -> Result<CallOutcome, JsError> {
+        if self.test_realms.is_some()
+            && let Some(realm) = self.foreign_realm(&callee)
+        {
+            // This also selects the constructor realm's intrinsic fallback
+            // when the public prototype property isn't an object.
+            return self.in_realm(realm, |vm| {
+                vm.construct_value(callee, arguments, steps, call_depth)
+            });
+        }
         let JsValue::Object(function_id) = callee.clone() else {
             return Err(JsError::type_error("value is not a constructor"));
         };
@@ -11373,6 +11770,7 @@ impl JsRuntime {
                     | BuiltinFunction::JsonParse
                     | BuiltinFunction::JsonStringify
                     | BuiltinFunction::FunctionPrototype
+                    | BuiltinFunction::Test262CreateRealm
                     | BuiltinFunction::FunctionCall
                     | BuiltinFunction::FunctionApply
                     | BuiltinFunction::FunctionBind
@@ -11431,12 +11829,13 @@ impl JsRuntime {
             _ => Some(self.object_prototype),
         };
         let receiver = self.allocate_object(ObjectKind::Ordinary, prototype, HashMap::new())?;
-        match self.call_value(
+        match self.call_with_new_target(
             callee,
             JsValue::Object(receiver),
             arguments,
             steps,
             call_depth,
+            Some(function_id),
         )? {
             CallOutcome::Value(JsValue::Object(id)) => Ok(CallOutcome::Value(JsValue::Object(id))),
             CallOutcome::Value(_) => Ok(CallOutcome::Value(JsValue::Object(receiver))),
@@ -11463,10 +11862,30 @@ impl JsRuntime {
         type_query: bool,
         steps: &mut usize,
         call_depth: usize,
+        receiver: &mut Option<ObjectId>,
     ) -> Result<CallOutcome, JsError> {
+        match self.with_receiver(start, name, steps, call_depth)? {
+            thrown @ CallOutcome::Thrown(_) => return Ok(thrown),
+            CallOutcome::Value(object @ JsValue::Object(id)) => {
+                *receiver = Some(id);
+                return self.with_property(
+                    "get",
+                    vec![object, JsValue::String(name.into())],
+                    steps,
+                    call_depth,
+                );
+            }
+            _ => {}
+        }
         let value = match self.load_binding(start, name) {
             Ok(value) => value.clone(),
-            Err(error) if type_query && error.kind == JsErrorKind::Reference => JsValue::Undefined,
+            Err(error)
+                if type_query
+                    && error.kind == JsErrorKind::Reference
+                    && self.find_binding_environment(start, name).is_none() =>
+            {
+                JsValue::Undefined
+            }
             Err(error) => return Err(error),
         };
         // The global object record can hold an internal accessor descriptor.
@@ -11496,6 +11915,18 @@ impl JsRuntime {
         steps: &mut usize,
         call_depth: usize,
     ) -> Result<CallOutcome, JsError> {
+        match self.with_receiver(start, name, steps, call_depth)? {
+            thrown @ CallOutcome::Thrown(_) => return Ok(thrown),
+            CallOutcome::Value(object @ JsValue::Object(_)) => {
+                return self.with_property(
+                    "set",
+                    vec![object, JsValue::String(name.into()), value],
+                    steps,
+                    call_depth,
+                );
+            }
+            _ => {}
+        }
         if let Some(JsValue::Object(id)) = self.heap[self.global_object.slot()].properties.get(name)
             && self.object(*id)?.kind == ObjectKind::AccessorDescriptor
             && self
@@ -11539,6 +11970,11 @@ impl JsRuntime {
                     .ok_or_else(|| JsError::reference("uninitialized module binding"));
             }
             let binding = &self.environments[environment.slot()].bindings[name];
+            if matches!(&binding.value, JsValue::Symbol(s) if s.id == UNINITIALIZED_PARAMETER) {
+                return Err(JsError::reference(format!(
+                    "uninitialized parameter {name}"
+                )));
+            }
             if name == "this"
                 && matches!(&binding.value, JsValue::Symbol(s) if s.id == classes::UNINITIALIZED_THIS)
             {
@@ -11590,6 +12026,11 @@ impl JsRuntime {
             .bindings
             .get_mut(name)
             .expect("resolved environment must contain binding");
+        if matches!(&binding.value, JsValue::Symbol(s) if s.id == UNINITIALIZED_PARAMETER) {
+            return Err(JsError::reference(format!(
+                "uninitialized parameter {name}"
+            )));
+        }
         if !binding.mutable {
             return Err(JsError::type_error(format!(
                 "assignment to constant variable {name}"
@@ -11719,12 +12160,15 @@ impl JsRuntime {
         }
         let strict = kind == EnvironmentKind::Module
             || parent.is_some_and(|id| self.environments[id.slot()].strict);
+        let has_with = matches!(kind, EnvironmentKind::With(_))
+            || parent.is_some_and(|id| self.environments[id.slot()].has_with);
         if let Some(slot) = self.free_environments.pop() {
             let generation = self.environments[slot].generation;
             self.environments[slot] = Environment {
                 parent,
                 kind,
                 strict,
+                has_with,
                 bindings: HashMap::new(),
                 alive: true,
                 generation,
@@ -11736,6 +12180,7 @@ impl JsRuntime {
                 parent,
                 kind,
                 strict,
+                has_with,
                 bindings: HashMap::new(),
                 alive: true,
                 generation: 0,
@@ -11804,11 +12249,6 @@ impl JsRuntime {
             ));
         }
         if is_accessor {
-            if matches!(key, PropertyKey::Symbol(_)) {
-                return Err(JsError::type_error(
-                    "symbol accessors are not yet implemented",
-                ));
-            }
             for name in ["get", "set"] {
                 if let Some(value) = fields.get(name) {
                     match value {
@@ -11956,6 +12396,7 @@ impl JsRuntime {
                 self.object_mut(*target)?.properties.insert(name, next);
             }
             PropertyKey::Symbol(id) => {
+                self.note_symbol(*target, id);
                 let obj = self.object_mut(*target)?;
                 obj.symbol_properties
                     .get_or_insert_with(|| Box::new(HashMap::new()))
@@ -12008,6 +12449,15 @@ impl JsRuntime {
         {
             return Ok(*found);
         }
+        if object.kind == ObjectKind::Function
+            && matches!(key,PropertyKey::Name(name) if matches!(name.as_str(),"name"|"length"))
+        {
+            return Ok(PropertyAttributes {
+                enumerable: false,
+                writable: false,
+                configurable: true,
+            });
+        }
         if object.kind == ObjectKind::RegExp
             && matches!(key, PropertyKey::Name(name) if matches!(name.as_str(),
                 "source" | "flags" | "sticky" | "multiline" | "dotAll" | "unicode" |
@@ -12048,7 +12498,9 @@ impl JsRuntime {
             PropertyAttributes::default()
         };
         let object = self.object_mut(id)?;
-        if flags == defaults {
+        let function_meta = object.kind == ObjectKind::Function
+            && matches!(&key,PropertyKey::Name(name) if matches!(name.as_str(),"name"|"length"));
+        if flags == defaults && !function_meta {
             if let Some(attributes) = &mut object.attributes {
                 attributes.remove(&key);
                 if attributes.is_empty() {
@@ -12113,8 +12565,9 @@ impl JsRuntime {
                 .insert(slot.into(), value);
             value = JsValue::Object(descriptor);
         }
-        if let PropertyKey::Name(name) = &key {
-            self.note_key(target, name);
+        match &key {
+            PropertyKey::Name(name) => self.note_key(target, name),
+            PropertyKey::Symbol(id) => self.note_symbol(target, *id),
         }
         let object = self.object_mut(target)?;
         match key {
@@ -12135,7 +12588,7 @@ impl JsRuntime {
         &mut self,
         target: ObjectId,
         source: JsValue,
-        excluded: &[String],
+        excluded: &[PropertyKey],
     ) -> Result<(), JsError> {
         match source {
             JsValue::Object(id) => {
@@ -12151,9 +12604,7 @@ impl JsRuntime {
                 }
                 let mut keys = Vec::with_capacity(count);
                 for name in self.own_names(&source, true)? {
-                    if !(donor.kind == ObjectKind::Array && name == "length")
-                        && !excluded.contains(&name)
-                    {
+                    if !(donor.kind == ObjectKind::Array && name == "length") {
                         keys.push(PropertyKey::Name(name));
                     }
                 }
@@ -12161,7 +12612,9 @@ impl JsRuntime {
                     keys.extend(symbols.keys().copied().map(PropertyKey::Symbol));
                 }
                 for key in keys {
-                    if !self.own_property_attributes(id, &key)?.enumerable {
+                    if excluded.contains(&key)
+                        || !self.own_property_attributes(id, &key)?.enumerable
+                    {
                         continue;
                     }
                     let item = match &key {
@@ -12197,11 +12650,11 @@ impl JsRuntime {
                             "string spread property budget exceeded",
                         ));
                     }
-                    let name = index.to_string();
-                    if !excluded.contains(&name) {
+                    let key = PropertyKey::Name(index.to_string());
+                    if !excluded.contains(&key) {
                         self.define_literal_property(
                             target,
-                            PropertyKey::Name(name),
+                            key,
                             JsValue::from_units(vec![unit]),
                             ObjectPropertyKind::Data,
                         )?;
@@ -12218,12 +12671,21 @@ impl JsRuntime {
         target: &JsValue,
         symbol: &JsSymbol,
     ) -> Result<JsValue, JsError> {
+        self.read_symbol(target, symbol, None)
+    }
+
+    fn read_symbol(
+        &mut self,
+        target: &JsValue,
+        symbol: &JsSymbol,
+        accessor: Option<&mut Option<JsValue>>,
+    ) -> Result<JsValue, JsError> {
         let value = self.lookup_symbol_property(target, symbol)?;
         if let JsValue::Object(id) = value
             && self.object(id)?.kind == ObjectKind::AccessorDescriptor
         {
             return match self.object(id)?.properties.get("get").cloned() {
-                Some(getter) => self.call_accessor(getter, target.clone(), Vec::new()),
+                Some(getter) => self.resolve_getter(getter, target, accessor),
                 None if classes::private_symbol(symbol) => {
                     Err(JsError::type_error("private getter is missing"))
                 }
@@ -12309,6 +12771,13 @@ impl JsRuntime {
         Ok(false)
     }
 
+    fn note_symbol(&mut self, owner: ObjectId, symbol: u64) {
+        if !self.symbol_order.contains_key(&(owner, symbol)) {
+            self.key_serial = self.key_serial.saturating_add(1);
+            self.symbol_order.insert((owner, symbol), self.key_serial);
+        }
+    }
+
     fn set_symbol_property(
         &mut self,
         target: &JsValue,
@@ -12361,10 +12830,34 @@ impl JsRuntime {
             ));
         }
         properties.insert(symbol.id, value);
+        self.note_symbol(*id, symbol.id);
         Ok(())
     }
 
+    fn resolve_getter(
+        &mut self,
+        getter: JsValue,
+        target: &JsValue,
+        accessor: Option<&mut Option<JsValue>>,
+    ) -> Result<JsValue, JsError> {
+        if let Some(out) = accessor {
+            *out = Some(getter);
+            Ok(JsValue::Undefined)
+        } else {
+            self.call_accessor(getter, target.clone(), Vec::new())
+        }
+    }
+
     pub fn get_property(&mut self, target: &JsValue, key: &str) -> Result<JsValue, JsError> {
+        self.read_property(target, key, None)
+    }
+
+    fn read_property(
+        &mut self,
+        target: &JsValue,
+        key: &str,
+        accessor: Option<&mut Option<JsValue>>,
+    ) -> Result<JsValue, JsError> {
         match target {
             JsValue::Object(id) => {
                 let kind = self.object(*id)?.kind;
@@ -12386,7 +12879,7 @@ impl JsRuntime {
                 }
                 if let Some(getter) = self.accessor_at(*id, key, "get")? {
                     return match getter {
-                        Some(function) => self.call_accessor(function, target.clone(), Vec::new()),
+                        Some(function) => self.resolve_getter(function, target, accessor),
                         None => Ok(JsValue::Undefined),
                     };
                 }
@@ -12479,6 +12972,15 @@ impl JsRuntime {
                             {
                                 return Ok(JsValue::Null);
                             }
+                        }
+                        if key == "open"
+                            && self.dom_tags.get(&node).is_some_and(|tag| tag == "details")
+                        {
+                            return Ok(JsValue::Boolean(
+                                self.dom_attributes
+                                    .get(&node)
+                                    .is_some_and(|attrs| attrs.contains_key("open")),
+                            ));
                         }
                         if key == "value"
                             && matches!(kind, ObjectKind::DomElement(_))
@@ -13230,6 +13732,31 @@ impl JsRuntime {
             }
             return Ok(());
         }
+        if key == "open"
+            && let ObjectKind::DomElement(node) = self.object(*id)?.kind
+            && self.dom_tags.get(&node).is_some_and(|tag| tag == "details")
+        {
+            if value.is_truthy() {
+                self.stage_dom_attribute(node, "open", String::new())?;
+            } else if self
+                .dom_attributes
+                .get(&node)
+                .is_some_and(|attrs| attrs.contains_key("open"))
+            {
+                if self.dom_operations.len() >= 256 {
+                    return Err(JsError::execution_limit(
+                        "DOM attribute mutation budget exceeded",
+                    ));
+                }
+                self.observe_attribute(node, "open")?;
+                self.dom_attributes.entry(node).or_default().remove("open");
+                self.dom_operations.push(DomOperation::RemoveAttribute {
+                    node,
+                    name: "open".into(),
+                });
+            }
+            return Ok(());
+        }
         if key == "value"
             && let ObjectKind::DomElement(node) = self.object(*id)?.kind
             && self
@@ -13537,6 +14064,8 @@ impl JsRuntime {
                 implementation: FunctionImplementation::User { template, closure },
             }),
         )?;
+        self.note_key(function_id, "length");
+        self.note_key(function_id, "name");
         if has_no_prototype {
             return Ok(function_id);
         }
@@ -13659,6 +14188,7 @@ impl JsRuntime {
         match (name, message) {
             (Some(name), Some("")) => name.to_owned(),
             (Some(name), Some(message)) => format!("{name}: {message}"),
+            (None, Some(message)) => format!("Error: {message}"),
             _ => value.to_js_string(),
         }
     }
@@ -13721,15 +14251,21 @@ impl JsRuntime {
             alive: true,
             generation,
         };
-        if let Some(slot) = self.free_objects.pop() {
+        let id = if let Some(slot) = self.free_objects.pop() {
             let generation = self.heap[slot].generation;
             self.heap[slot] = new_object(generation);
-            Ok(ObjectId::new(slot, generation))
+            ObjectId::new(slot, generation)
         } else {
             let slot = self.heap.len();
             self.heap.push(new_object(0));
-            Ok(ObjectId::new(slot, 0))
+            ObjectId::new(slot, 0)
+        };
+        if kind == ObjectKind::Function
+            && let Some(registry) = &mut self.test_realms
+        {
+            registry.note_function(id);
         }
+        Ok(id)
     }
 
     fn object(&self, id: ObjectId) -> Result<&JsObject, JsError> {
@@ -14808,13 +15344,18 @@ mod tests {
             "var o={};Object.defineProperty(o,'x',{value:1});Object.defineProperty(o,'x',{configurable:true})",
             "var o={};Object.defineProperty(o,'x',{value:1});Object.defineProperty(o,'x',{writable:true})",
             "var o=[];Object.defineProperty(o,'length',{value:1})",
-            "var s=Symbol('x');Object.defineProperty({},s,{get:function(){return 1;}})",
+            "var s=Symbol('x');Object.defineProperty({},s,{get:2})",
         ] {
             assert!(vm.eval_script(source).is_err(), "{source}");
         }
+        vm.eval_script("var key=Symbol('x'),container={};Object.defineProperty(container,key,{get:function(){return 1;}});").unwrap();
         vm.eval_script("var owned={};Object.defineProperty(owned,'ref',{value:{value:137}});")
             .unwrap();
         vm.collect_garbage_with_roots(&[]).unwrap();
+        assert_eq!(
+            vm.eval_script("container[key]").unwrap(),
+            JsValue::Number(1.0)
+        );
         assert_eq!(
             vm.eval_script("owned.ref.value").unwrap(),
             JsValue::Number(137.0)

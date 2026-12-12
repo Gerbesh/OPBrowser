@@ -188,6 +188,9 @@ impl JsRuntime {
     }
 
     pub(super) fn is_intrinsic_eval(&self, value: &JsValue) -> Result<bool, JsError> {
+        if self.foreign_realm(value).is_some() {
+            return Ok(false);
+        }
         let JsValue::Object(id) = value else {
             return Ok(false);
         };
@@ -247,9 +250,15 @@ impl JsRuntime {
             return Ok(CallOutcome::Value(input));
         };
         self.charge_dynamic_source(source.len(), steps, call_depth)?;
-        let program = match checked_tokens(&source)
-            .and_then(|tokens| crate::parser::parse_dynamic_program(&source, tokens, false))
-        {
+        let program = match checked_tokens(&source).and_then(|tokens| {
+            crate::parser::parse_dynamic_program(
+                &source,
+                tokens,
+                false,
+                self.find_binding_environment(parent, "\0new-target")
+                    .is_some(),
+            )
+        }) {
             Ok(program) => program,
             Err(error) => return self.dynamic_error(error),
         };
@@ -325,7 +334,7 @@ impl JsRuntime {
             Err(error) => return self.dynamic_error(error),
         };
         let program = match checked_tokens(&body)
-            .and_then(|tokens| crate::parser::parse_dynamic_program(&body, tokens, true))
+            .and_then(|tokens| crate::parser::parse_dynamic_program(&body, tokens, true, false))
         {
             Ok(program) => program,
             Err(error) => return self.dynamic_error(error),

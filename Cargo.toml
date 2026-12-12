@@ -25,6 +25,11 @@ authors = ["OPBrowser contributors"]
 [profile.dev]
 debug = 1
 
+# Reduce the interpreter's per-call native stack cost in debug and test builds.
+# Keep the same JS recursion and instruction limits as the release VM.
+[profile.dev.package.op_js]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

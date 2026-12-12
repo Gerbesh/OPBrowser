@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Grammar, execution and harness
+
+- `op_js::parser` distinguishes validation from executable lowering. `ImportPhase`, module attribute parsing, resource declarations and the regular expression scanner feed the grammar. Compiling a page still checks execution limits.
+- `bytecode` evaluates deferred binding patterns before the body. The VM uses `runtime::iteration` for iterator completion, `with_scope` for object environments and `tail` to reuse eligible activations. Generator frames retain nested try state and iterators. Native event data now carries a submitter and toggle states.
+- Only the runtime probe explicitly installs `runtime::realms`. It reuses compiled harness files across isolated VMs. The normal browser has no Test262 host. Cargo optimizes the VM in development to reduce native stack pressure. No new dependency was added.
+
 ## 12 December 2026 - Modern scripts in the page VM
 
 - `op_js::lexer` and `parser` pass expanded binding patterns, class members, chains, template sites and generator contexts into the existing compiler. `bytecode::classes` builds class templates. `await_lowering::{branches,protected}` lowers supported ordinary async control flow to promise continuations. Generator templates emit explicit suspension instructions.

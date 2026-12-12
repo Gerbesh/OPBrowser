@@ -73,6 +73,7 @@ def generate(root: Path) -> str:
         f"# entries={len(entries)}",
         f"# families={len(FAMILIES)}",
         f"# per_family_max={PER_FAMILY}",
+        "# harness=adjacent pinned Test262 harness; every listed case must pass without skips",
         "# scope=25 named language/builtin feature families; recursive JS file paths",
         "# selection=sorted paths, indices floor((2*i+1)*N/(2*k)), k=min(12,N)",
         "# no content inspection or filtering by implementation support, skip metadata or test result",

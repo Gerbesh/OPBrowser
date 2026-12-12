@@ -1,7 +1,8 @@
+use crate::parser::BindingTarget;
 use crate::{
     AssignmentTarget, BinaryOp, CatchClause, Expression, ForInitializer, JsError, JsValue,
     LogicalOp, ObjectPropertyKind, Program, Statement, SwitchCase, UnaryOp, UpdateOp,
-    VariableDeclarator, VariableKind, parse_script,
+    VariableDeclarator, VariableKind,
 };
 use std::sync::Arc;
 pub(crate) mod classes;
@@ -46,6 +47,7 @@ pub(crate) enum Instruction {
     YieldStar,
     GeneratorAwait,
     Load(String),
+    LoadCallee(String),
     TypeofBinding(String),
     DeleteBinding(String),
     DeleteProperty,
@@ -54,9 +56,15 @@ pub(crate) enum Instruction {
         kind: VariableKind,
         has_initializer: bool,
     },
-    ArrayTail(usize),
+    DupAt(usize),
+    PatternKey(usize),
+    InferBindingName(String),
+    PrepareParameters(Vec<String>),
     CheckObjectBinding,
-    ObjectRest(Vec<String>),
+    ObjectRest {
+        saved: usize,
+        refs: usize,
+    },
     Assign(String),
     UpdateBinding {
         name: String,
@@ -79,9 +87,20 @@ pub(crate) enum Instruction {
         pattern: String,
         flags: String,
     },
-    DynamicImport,
+    DynamicImport {
+        phase: crate::ImportPhase,
+        options: bool,
+    },
     ImportMeta,
     ToForOfValues,
+    IteratorStart(bool),
+    IteratorUsing,
+    IteratorNext,
+    IteratorUnpack,
+    IteratorValue,
+    IteratorSkip,
+    IteratorRest,
+    IteratorClose(bool),
     ToForInKeys,
     CreateFunction(Arc<FunctionTemplate>),
     CreateClass(Arc<classes::ClassTemplate>),
@@ -108,6 +127,7 @@ pub(crate) enum Instruction {
     DiscardPropertyReference,
     Pop,
     EnterScope,
+    EnterWith,
     ExitScope,
     UnwindScopes(usize),
     Jump(usize),
@@ -131,8 +151,18 @@ pub(crate) enum Instruction {
     Halt,
 }
 
+impl Instruction {
+    pub(crate) fn suspends_async(&self) -> bool {
+        match self {
+            Self::GeneratorAwait => true,
+            Self::Try { template, .. } => template.try_code.iter().any(Self::suspends_async),
+            _ => false,
+        }
+    }
+}
+
 pub fn compile_script(source: &str) -> Result<CompiledScript, JsError> {
-    let program = parse_script(source)?;
+    let program = crate::parser::parse_executable_script(source)?;
     Ok(compile_program(&program))
 }
 
@@ -152,6 +182,7 @@ struct Compiler {
     scope_depth: usize,
     next_private_loop: usize,
     pending_loop_labels: Vec<String>,
+    iterator_loops: Vec<(usize, String, bool)>,
 }
 
 struct ControlContext {
@@ -183,11 +214,20 @@ impl Compiler {
             self.code.push(Instruction::SetCompletion);
         }
         match statement {
+            Statement::Using { .. } => unreachable!("using rejected by executable parser"),
             Statement::Variable { kind, declarations } => {
                 self.declarations(*kind, declarations);
             }
             Statement::Block(statements) => {
                 self.block(statements);
+            }
+            Statement::With { object, body } => {
+                self.expression(object);
+                self.code.push(Instruction::EnterWith);
+                self.scope_depth += 1;
+                self.statement(body);
+                self.scope_depth -= 1;
+                self.code.push(Instruction::ExitScope);
             }
             Statement::If {
                 test,
@@ -207,7 +247,9 @@ impl Compiler {
                 name,
                 iterable,
                 body,
-            } => self.for_of_statement(*kind, name, iterable, body, false),
+                is_await,
+                is_using,
+            } => self.iterator_loop(*kind, name, iterable, body, *is_await, *is_using),
             Statement::ForIn {
                 kind,
                 name,
@@ -242,6 +284,7 @@ impl Compiler {
                 } else {
                     self.code.push(Instruction::Push(JsValue::Undefined));
                 }
+                self.close_exited_loops(0);
                 self.code.push(Instruction::Return);
             }
             Statement::Labeled { label, body } => self.labeled_statement(label, body),
@@ -327,7 +370,15 @@ impl Compiler {
         self.code.push(Instruction::ExitScope);
     }
 
-    fn binding_default(&mut self, default: &Option<Expression>) {
+    fn binding_default(&mut self, default: &Option<Expression>, target: &BindingTarget) {
+        let name = match target {
+            BindingTarget::Reference(AssignmentTarget::Identifier(name)) => Some(name),
+            _ => None,
+        };
+        self.default_value(default.as_ref(), name);
+    }
+
+    fn default_value(&mut self, default: Option<&Expression>, name: Option<&String>) {
         if let Some(default) = default {
             self.code.push(Instruction::Dup);
             self.code.push(Instruction::Push(JsValue::Undefined));
@@ -336,6 +387,14 @@ impl Compiler {
             self.code.push(Instruction::Pop);
             self.code.push(Instruction::Pop);
             self.expression(default);
+            if let Some(name) = name
+                && (matches!(
+                    default,
+                    Expression::Arrow { .. } | Expression::Function { name: None, .. }
+                ) || matches!(default, Expression::Class(class) if class.name.is_none()))
+            {
+                self.code.push(Instruction::InferBindingName(name.clone()));
+            }
             let done = self.emit_jump();
             self.patch_jump(keep, self.code.len());
             self.code.push(Instruction::Pop);
@@ -343,66 +402,145 @@ impl Compiler {
         }
     }
 
-    fn bind_object(&mut self, pattern: &crate::ObjectBinding, kind: VariableKind) {
-        self.code.push(Instruction::CheckObjectBinding);
-        for property in &pattern.properties {
-            self.code.push(Instruction::Dup);
-            self.code
-                .push(Instruction::Push(JsValue::String(property.key.clone())));
-            self.code.push(Instruction::GetProperty);
-            self.binding_default(&property.default);
-            if let Some(nested) = &property.nested {
-                self.bind_object(nested, kind);
-                continue;
-            }
-            if let Some(items) = &property.nested_array {
-                self.bind_array(items, kind);
-                continue;
-            }
-            self.code.push(Instruction::Declare {
-                name: property.name.clone(),
-                kind,
-                has_initializer: true,
-            });
+    // In a destructuring assignment, evaluate the reference before fetching
+    // the next value. The property key is converted only at PutValue.
+    fn binding_reference(&mut self, target: &BindingTarget) -> usize {
+        if let BindingTarget::Reference(AssignmentTarget::Member { object, property }) = target {
+            self.expression(object);
+            self.expression(property);
+            2
+        } else {
+            0
         }
-        if let Some(name) = &pattern.rest {
-            let excluded = pattern.properties.iter().map(|p| p.key.clone()).collect();
-            self.code.push(Instruction::ObjectRest(excluded));
-            self.code.push(Instruction::Declare {
-                name: name.clone(),
-                kind,
-                has_initializer: true,
-            });
+    }
+
+    fn bind_target(&mut self, target: &BindingTarget, kind: Option<VariableKind>) {
+        match target {
+            BindingTarget::Array(items) => self.bind_array(items, kind),
+            BindingTarget::Object(pattern) => self.bind_object(pattern, kind),
+            BindingTarget::Reference(AssignmentTarget::Identifier(name)) => {
+                if let Some(kind) = kind {
+                    self.code.push(Instruction::Declare {
+                        name: name.clone(),
+                        kind,
+                        has_initializer: true,
+                    });
+                } else {
+                    self.code.push(Instruction::Assign(name.clone()));
+                    self.code.push(Instruction::Pop);
+                }
+            }
+            BindingTarget::Reference(AssignmentTarget::Member { object, .. }) => {
+                self.code.push(Instruction::PatternKey(1));
+                self.code.push(if classes::is_super(object) {
+                    Instruction::SetSuper
+                } else {
+                    Instruction::SetProperty
+                });
+                self.code.push(Instruction::Pop);
+            }
+        }
+    }
+
+    fn bind_object(&mut self, pattern: &crate::ObjectBinding, kind: Option<VariableKind>) {
+        self.code.push(Instruction::CheckObjectBinding);
+        let mut saved = 0;
+        for property in &pattern.properties {
+            // Keep already-coerced keys only when a following rest needs them.
+            // A member reference also requires keeping the source key under it.
+            let keep = pattern.rest.is_some()
+                || matches!(
+                    property.target,
+                    BindingTarget::Reference(AssignmentTarget::Member { .. })
+                );
+            if !keep {
+                self.code.push(Instruction::Dup);
+            }
+            if let Some(computed) = &property.computed {
+                self.expression(computed);
+                self.code.push(Instruction::PatternKey(0));
+            } else {
+                self.code
+                    .push(Instruction::Push(JsValue::String(property.key.clone())));
+            }
+            if keep {
+                let refs = self.binding_reference(&property.target);
+                self.code.push(Instruction::DupAt(saved + 1 + refs));
+                self.code.push(Instruction::DupAt(1 + refs));
+            }
+            self.code.push(Instruction::GetProperty);
+            self.binding_default(&property.default, &property.target);
+            self.bind_target(&property.target, kind);
+            if pattern.rest.is_some() {
+                saved += 1;
+            } else if keep {
+                self.code.push(Instruction::Pop);
+            }
+        }
+        if let Some(target) = &pattern.rest {
+            let refs = self.binding_reference(target);
+            self.code.push(Instruction::ObjectRest { saved, refs });
+            self.bind_target(target, kind);
         } else {
             self.code.push(Instruction::Pop);
         }
     }
-    fn bind_array(&mut self, names: &[Option<crate::ArrayBinding>], kind: VariableKind) {
-        self.code.push(Instruction::ToForOfValues);
-        for (index, item) in names.iter().enumerate() {
+
+    fn bind_array(&mut self, names: &[Option<crate::ArrayBinding>], kind: Option<VariableKind>) {
+        self.code.push(Instruction::IteratorStart(false));
+        for item in names {
             let Some(item) = item else {
+                self.code.push(Instruction::Dup);
+                self.code.push(Instruction::IteratorSkip);
                 continue;
             };
-            self.code.push(Instruction::Dup);
+            let refs = self.binding_reference(&item.target);
+            self.code.push(Instruction::DupAt(refs));
             if item.rest {
-                self.code.push(Instruction::ArrayTail(index));
+                self.code.push(Instruction::IteratorRest);
             } else {
-                self.code
-                    .push(Instruction::Push(JsValue::String(index.to_string())));
-                self.code.push(Instruction::GetProperty);
-                self.binding_default(&item.default);
+                self.code.push(Instruction::IteratorValue);
+                self.binding_default(&item.default, &item.target);
             }
-            if let Some(pattern) = &item.nested {
-                self.bind_object(pattern, kind);
-            } else {
-                self.code.push(Instruction::Declare {
-                    name: item.name.clone(),
-                    kind,
-                    has_initializer: true,
-                });
+            self.bind_target(&item.target, kind);
+        }
+        self.code.push(Instruction::IteratorClose(false));
+    }
+
+    fn parameter_list(&mut self, statements: &[Statement]) {
+        let mut names = Vec::new();
+        for statement in statements {
+            if let Statement::Variable { declarations, .. } = statement {
+                for d in declarations {
+                    d.gather_names(&mut names);
+                }
             }
         }
-        self.code.push(Instruction::Pop);
+        self.code.push(Instruction::PrepareParameters(
+            names.into_iter().cloned().collect(),
+        ));
+        for statement in statements {
+            if let Statement::Variable { declarations, .. } = statement
+                && let [d] = declarations.as_slice()
+                && d.array_binding.is_none()
+                && d.object_binding.is_none()
+                && let Some(Expression::Conditional {
+                    consequent,
+                    alternate,
+                    ..
+                }) = &d.initializer
+            {
+                self.expression(alternate);
+                self.default_value(Some(consequent), Some(&d.name));
+                self.code.push(Instruction::Declare {
+                    name: d.name.clone(),
+                    kind: VariableKind::Var,
+                    has_initializer: true,
+                });
+            } else {
+                self.statement(statement);
+            }
+        }
     }
 
     fn declarations(&mut self, kind: VariableKind, declarations: &[VariableDeclarator]) {
@@ -414,9 +552,9 @@ impl Compiler {
                 self.code.push(Instruction::Push(JsValue::Undefined));
             }
             if let Some(names) = &declaration.array_binding {
-                self.bind_array(names, kind);
+                self.bind_array(names, Some(kind));
             } else if let Some(pattern) = &declaration.object_binding {
-                self.bind_object(pattern, kind);
+                self.bind_object(pattern, Some(kind));
             } else {
                 self.code.push(Instruction::Declare {
                     name: declaration.name.clone(),
@@ -589,6 +727,107 @@ impl Compiler {
 
     /// Lower the supported synchronous for-of subset to the existing
     /// scoped for-loop bytecode. Private names cannot occur in source tokens.
+    fn close_exited_loops(&mut self, keep_controls: usize) {
+        for (control, name, asynchronous) in self.iterator_loops.iter().rev() {
+            if *control < keep_controls {
+                break;
+            }
+            self.code.push(Instruction::Load(name.clone()));
+            self.code.push(Instruction::IteratorClose(*asynchronous));
+            if *asynchronous {
+                self.code.push(Instruction::GeneratorAwait);
+                self.code.push(Instruction::Pop);
+            }
+        }
+    }
+
+    fn iterator_loop(
+        &mut self,
+        kind: Option<VariableKind>,
+        name: &str,
+        iterable: &Expression,
+        body: &Statement,
+        asynchronous: bool,
+        using: bool,
+    ) {
+        let record = format!("\0iterator_{}", self.next_private_loop);
+        self.next_private_loop += 1;
+        self.code.push(Instruction::EnterScope);
+        self.scope_depth += 1;
+        self.expression(iterable);
+        self.code.push(Instruction::IteratorStart(asynchronous));
+        self.code.push(Instruction::Declare {
+            name: record.clone(),
+            kind: VariableKind::Const,
+            has_initializer: true,
+        });
+
+        let loop_start = self.code.len();
+        self.code.push(Instruction::Load(record.clone()));
+        self.code.push(Instruction::Dup);
+        self.code.push(Instruction::IteratorNext);
+        if asynchronous {
+            self.code.push(Instruction::GeneratorAwait);
+        }
+        self.code.push(Instruction::IteratorUnpack);
+        let done = self.emit_jump_if_false();
+        self.code.push(Instruction::Pop);
+        if using {
+            self.code.push(Instruction::IteratorUsing);
+        }
+        self.iterator_loops
+            .push((self.controls.len(), record.clone(), asynchronous));
+        self.push_control(true);
+        self.code.push(Instruction::EnterScope);
+        self.scope_depth += 1;
+        if let Some(kind) = kind {
+            self.code.push(Instruction::Declare {
+                name: name.into(),
+                kind,
+                has_initializer: true,
+            });
+        } else {
+            self.code.push(Instruction::Assign(name.into()));
+            self.code.push(Instruction::Pop);
+        }
+        self.statement(body);
+        self.scope_depth -= 1;
+        self.code.push(Instruction::ExitScope);
+        let context = self.pop_control();
+        for jump in context.continue_jumps {
+            self.patch_jump(jump, loop_start);
+        }
+        for index in context.continue_try_patches {
+            self.patch_try_continue(index, loop_start);
+        }
+        for index in context.labeled_continue_try_patches {
+            self.patch_labeled_try(index, &context.labels, loop_start, true);
+        }
+        self.code.push(Instruction::Jump(loop_start));
+        self.patch_jump(done, self.code.len());
+        self.code.push(Instruction::Pop);
+        self.code.push(Instruction::Pop);
+        self.code.push(Instruction::Load(record));
+        // The iterator is exhausted. No return() or extra promise turn.
+        self.code.push(Instruction::IteratorClose(false));
+        let normal_exit = self.emit_jump();
+        let break_target = self.code.len();
+        for jump in context.break_jumps {
+            self.patch_jump(jump, break_target);
+        }
+        for index in context.break_try_patches {
+            self.patch_try_break(index, break_target);
+        }
+        for index in context.labeled_break_try_patches {
+            self.patch_labeled_try(index, &context.labels, break_target, false);
+        }
+        self.close_exited_loops(self.controls.len());
+        self.iterator_loops.pop();
+        self.patch_jump(normal_exit, self.code.len());
+        self.scope_depth -= 1;
+        self.code.push(Instruction::ExitScope);
+    }
+
     fn for_of_statement(
         &mut self,
         kind: Option<VariableKind>,
@@ -901,6 +1140,7 @@ impl Compiler {
                 .push(Instruction::BreakSignal(label.map(str::to_owned)));
             return;
         };
+        self.close_exited_loops(context_index + 1);
         let scope_depth = self.controls[context_index].scope_depth;
         let unwind = self.scope_depth.saturating_sub(scope_depth);
         if unwind != 0 {
@@ -922,6 +1162,7 @@ impl Compiler {
                 .push(Instruction::ContinueSignal(label.map(str::to_owned)));
             return;
         };
+        self.close_exited_loops(context_index + 1);
         let scope_depth = self.controls[context_index].scope_depth;
         let unwind = self.scope_depth.saturating_sub(scope_depth);
         if unwind != 0 {
@@ -954,6 +1195,10 @@ impl Compiler {
 
     fn emit_callee(&mut self, callee: &Expression) -> bool {
         match callee {
+            Expression::Identifier(name) => {
+                self.code.push(Instruction::LoadCallee(name.clone()));
+                true
+            }
             Expression::Member { object, property } => {
                 self.expression(object);
                 self.code.push(Instruction::Dup);
@@ -1044,6 +1289,9 @@ impl Compiler {
     fn expression(&mut self, expression: &Expression) {
         match expression {
             Expression::Literal(value) => self.code.push(Instruction::Push(value.clone())),
+            Expression::LargeBigInt(_) => {
+                unreachable!("large literals rejected by executable parser")
+            }
             Expression::RegExp { pattern, flags } => {
                 self.code.push(Instruction::CreateRegExp {
                     pattern: pattern.clone(),
@@ -1170,11 +1418,22 @@ impl Compiler {
             Expression::TemplateStrings(site) => self
                 .code
                 .push(Instruction::TemplateStrings(Arc::new(site.clone()))),
-            Expression::DynamicImport(item) => {
-                self.expression(item);
-                self.code.push(Instruction::DynamicImport);
+            Expression::DynamicImport {
+                phase,
+                specifier,
+                options,
+            } => {
+                self.expression(specifier);
+                if let Some(item) = options {
+                    self.expression(item);
+                }
+                self.code.push(Instruction::DynamicImport {
+                    phase: *phase,
+                    options: options.is_some(),
+                });
             }
             Expression::ImportMeta => self.code.push(Instruction::ImportMeta),
+            Expression::NewTarget => self.code.push(Instruction::Load("\0new-target".into())),
             Expression::Spread(item) => {
                 self.expression(item);
                 self.code.push(Instruction::ToForOfValues);
@@ -1335,21 +1594,14 @@ impl Compiler {
                 self.code.push(Instruction::Binary(*op));
                 self.code.push(store);
             }
-            Expression::Unpack { names, value } => {
+            Expression::Destructure { pattern, value } => {
                 self.expression(value);
                 self.code.push(Instruction::Dup);
-                self.code.push(Instruction::ToForOfValues);
-                for (index, name) in names.iter().enumerate() {
-                    if let Some(name) = name {
-                        self.code.push(Instruction::Dup);
-                        self.code
-                            .push(Instruction::Push(JsValue::String(index.to_string())));
-                        self.code.push(Instruction::GetProperty);
-                        self.code.push(Instruction::Assign(name.clone()));
-                        self.code.push(Instruction::Pop);
-                    }
+                if let Some(array) = &pattern.array_binding {
+                    self.bind_array(array, None);
+                } else if let Some(object) = &pattern.object_binding {
+                    self.bind_object(object, None);
                 }
-                self.code.push(Instruction::Pop);
             }
             Expression::Assignment { target, value } => match target {
                 AssignmentTarget::Identifier(name) => {
@@ -1511,7 +1763,21 @@ pub(crate) fn compile_function_template(
     is_generator: bool,
 ) -> Arc<FunctionTemplate> {
     let mut compiler = Compiler::default();
-    compiler.variable_scope(body);
+    let deferred = params
+        .iter()
+        .filter(|name| {
+            name.strip_prefix(crate::parser::REST_PARAMETER_PREFIX)
+                .unwrap_or(name)
+                .starts_with(crate::parser::RAW_PARAMETER_PREFIX)
+        })
+        .count();
+    // The parser prepends one declaration per deferred argument. Evaluate
+    // these before hoisting any declarations from the function body.
+    let (initializers, statements) = body.split_at(deferred);
+    if deferred != 0 {
+        compiler.parameter_list(initializers);
+    }
+    compiler.variable_scope(statements);
     compiler.code.push(Instruction::Push(JsValue::Undefined));
     compiler.code.push(Instruction::Return);
     let rest = params

@@ -15,7 +15,7 @@ when its observable behavior exists.
 
 ## Current measurement
 
-The project now has three reproducible external metrics rather than milestone guesses:
+The latest recorded results are listed by suite.
 
 - **WPT Static v1 exact**: 200 pinned reftests, **197/200 (98.50%)**.
   A separate opt-in report applying only original WPT-authored
@@ -23,9 +23,10 @@ The project now has three reproducible external metrics rather than milestone gu
 - **WPT Positioning v1**: 100 pinned position/layout reftests,
   **53/100 (53.00%)**. Vertical writing, sticky, multicol and
   complete positioning remain substantially incomplete.
-- **Test262 Parser v1**: 2,000 pinned entries, 17 module cases skipped;
-  **523/1983 (26.37%)** of executable parse expectations pass.
-  This is **not** JavaScript runtime conformance.
+- **Test262 Parser v1** matched 2,000/2,000 syntax expectations including
+  25 module inputs on 12 December 2026.
+- **Test262 Runtime v1 and v2** passed 91/91 and 289/289. All three samples
+  used the same pinned upstream revision and skipped zero entries.
 
 The two remaining Rec.2020 cases use legacy color reference targets:
 they remain **counted as failed** but are classified as known non-blocking
@@ -33,8 +34,8 @@ reference divergences against CSS Color 4 gamma 2.4. See
 [Known Test Divergences](Known-Test-Divergences.md). The XYZ case is
 accepted only in the opt-in source-authored fuzzy report.
 
-The Test262 number is parse-only. It is not a JavaScript runtime percentage. Each WPT number is a
-named static subset, not a full-platform WPT percentage.
+Each number applies only to its named sample. The Test262 checkout needs
+both test and harness folders. The runtime runner checks one mode per file.
 
 Pinned upstream commits and manifests live under `compat/`. Run both local external measurements
 with:
@@ -68,9 +69,8 @@ Results are uploaded as artifacts. Successful pushes to `main` publish only badg
 and the summary to the `metrics` branch, which feeds the README badges. Pull requests do not
 receive repository write permission for this publishing step.
 
-A low conformance percentage is not itself a CI failure while the engine is under construction.
-Infrastructure failures are. The metric exists so agents and developers can choose failing
-families, make an implementation change and show an objective before/after delta.
+CI rejects missing helpers, changed counts, failures and skips in the three
+fully passing Test262 selections. WPT results retain their independent baselines.
 
 ## Expansion
 

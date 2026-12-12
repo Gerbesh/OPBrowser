@@ -223,6 +223,7 @@ impl JsRuntime {
         &mut self,
         env: EnvironmentId,
         specifier: JsValue,
+        mode: (crate::ImportPhase, JsValue),
         steps: &mut usize,
         depth: usize,
     ) -> Result<JsValue, JsError> {
@@ -246,7 +247,20 @@ impl JsRuntime {
             resolve: self.get_property(&pair, "resolve")?,
             reject: self.get_property(&pair, "reject")?,
         };
-        if !self.imports.open || self.imports.remaining == 0 || request.specifier.len() > 8192 {
+        // Never fetch a phase or an attributed request as an ordinary JS module.
+        let supported = mode.0 == crate::ImportPhase::Evaluation
+            && match &mode.1 {
+                JsValue::Undefined => true,
+                JsValue::Object(_) => {
+                    matches!(self.get_property(&mode.1, "with"), Ok(JsValue::Undefined))
+                }
+                _ => false,
+            };
+        if !supported
+            || !self.imports.open
+            || self.imports.remaining == 0
+            || request.specifier.len() > 8192
+        {
             self.complete_module_request(request, None)?;
         } else {
             self.imports.remaining -= 1;

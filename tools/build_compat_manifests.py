@@ -152,7 +152,7 @@ def main() -> int:
             f"found {len(wpt_positioning)}"
         )
 
-    write_lines(args.output / "test262-parser-v1.txt", ["OPBrowser Test262 parser subset v1", f"upstream={args.test262_revision}", f"entries={len(test262)}", "scope=test/language deterministic even-spaced sample; module tests skipped by runner"], test262)
+    write_lines(args.output / "test262-parser-v1.txt", ["OPBrowser Test262 parser subset v1", f"upstream={args.test262_revision}", f"entries={len(test262)}", "scope=test/language deterministic even-spaced sample including scripts and modules"], test262)
     write_lines(args.output / "wpt-static-v1.tsv", ["OPBrowser WPT static reftest subset v1", f"upstream={args.wpt_revision}", f"entries={len(wpt)}", "format=test-path<TAB>reference-path", "scope=static HTML reftests without script/testharness/reftest-wait"], [f"{test}\t{reference}" for test, reference in wpt])
     write_lines(args.output / "wpt-positioning-v1.tsv", ["OPBrowser WPT positioning reftest subset v1", f"upstream={args.wpt_revision}", f"entries={len(wpt_positioning)}", "format=test-path<TAB>reference-path", "scope=static positioning/visual-formatting HTML reftests without script/testharness/reftest-wait"], [f"{test}\t{reference}" for test, reference in wpt_positioning])
     print(f"Test262 parser v1: {len(test262)} entries")

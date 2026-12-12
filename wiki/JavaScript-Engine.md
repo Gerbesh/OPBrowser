@@ -1,5 +1,11 @@
 # JavaScript Engine
 
+## Pinned JavaScript checks on 12 December 2026
+
+The [compatibility command](Compatibility-Strategy.md) now checks 2,000 syntax expectations and two execution samples of 91 and 289 files. All passed. In the larger execution sample, 25 files must fail parsing and one must throw at runtime. The runner uses upstream helpers, checks asynchronous completion and enables an isolated Test262 host. The host can create up to eight extra global environments with separate core prototypes in one bounded heap. Ordinary pages cannot see `$262`.
+
+The parser handles import phases and attributes. A host without the requested module type refuses to load it. Decorators, oversized BigInt literals, standalone resource declarations and some protected awaits are ahead of executable support. Tail reuse is limited to eligible named functions whose parameters and activation can safely be reused. Suspending inside a generator catch or finally is still unsupported.
+
 ## Try the departures board (12 December 2026)
 
 Open [Next departures](../examples/js/departures/index.html) with the native browser.

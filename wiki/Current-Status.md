@@ -1,5 +1,9 @@
 # Current Project Status
 
+## JavaScript selections on 12 December 2026
+
+The [three pinned selections](Compatibility-Strategy.md) passed 2,000/2,000, 91/91 and 289/289 without skips. The first measures syntax. The other two check execution and expected failures with the original harness. [JavaScript Engine](JavaScript-Engine.md) lists the limits.
+
 ## JavaScript and real-site retest (12 December 2026)
 
 Try the [interactive departures board](JavaScript-Engine.md). The engine now parses all five captured MDN modules. Four finished on the public page. The fifth hit the 50,000-instruction limit. YouTube ran 16 scripts without a recorded failure, skipped 27 and still showed placeholders. Pikabu displayed an article image. Habr displayed the article listing with seven script failures. Reddit returned HTTP 403 before parsing.

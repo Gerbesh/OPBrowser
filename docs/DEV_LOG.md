@@ -4269,3 +4269,12 @@ This file is append-only project history.
 - Added live module namespaces, metadata, re-exports and bounded startup dynamic imports. The departures board verifies reuse and redraw on keyboard activation. Updated the JSON slice anchor and added S155 through S160 to the architecture reports.
 - Compared pinned selections with 11b3991, including positive and negative parser cases. Per-file comparison exposed early-error handling, nested binding, object super and isolated UTF-16 issues. The final unmodified probes reached 1652/1983, 91/91 and 178/179 attempted, with 110 extended cases skipped. The [detailed report](REAL_WEB_BASELINE.md) includes the four strict-only differences and missing realm support.
 - Formatting, strict workspace Clippy, 1396 workspace tests, startup, link and image smoke checks passed. Verified Release rendering and the loopback example. YouTube reached 16 / 0 / 27 but still showed placeholders. MDN reached 5 / 1 / 0 with one instruction limit. Rechecked Pikabu, Habr and Reddit. Only aggregate diagnostics are tracked.
+
+## 12 December 2026 - Run every pinned JavaScript case
+
+- Replaced helper and flag skips with the original harness, phase-aware errors and an asynchronous completion check. The isolated test host supplies additional realms for cross-global constructor tests. It stays off on pages. CI verifies the checkout and report contents before publishing results.
+- Implemented nested bindings, constructor targets, iterator closing, generator try resumption, object environments, stricter lexical and switch validation, symbol accessors and eligible self tail calls. Kept parser-only features explicit. Added the VM event payloads for form and disclosure controls.
+- The larger interpreter exhausted the default Windows stack in unoptimized debug builds. Enabling level one optimization for op_js in development fixed the standalone probe without increasing the stack or page quotas. Tests also cover non-tail exhaustion and getter exceptions.
+- Preserved every path and its order. Counts with the expanded probes rose from 1665 to 2000 parse matches and from 227 to 289 runtime-v2 matches. Runtime-v1 retained 91. No entries were skipped.
+
+- The isolated JavaScript commit passed formatting, strict workspace Clippy, 1,432 workspace tests, startup and the code graph checks. The expanded compatibility script was verified locally.

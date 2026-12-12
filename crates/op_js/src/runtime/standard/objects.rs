@@ -59,9 +59,16 @@ impl JsRuntime {
                     _ => return Err(JsError::type_error("proxy rejected array element")),
                 }
             }
-            if !self.can_write(target, &JsValue::String(name.clone()))? {
+            let key = PropertyKey::Name(name.clone());
+            let object = self.object(target)?;
+            if if object.properties.contains_key(&name) {
+                !self.own_property_attributes(target, &key)?.configurable
+            } else {
+                !object.extensible
+            } {
                 return Err(JsError::type_error("cannot set array item"));
             }
+            self.set_property_attributes(target, key, PropertyAttributes::default())?;
             self.define_literal_property(
                 target,
                 PropertyKey::Name(name),
@@ -111,6 +118,14 @@ impl JsRuntime {
                 }
             }
         }
+        keys.sort_by_key(|s| match s {
+            JsValue::Symbol(sym) => self
+                .symbol_order
+                .get(&(id, sym.id))
+                .copied()
+                .unwrap_or_default(),
+            _ => 0,
+        });
         Ok(keys)
     }
 
