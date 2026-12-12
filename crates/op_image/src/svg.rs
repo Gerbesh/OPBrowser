@@ -9,6 +9,7 @@ use super::{
     ImageError, IntrinsicSize, MAX_DIMENSION, MAX_ENCODED_BYTES, RasterImage, pixel_length,
 };
 use path::{Contour, Point};
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 const MAX_TAGS: usize = 8192;
 const MAX_SHAPES: usize = 4096;
@@ -54,6 +55,18 @@ impl<'a> Tag<'a> {
             .iter()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| *value)
+    }
+
+    fn length(&self, name: &str, size: f64, origin: f64) -> f64 {
+        self.get(name)
+            .and_then(|value| {
+                if let Some(percent) = value.strip_suffix('%') {
+                    Some(origin + size * (svg_length(percent)? / 100.0))
+                } else {
+                    svg_length(value)
+                }
+            })
+            .unwrap_or(0.0)
     }
 
     fn next(source: &mut &'a str) -> Result<Self, ImageError> {
@@ -322,19 +335,47 @@ impl View {
         Ok(mapped)
     }
 
+    // Both circle elements and round stroke caps use the same subpixel
+    // tolerance and bounded polygon. Include all four axis extrema.
+    fn circle_points(self, center: Point, radius: f64) -> Result<Vec<Point>, ImageError> {
+        let scale = self.scale.0.max(self.scale.1);
+        let steps = (TAU * (scale * radius).sqrt()).ceil().max(8.0);
+        if steps > 2048.0 {
+            return Err(ImageError::TooLarge);
+        }
+        let count = (steps as usize).next_multiple_of(4);
+        Ok((0..count)
+            .map(|i| {
+                let t = TAU * i as f64 / count as f64;
+                center + Point(t.cos(), t.sin()) * radius
+            })
+            .collect())
+    }
+
+    fn circle(self, tag: &Tag<'_>, budget: &mut SvgBudget) -> Result<Vec<Contour>, ImageError> {
+        let center = Point(
+            tag.length("cx", self.size.0, self.origin.0),
+            tag.length("cy", self.size.1, self.origin.1),
+        );
+        // Percentage radii use the normalized diagonal of the viewport.
+        let diagonal = self.size.0.hypot(self.size.1) * FRAC_1_SQRT_2;
+        let radius = tag.length("r", diagonal, 0.0);
+        if radius <= 0.0 {
+            return Ok(Vec::new());
+        }
+        let points = self.circle_points(center, radius)?;
+        charge(&mut budget.points, points.len(), MAX_POINTS)?;
+        Ok(vec![Contour {
+            points,
+            closed: true,
+        }])
+    }
+
     fn rect(self, tag: &Tag<'_>) -> Vec<Contour> {
-        let length = |name, size, origin| {
-            let value = tag.get(name)?;
-            if let Some(percent) = value.strip_suffix('%') {
-                Some(origin + size * svg_length(percent)? / 100.0)
-            } else {
-                svg_length(value)
-            }
-        };
-        let x = length("x", self.size.0, self.origin.0).unwrap_or(0.0);
-        let y = length("y", self.size.1, self.origin.1).unwrap_or(0.0);
-        let width = length("width", self.size.0, 0.0).unwrap_or(0.0);
-        let height = length("height", self.size.1, 0.0).unwrap_or(0.0);
+        let x = tag.length("x", self.size.0, self.origin.0);
+        let y = tag.length("y", self.size.1, self.origin.1);
+        let width = tag.length("width", self.size.0, 0.0);
+        let height = tag.length("height", self.size.1, 0.0);
         if width <= 0.0 || height <= 0.0 {
             return Vec::new();
         }
@@ -443,13 +484,13 @@ impl SvgBudget {
             }
             let paint = parent.map(|p| p.inherit(&tag));
             if let Some(paint) = paint
-                && matches!(tag.name, "rect" | "path")
+                && matches!(tag.name, "rect" | "circle" | "path")
             {
                 charge(&mut shapes, 1, MAX_SHAPES)?;
-                let contours = if tag.name == "rect" {
-                    view.rect(&tag)
-                } else {
-                    path::parse(tag.get("d").unwrap_or(""), view, self)?
+                let contours = match tag.name {
+                    "rect" => view.rect(&tag),
+                    "circle" => view.circle(&tag, self)?,
+                    _ => path::parse(tag.get("d").unwrap_or(""), view, self)?,
                 };
                 raster::draw(&mut image, view, &contours, paint, self)?;
             }

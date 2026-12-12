@@ -4,7 +4,6 @@ use super::{
     Cap, Contour, ImageError, Join, MAX_EDGES, MAX_WORK, Paint, Point, RasterImage, Rgba,
     SvgBudget, View, charge,
 };
-use std::f64::consts::TAU;
 
 const ROW_SAMPLES: usize = 4;
 const SUBPIXELS: usize = 16;
@@ -39,19 +38,7 @@ impl Outline<'_> {
     }
 
     fn disk(&mut self, p: Point, radius: f64) -> Result<(), ImageError> {
-        let scale = self.view.scale.0.max(self.view.scale.1);
-        let steps = (TAU * (scale * radius).sqrt()).ceil().max(8.0);
-        if steps > 2048.0 {
-            return Err(ImageError::TooLarge);
-        }
-        let count = (steps as usize).next_multiple_of(4);
-        let points: Vec<_> = (0..count)
-            .map(|i| {
-                let t = TAU * i as f64 / count as f64;
-                p + Point(t.cos(), t.sin()) * radius
-            })
-            .collect();
-        self.polygon(&points)
+        self.polygon(&self.view.circle_points(p, radius)?)
     }
 
     fn join(

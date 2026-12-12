@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shoreline | Field index</title>
+<style>
+  body { margin: 0; color: #123748; background: #f2f6f5; font-family: "Segoe UI", sans-serif }
+  header { display:flex; align-items:center; padding: 18px 24px; background:#103645; color:white; gap:28px }
+  .brand { font-size:22px; font-weight:bold }
+  nav { position:relative; display:flex; gap:16px; flex-grow:1; align-items:center }
+  coast-menu { display:contents }
+  button { display:flex; padding:8px 14px; color:#b9ebe2; background:#103645; border:1px solid #649897 }
+  button:focus { background:#246061; color:white }
+  .panel { position:absolute; left:0; right:0; padding:16px; background:white; border:1px solid #609e98; z-index:1 }
+  coast-menu:not(:focus-within) .panel { display:none }
+  .panel a { display:block; padding:8px; color:#145f65 }
+  .panel a:focus { background:#d6f1e7 }
+  coast-find { --accent:#9eeace }
+  main { padding:30px 24px; max-width:620px }
+  .kicker { font-weight:bold; color:#04766d; letter-spacing:2px; font-size:13px }
+  h1 { font-size:32px; margin:10px 0 }
+  p { line-height:1.55 }
+  @media (max-width:560px) { .brand { display:none } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Shoreline</div>
+  <nav>
+    <div><coast-menu>
+      <button>Explore</button>
+      <div class="panel">
+        <a href="vector-icons.html">Field notes</a>
+        <a href="grid-navigation.html">North coast guide</a>
+      </div>
+    </coast-menu></div>
+    <coast-find>
+      <template shadowrootmode="open">
+        <style>
+          button { display:flex; align-items:center; gap:8px; padding:7px 12px; background:var(--accent); color:#103645; border:0 }
+          button:focus { background:white }
+        </style>
+        <button title="Search preview">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="8" cy="8" r="6"/><path d="M12 12 L18 18"/>
+          </svg>
+          Search
+        </button>
+      </template>
+    </coast-find>
+  </nav>
+</header>
+<main>
+  <div class="kicker">NORTH COAST</div>
+  <h1>Field index</h1>
+  <p>Press Tab to open Explore. The next two stops take you to Field notes and the North coast guide. Press Tab again to close the menu and focus Search.</p>
+  <p>The search control demonstrates local styles, keyboard focus and a vector icon. This page has no search service.</p>
+</main>
+</body>
+</html>

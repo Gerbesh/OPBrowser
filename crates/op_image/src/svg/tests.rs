@@ -12,6 +12,38 @@ fn icon(data: &str) -> RasterImage {
 }
 
 #[test]
+fn circles_use_viewbox_percentages_and_share_the_paint_order_with_paths() {
+    // The normalized diagonal is 20, so r=25% resolves to five user units.
+    let source = br#"<svg width="28" height="4" viewBox="-14 -2 28 4" fill="blue">
+        <circle cx="50%" cy="50%" r="25%"/>
+        <path d="M-1 -2h2v4h-2Z" fill="red"/>
+        <circle r="0" fill="lime"/>
+    </svg>"#;
+    let image = decode(source, 28 * 4 * 4).unwrap();
+    assert_eq!(pixel(&image, 8, 2), [0; 4]);
+    assert_eq!(pixel(&image, 10, 2), [255, 0, 0, 255]);
+    assert_eq!(pixel(&image, 14, 2), [0, 0, 255, 255]);
+    assert_eq!(pixel(&image, 17, 2), [255, 0, 0, 255]);
+}
+
+#[test]
+fn circle_tessellation_is_bounded_across_inline_icons() {
+    let source = br#"<svg width="24" height="24"><circle cx="12" cy="12" r="8"/></svg>"#;
+    let mut budget = SvgBudget {
+        points: MAX_POINTS - 4,
+        ..SvgBudget::default()
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            budget.decode(source, 24 * 24 * 4, [0; 4]),
+            Err(ImageError::TooLarge)
+        );
+    }
+    let huge = br#"<svg width="1" height="1"><circle r="1e20"/></svg>"#;
+    assert_eq!(decode(huge, 4), Err(ImageError::TooLarge));
+}
+
+#[test]
 fn round_current_color_strokes_are_antialiased_and_premultiplied_once() {
     let source = br#"<svg width="24" height="24" viewBox="0 0 24 24"
         stroke="currentColor" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">

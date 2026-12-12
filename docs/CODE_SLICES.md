@@ -1,5 +1,14 @@
 # OPBrowser Code Slices
 
+## S150 - Scoped controls and keyboard menus
+
+1. Preserve metadata in templates. Ignore the contents of ordinary templates during document stylesheet, linked resource and script discovery. For a supported open declarative root, collect direct styles in a separate scope. Stop selector traversal at the template boundary.
+2. Inherit variables and typography through the host. Lay out the approved root as `display:contents`. Rasterize direct SVG paths and circles with the component's color. Prime alternate responsive components only from the remaining inline icon budget.
+3. On focus, rematch `:focus-within` to reveal a panel. A static flex item defers an absolute descendant with no local positioning ancestor. Replace the deferred list on remeasurement and translate it by the final item offset. Resolve the panel against the ancestor's padding box.
+4. Test focus entry and exit, pointer focus, scoped styles, inert scripts, media changes and selection of the visible link after a resize. The [offline example](../examples/css/declarative-controls.html) and optional `--tab-count` probe make each stage visible.
+
+Static roots are limited to 256 descendants and 64 KiB of text and attribute data. No slots, custom element lifecycle or JavaScript shadow tree is created. Direct out-of-flow flex children remain a separate layout task.
+
 ## S149 - Document timing at parser script execution
 
 1. Sample monotonic and wall clocks just before loading. Observe the final WinHTTP response headers and completion of the document read, before HTML decoding.

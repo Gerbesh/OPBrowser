@@ -1,4 +1,4 @@
-//! Inline path icons share the page's decoded BGRA budget, but never issue requests.
+//! Inline path and circle icons share the page's decoded BGRA budget, but never issue requests.
 
 use op_css::{ComputedStyleMap, Display, Visibility};
 use op_dom::{Document, ElementData, NodeId, NodeKind};
@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 const MAX_NODES: usize = 20_000;
 const MAX_CANDIDATES: usize = 256;
-const MAX_PATHS: usize = 16;
+const MAX_SHAPES: usize = 16;
 const MAX_ICON_SOURCE: usize = 32 * 1024;
 const MAX_PAGE_SOURCE: usize = 512 * 1024;
 const MAX_ICON_BYTES: usize = 256 * 256 * 4;
@@ -25,7 +25,20 @@ pub(super) fn load(
     let mut nodes_left = MAX_NODES - 1;
     let mut attempts = MAX_CANDIDATES;
     let mut source_left = MAX_PAGE_SOURCE;
-    while let Some(node) = pending.pop() {
+    // Visible icons have priority. Spend only the remaining page budget on
+    // static controls in alternate layouts, without walking other hidden DOM.
+    let mut alternates = computed.suppressed_template_roots().iter().copied();
+    loop {
+        let node = if let Some(node) = pending.pop() {
+            node
+        } else if nodes_left > 0
+            && let Some(root) = alternates.next()
+        {
+            nodes_left -= 1;
+            root
+        } else {
+            break;
+        };
         if attempts == 0 || source_left == 0 {
             break;
         }
@@ -37,7 +50,7 @@ pub(super) fn load(
                 || style.visibility != Visibility::Visible
                 || matches!(
                     element.tag_name.as_str(),
-                    "head" | "script" | "style" | "template" | "title" | "defs" | "use"
+                    "head" | "script" | "style" | "title" | "defs" | "use"
                 )
             {
                 continue;
@@ -99,13 +112,13 @@ fn path_icon(
     let mut source = String::from("<svg");
     append_attributes(&mut source, root, &["width", "height", "viewBox"])?;
     source.push('>');
-    let mut paths = 0;
+    let mut shapes = 0;
     for &child in children {
-        let path = match &document.node(child)?.kind {
+        let shape = match &document.node(child)?.kind {
             NodeKind::Comment(_) => continue,
             NodeKind::Text(text) if text.len() <= 1024 && text.trim().is_empty() => continue,
             NodeKind::Element(e) if matches!(e.tag_name.as_str(), "title" | "desc") => continue,
-            NodeKind::Element(e) if e.tag_name == "path" => e,
+            NodeKind::Element(e) if matches!(e.tag_name.as_str(), "path" | "circle") => e,
             // Mixed SVG content (including text and use) keeps its existing layout.
             _ => return None,
         };
@@ -115,16 +128,21 @@ fn path_icon(
         {
             continue;
         }
-        if paths == MAX_PATHS || !document.children(child).is_empty() {
+        if shapes == MAX_SHAPES || !document.children(child).is_empty() {
             return None;
         }
-        source.push_str("<path");
-        append_attributes(&mut source, path, &["d"])?;
+        if shape.tag_name == "circle" {
+            source.push_str("<circle");
+            append_attributes(&mut source, shape, &["cx", "cy", "r"])?;
+        } else {
+            source.push_str("<path");
+            append_attributes(&mut source, shape, &["d"])?;
+        }
         source.push_str("/>");
-        paths += 1;
+        shapes += 1;
     }
     source.push_str("</svg>");
-    (paths > 0 && source.len() <= MAX_ICON_SOURCE).then_some(source)
+    (shapes > 0 && source.len() <= MAX_ICON_SOURCE).then_some(source)
 }
 
 fn append_attributes(out: &mut String, element: &ElementData, geometry: &[&str]) -> Option<()> {
@@ -207,6 +225,24 @@ mod tests {
         let row = &image.pixels()[8 * 4..];
         assert_eq!(&row[4..8], &[0x56, 0x34, 0x12, 255]);
         assert_eq!(&row[24..28], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn inline_circle_and_path_form_one_current_color_search_icon() {
+        let html = "<body><div style='color:#123456'>\
+            <svg width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='currentColor'\
+             stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>\
+            <circle cx='10' cy='10' r='6'/><path d='M14 14l7 7'/>\
+            <circle style='display:none' cx='10' cy='10' r='3' fill='red'/></svg></div>";
+        let bytes = 24 * 24 * 4;
+        assert!(icons(html, bytes - 1).is_empty());
+        let elements = icons(html, bytes);
+        assert_eq!(elements.len(), 1);
+        let image = elements.values().next().unwrap();
+        let pixel = |x: usize, y: usize| image.pixels().as_chunks::<4>().0[y * 24 + x];
+        assert_eq!(pixel(10, 10), [0; 4]);
+        assert_eq!(pixel(10, 4), [0x56, 0x34, 0x12, 255]);
+        assert_eq!(pixel(18, 18), [0x56, 0x34, 0x12, 255]);
     }
 
     #[test]
@@ -303,7 +339,9 @@ mod tests {
             format!("<foreignObject>{path}</foreignObject>"),
             "<path d='M0 0H4V4Z\" />&lt;path'/>".into(),
             "<path d='M0 0H4V4Z' fill='url(https://example.test/a)'/>".into(),
-            path.repeat(MAX_PATHS + 1),
+            path.repeat(MAX_SHAPES + 1),
+            format!("{}<circle r='2'/>", path.repeat(MAX_SHAPES)),
+            "<circle cx='2' cy='2' r='url(#r)'/>".into(),
             format!("<path d='M0 0{}Z'/>", "L1 1".repeat(MAX_ICON_SOURCE / 4)),
         ] {
             let html = format!("<body><svg width='4' height='4'>{content}</svg>");

@@ -717,6 +717,7 @@ impl ComputedStyle {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComputedStyleMap {
     entries: HashMap<NodeId, ComputedStyle>,
+    suppressed_template_roots: Vec<NodeId>,
     grid_templates: HashMap<NodeId, grid::Template>,
     pseudo_entries: HashMap<(NodeId, PseudoElement), ComputedPseudoStyle>,
     custom_properties: HashMap<NodeId, Arc<CustomPropertyMap>>,
@@ -728,6 +729,12 @@ pub struct ComputedStyleMap {
 }
 
 impl ComputedStyleMap {
+    /// Static components inside a display:none ancestor can become visible
+    /// on reflow without another resource discovery pass.
+    pub fn suppressed_template_roots(&self) -> &[NodeId] {
+        &self.suppressed_template_roots
+    }
+
     /// Explicit columns after repeat() expansion, for supported row auto-placement.
     pub fn grid_columns_for(&self, node: NodeId) -> Option<&[GridTrack]> {
         self.grid_templates.get(&node)?.columns()
@@ -885,6 +892,12 @@ fn compute_subtree(
         let mut style = inherited_base(parent_style);
         apply_ua_defaults(&mut style, element);
         apply_author_declarations(&mut style, parent_style, &resolved);
+        if element.tag_name == "template" && author_styles.rendered_templates.contains(&node) {
+            style.display = Display::Contents;
+            if was_suppressed {
+                computed.suppressed_template_roots.push(node);
+            }
+        }
         if resolved
             .iter()
             .any(|d| d.declaration.name.starts_with("grid-"))

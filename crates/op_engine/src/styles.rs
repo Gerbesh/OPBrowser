@@ -53,6 +53,9 @@ pub(super) fn load_color_profiles(
             break;
         }
         let css = if let Some(element) = document.element(id) {
+            if element.tag_name == "template" {
+                continue;
+            }
             if element.tag_name.eq_ignore_ascii_case("style")
                 && is_css_type(element)
                 && attribute(element, "media").is_none_or(op_css::media_may_match_screen)
@@ -186,6 +189,12 @@ fn load_with_text_budget(
 
     let mut stack = vec![document.root()];
     while let Some(node) = stack.pop() {
+        if document
+            .element(node)
+            .is_some_and(|el| el.tag_name == "template")
+        {
+            continue;
+        }
         if let Some(element) = document.element(node)
             && element.tag_name.eq_ignore_ascii_case("link")
             && is_active_stylesheet_link(element)

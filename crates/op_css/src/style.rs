@@ -5,7 +5,9 @@ use crate::{
 };
 use op_dom::{Document, NodeId, NodeKind};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+mod shadow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StyleSource {
@@ -27,6 +29,7 @@ pub struct MatchedDeclaration {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StyleMap {
+    pub(crate) rendered_templates: HashSet<NodeId>,
     entries: HashMap<NodeId, Vec<MatchedDeclaration>>,
     pseudo_entries: HashMap<(NodeId, PseudoElement), Vec<MatchedDeclaration>>,
 }
@@ -221,7 +224,7 @@ fn collect_author_styles_with_linked_internal(
     state: &StyleInteractionState,
 ) -> StyleCollection {
     let mut errors = Vec::new();
-    let mut rules = Vec::new();
+    let mut rules = CollectedSheets::default();
     let mut next_source_order = 0;
 
     collect_stylesheet_rules(
@@ -238,12 +241,27 @@ fn collect_author_styles_with_linked_internal(
     apply_author_styles(
         document,
         document.root(),
-        &rules,
+        &rules.document,
         state,
         &mut styles,
         &mut errors,
         &mut next_source_order,
     );
+
+    for (root, local) in rules.shadow {
+        styles.rendered_templates.insert(root);
+        for &child in document.children(root) {
+            apply_author_styles(
+                document,
+                child,
+                &local,
+                state,
+                &mut styles,
+                &mut errors,
+                &mut next_source_order,
+            );
+        }
+    }
 
     StyleCollection { styles, errors }
 }
@@ -277,15 +295,50 @@ struct CollectedRule {
     declaration_orders: Vec<usize>,
 }
 
+#[derive(Default)]
+struct CollectedSheets {
+    document: Vec<CollectedRule>,
+    shadow: Vec<(NodeId, Vec<CollectedRule>)>,
+}
+
+fn is_template(document: &Document, node: NodeId) -> bool {
+    document
+        .element(node)
+        .is_some_and(|el| el.tag_name == "template")
+}
+
 fn collect_stylesheet_rules(
     document: &Document,
     node: NodeId,
     linked_stylesheets: &HashMap<NodeId, String>,
     viewport: Option<(i32, i32)>,
-    rules: &mut Vec<CollectedRule>,
+    rules: &mut CollectedSheets,
     errors: &mut Vec<StyleError>,
     next_source_order: &mut usize,
 ) {
+    if is_template(document, node) {
+        if shadow::supported(document, node) {
+            let mut local = Vec::new();
+            for &child in document.children(node) {
+                if let Some(el) = document.element(child)
+                    && el.tag_name == "style"
+                    && is_css_style_element(el)
+                    && stylesheet_media_matches(el, child, viewport, errors)
+                {
+                    append_parsed_rules(
+                        child,
+                        &descendant_text(document, child),
+                        viewport,
+                        &mut local,
+                        errors,
+                        next_source_order,
+                    );
+                }
+            }
+            rules.shadow.push((node, local));
+        }
+        return;
+    }
     let css = document.element(node).and_then(|element| {
         // Check the current viewport on each collection, even for cached links.
         // Skip inactive sheets before reading their text or parsing their rules.
@@ -299,7 +352,14 @@ fn collect_stylesheet_rules(
     });
 
     if let Some(css) = css {
-        append_parsed_rules(node, &css, viewport, rules, errors, next_source_order);
+        append_parsed_rules(
+            node,
+            &css,
+            viewport,
+            &mut rules.document,
+            errors,
+            next_source_order,
+        );
     }
 
     for child in document.children(node) {
@@ -381,6 +441,9 @@ fn apply_author_styles(
     next_source_order: &mut usize,
 ) {
     if let Some(element) = document.element(node) {
+        if element.tag_name == "template" {
+            return;
+        }
         for collected in rules {
             for pseudo in [
                 None,
@@ -488,12 +551,17 @@ fn matches_selector_at(
             .node(node)
             .and_then(|current| current.parent)
             .is_some_and(|parent| {
-                document.element(parent).is_some()
+                document
+                    .element(parent)
+                    .is_some_and(|el| el.tag_name != "template")
                     && matches_selector_at(document, parent, selector, compound_index - 1, state)
             }),
         Combinator::Descendant => {
             let mut ancestor = document.node(node).and_then(|current| current.parent);
             while let Some(candidate) = ancestor {
+                if is_template(document, candidate) {
+                    break;
+                }
                 if document.element(candidate).is_some()
                     && matches_selector_at(document, candidate, selector, compound_index - 1, state)
                 {
@@ -585,6 +653,11 @@ fn relative_selector_matches(
 }
 
 fn related_elements(document: &Document, node: NodeId, combinator: Combinator) -> Vec<NodeId> {
+    if matches!(combinator, Combinator::Child | Combinator::Descendant)
+        && is_template(document, node)
+    {
+        return Vec::new();
+    }
     match combinator {
         Combinator::Child => document
             .children(node)
@@ -599,7 +672,9 @@ fn related_elements(document: &Document, node: NodeId, combinator: Combinator) -
                 if document.element(candidate).is_some() {
                     result.push(candidate);
                 }
-                stack.extend(document.children(candidate).iter().copied());
+                if !is_template(document, candidate) {
+                    stack.extend(document.children(candidate).iter().copied());
+                }
             }
             result
         }
@@ -1040,6 +1115,79 @@ fn append_descendant_text(document: &Document, node: NodeId, output: &mut String
 mod tests {
     use super::*;
     use op_html::parse_document;
+
+    #[test]
+    fn declarative_rules_stop_at_template_boundaries_and_follow_media() {
+        let doc = parse_document(
+            r#"<style>
+            .same { color: red }
+            x-first:has(.same) { display:none }
+            </style><body>
+            <x-first id="host"><template shadowrootmode="OPEN">
+                <style>body .same, template > button { padding: 9px }
+                       .same { width: 42px }</style>
+                <style media="(min-width: 500px)">button { height: 24px }</style>
+                <button class="same" id="one">A</button>
+            </template></x-first>
+            <x-second><template shadowrootmode="open">
+                <button class="same" id="two" style="color:blue">B</button>
+            </template></x-second>
+            <template><style>.same { margin: 3px }</style></template>
+            <button id="outside" class="same">C</button>"#,
+        );
+        for width in [499, 500] {
+            let result = collect_author_styles_at_viewport(&doc, width, 300);
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+            assert_eq!(result.styles.rendered_templates.len(), 2);
+            let names = |id| {
+                result
+                    .styles
+                    .declarations_for(element_by_id(&doc, id))
+                    .iter()
+                    .map(|m| m.declaration.name.as_str())
+                    .collect::<Vec<_>>()
+            };
+            assert!(names("host").is_empty());
+            assert_eq!(names("outside"), ["color"]);
+            assert_eq!(names("two"), ["color"]);
+            if width < 500 {
+                assert_eq!(names("one"), ["width"]);
+            } else {
+                assert_eq!(names("one"), ["width", "height"]);
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_or_oversized_declarative_content_stays_inert() {
+        for (host, mode, body, after) in [
+            ("div", "closed", "Hidden", ""),
+            ("div", "open", "<slot></slot>", ""),
+            ("div", "open", "Hidden", "<span>Light</span>"),
+            (
+                "div",
+                "open",
+                "Hidden",
+                "<template shadowrootmode=open></template>",
+            ),
+            ("div", "open", "<img src='no'>", ""),
+            ("div", "open", "<script>ignored()</script>", ""),
+            ("div", "open", "<template>Hidden</template>", ""),
+            ("button", "open", "Hidden", ""),
+            ("x-box", "open", &"<br>".repeat(257), ""),
+            ("x-box", "open", &"X".repeat(65537), ""),
+        ] {
+            let html = format!(
+                "<body><{host}><template shadowrootmode='{mode}'>{body}</template>{after}</{host}>"
+            );
+            let result = collect_author_styles(&parse_document(&html));
+            assert!(
+                result.styles.rendered_templates.is_empty(),
+                "{host} {mode} {}",
+                body.len()
+            );
+        }
+    }
 
     fn first_element_by_tag(document: &Document, tag: &str) -> NodeId {
         fn find(document: &Document, node: NodeId, tag: &str) -> Option<NodeId> {

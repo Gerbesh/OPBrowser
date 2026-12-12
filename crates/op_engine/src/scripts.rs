@@ -78,6 +78,9 @@ fn snapshot_and_scripts(
             break;
         }
         if let Some(element) = document.element(node) {
+            if element.tag_name == "template" {
+                continue;
+            }
             if element.tag_name == "script" {
                 let src = element
                     .attributes
@@ -694,6 +697,17 @@ impl ParserScriptRunner<'_> {
     }
     fn execute(&mut self, document: &mut Document, script: NodeId) -> Option<ScriptFetch> {
         let element = document.element(script)?;
+        if std::iter::successors(document.node(script)?.parent, |&id| {
+            document.node(id)?.parent
+        })
+        .any(|id| {
+            document
+                .element(id)
+                .is_some_and(|el| el.tag_name == "template")
+        }) {
+            self.report.skipped += 1;
+            return None;
+        }
         let src = element
             .attributes
             .iter()

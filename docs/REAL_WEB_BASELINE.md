@@ -1,5 +1,13 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - MDN static search button and keyboard menu
+
+At 1280 by 720 the JavaScript article had 3752 connected nodes in both Release runs. The search button now shows a magnifier made of a path and a circle, alongside the full menu. Paint commands went from 797 to 799. Reported CSS diagnostics dropped from 49 to 17 because unsupported template styles no longer enter the document cascade. Five module scripts were still skipped. The button's presence does not establish a working search dialog.
+
+Fresh 390 and 1045 by 640 captures showed the control beside the compact menu and the full desktop menu respectively. A local reflow test switches between two differently sized controls and checks the icon at 640, 390 and 640 again. Initial loading and resizing use the same resource budget.
+
+A focus probe on the old layout opened the HTML panel on the fourth Tab step but placed its right edge outside the viewport. In the updated Release build, `--tab-count 4` opens a three-column panel within the menu bounds. Step 5 moves the focus indicator to its first link. Both states produced 825 paint commands. The final reflow fix preserved all pixels in the fourth-step capture. These checks cover keyboard focus on the desktop page. Pointer focus, dismissal and navigation were tested separately against local content.
+
 ## 12 December 2026 - YouTube and Reddit retest
 
 The same 1280 by 720 comparison against `ad766ed` used the public home page for YouTube and `/r/programming/` for Reddit. Both probes settled for up to 1300 ms after a successful navigation.

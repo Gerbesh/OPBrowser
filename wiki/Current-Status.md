@@ -1,5 +1,11 @@
 # Current Project Status
 
+## Search icons, menus and public feeds (12 December 2026)
+
+The [field index](../examples/css/declarative-controls.html) demonstrates [scoped controls](CSS-Syntax-Foundation.md) and a focus-driven panel. The MDN header shows a search icon on compact and desktop layouts. The HTML menu fits on screen and Tab reaches its first link. The search dialog still requires unsupported scripts.
+
+The [latest comparison](../docs/REAL_WEB_BASELINE.md) covers Pikabu, Habr, Reddit and YouTube. Both article feeds have visible content. Reddit returned HTTP 403. [Document response timing](JavaScript-Engine.md) removed one YouTube script failure, but the viewport still contains only placeholders.
+
 ## Article feeds (12 December 2026)
 
 [Flex items and floats](CSS-Box-Model.md) keep the Pikabu article column inside the visible page. [Later stylesheets](Stylesheet-Loading.md) provide the Habr theme. Hidden filters stay clipped when a flex item moves. The [live report](../docs/REAL_WEB_BASELINE.md) records remaining problems and the cost of processing additional rules.

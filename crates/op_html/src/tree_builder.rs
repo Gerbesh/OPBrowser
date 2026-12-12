@@ -569,11 +569,12 @@ impl TreeBuilder {
             } => {
                 self.flush_text();
                 self.reconstruct_active_formatting();
-                // Preserve sibling paths in inline SVG without making path
-                // a void element in ordinary HTML.
-                let closed_path =
-                    *self_closing && name == "path" && self.current_tag_name() == Some("svg");
-                self.insert_element(name, attributes, None, closed_path);
+                // Preserve sibling shapes in inline SVG without making
+                // path or circle a void element in ordinary HTML.
+                let closed_shape = *self_closing
+                    && matches!(name.as_str(), "path" | "circle")
+                    && self.current_tag_name() == Some("svg");
+                self.insert_element(name, attributes, None, closed_shape);
                 TokenAction::Consumed
             }
             Token::EndTag { name } if name == "body" => {
@@ -1577,10 +1578,21 @@ impl TreeBuilder {
             return;
         };
 
+        // Moving a template's style, link or script into the document head
+        // would make inert content active and lose the component's scope.
+        let parent = if self.open_elements.iter().rev().any(|&id| {
+            self.document
+                .element(id)
+                .is_some_and(|el| el.tag_name == "template")
+        }) {
+            self.current_parent()
+        } else {
+            head
+        };
         if is_head_void_element(name) {
-            self.insert_element(name, attributes, Some(head), true);
+            self.insert_element(name, attributes, Some(parent), true);
         } else if is_head_text_element(name) {
-            self.insert_element(name, attributes, Some(head), false);
+            self.insert_element(name, attributes, Some(parent), false);
             self.original_mode = return_mode;
             self.mode = InsertionMode::Text;
         }
@@ -2206,6 +2218,26 @@ mod tests {
         }
         let span = document.children(*html_path)[0];
         assert_eq!(document.element(span).unwrap().tag_name, "span");
+    }
+
+    #[test]
+    fn self_closing_svg_circle_does_not_capture_a_sibling_path() {
+        let doc = parse_document(
+            "<body><svg><circle r='6'/><path d='M1 1'/></svg><circle/><span>html</span></circle>",
+        );
+        let html = doc.children(doc.root())[0];
+        let body = *doc.children(html).last().unwrap();
+        let [svg, circle] = doc.children(body) else {
+            panic!("expected an SVG and a separate HTML circle");
+        };
+        let [ring, handle] = doc.children(*svg) else {
+            panic!("expected two SVG shapes");
+        };
+        assert_eq!(doc.element(*ring).unwrap().tag_name, "circle");
+        assert_eq!(doc.element(*handle).unwrap().tag_name, "path");
+        assert!(doc.children(*ring).is_empty());
+        let span = doc.children(*circle)[0];
+        assert_eq!(doc.element(span).unwrap().tag_name, "span");
     }
 
     #[test]

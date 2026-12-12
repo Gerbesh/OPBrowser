@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Search icons and keyboard menus
+
+The [field index](../examples/css/declarative-controls.html) demonstrates a component with scoped CSS and a keyboard-operated menu. A static, slot-free subset of open declarative templates now renders controls and path/circle icons. A panel inside a static flex item uses the positioned ancestor after final flex sizing. The [live retest](REAL_WEB_BASELINE.md) shows the MDN search icon at desktop and compact widths, a fully visible three-column panel and focus on its first link.
+
+MDN's search dialog and compact menu logic still require unsupported scripts. Slot projection, JavaScript shadow roots, event retargeting and directly positioned children of the flex container remain open. Next investigate module startup and remaining feed bootstrap errors without weakening the origin or script limits.
+
 ## 12 December 2026 - Document response timing
 
 Page scripts can read `performance.timing.navigationStart`, `responseStart` and `responseEnd`. The latter two use receipt of the final document headers and completion of the body read. WinHTTP does not supply the exact first-byte instant here. The [live retest](REAL_WEB_BASELINE.md) found one fewer YouTube script failure and no visible video feed. Continue with the remaining script errors and the limits that affect client startup. Reddit refused both public URLs before rendering.

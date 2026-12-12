@@ -74,6 +74,7 @@ pub(super) fn layout(
         inline_positioned: Vec::new(),
         inline_fragments: Vec::new(),
         deferred_inline: Vec::new(),
+        deferred_flex: None,
         block_epoch: 0,
         line_baselines: None,
         floats: Vec::new(),
@@ -227,6 +228,9 @@ struct Context<'a, 'm> {
     inline_positioned: Vec<InlinePositioned<'a>>,
     inline_fragments: Vec<InlineFragment>,
     deferred_inline: Vec<DeferredInlinePositioned<'a>>,
+    // Only a flex item's temporary context needs to export descendants
+    // whose containing block lies outside that item.
+    deferred_flex: Option<Vec<DeferredFlexPositioned<'a>>>,
     block_epoch: usize,
     line_baselines: Option<LineBaselines>,
     floats: Vec<FloatBox>,
@@ -294,6 +298,7 @@ struct OutputStart {
     clicks: usize,
     fragments: usize,
     deferred: usize,
+    deferred_flex: usize,
     scopes: usize,
     scrolls: usize,
 }
@@ -312,6 +317,18 @@ struct DeferredInlinePositioned<'a> {
     static_position: (i32, i32, i32),
     ancestor: NodeId,
     fallback: PositioningContext,
+}
+
+struct DeferredFlexPositioned<'a> {
+    element: InlinePositioned<'a>,
+    static_position: (i32, i32, i32),
+}
+
+impl DeferredFlexPositioned<'_> {
+    fn translate(&mut self, dx: i32, dy: i32) {
+        self.static_position.0 = self.static_position.0.saturating_add(dx);
+        self.static_position.1 = self.static_position.1.saturating_add(dy);
+    }
 }
 
 impl FloatBox {
@@ -569,6 +586,7 @@ impl FlexConstraints {
 /// Keep each element source so a changed flex size can reflow its contents.
 struct FlexItem<'a> {
     atomic: InlineAtomic,
+    positioned: Vec<DeferredFlexPositioned<'a>>,
     node: Option<NodeId>,
     style: Style,
     href: Option<&'a str>,
@@ -1040,6 +1058,7 @@ impl<'a> Context<'a, '_> {
             clicks: self.click_regions.len(),
             fragments: self.inline_fragments.len(),
             deferred: self.deferred_inline.len(),
+            deferred_flex: self.deferred_flex.as_ref().map_or(0, Vec::len),
             scopes: self.overflow.scopes.len(),
             scrolls: self.overflow.containers.len(),
         }
@@ -1093,6 +1112,11 @@ impl<'a> Context<'a, '_> {
             pending.fallback.x = pending.fallback.x.saturating_add(dx);
             pending.fallback.y = pending.fallback.y.saturating_add(dy);
         }
+        if let Some(positioned) = &mut self.deferred_flex {
+            for pending in &mut positioned[start.deferred_flex..end.deferred_flex] {
+                pending.translate(dx, dy);
+            }
+        }
         for decoration in &mut self.decorations[start.decorations..end.decorations] {
             decoration.x = decoration.x.saturating_add(dx);
             decoration.y = decoration.y.saturating_add(dy);
@@ -1132,6 +1156,25 @@ impl<'a> Context<'a, '_> {
         static_position: (i32, i32, i32),
         containing_override: Option<PositioningContext>,
     ) {
+        // A temporary flex layout starts at (0, 0). Preserve the hypothetical
+        // position until the final item offset and the real ancestor are known.
+        if let Some(pending) = &mut self.deferred_flex
+            && containing_override.is_none()
+            && (self.positioning_stack.is_empty() || style.position == Position::Fixed)
+        {
+            // Inline box indices are local to the item being measured.
+            style.inline.boxes = None;
+            pending.push(DeferredFlexPositioned {
+                element: InlinePositioned {
+                    id,
+                    href,
+                    style,
+                    display,
+                },
+                static_position,
+            });
+            return;
+        }
         let (static_x, static_y, static_width) = static_position;
         self.flush_pending_margin();
         let saved_baselines = self.line_baselines.take();
@@ -1620,7 +1663,8 @@ impl<'a> Context<'a, '_> {
         if let BlockContent::Element(id) = content
             && matches!(display, Display::Flex | Display::InlineFlex)
         {
-            let flex = self.flex_atomic(id, href, style, content_width, height_limits, false);
+            let (flex, positioned) =
+                self.flex_atomic(id, href, style, content_width, height_limits, false);
             let height = flex.height;
             if let Some(baselines) = flex.baselines {
                 baselines
@@ -1628,6 +1672,18 @@ impl<'a> Context<'a, '_> {
                     .append_to(&mut self.line_baselines);
             }
             self.append_atomic_output(flex, content_x, content_top);
+            for mut pending in positioned {
+                pending.translate(content_x, content_top);
+                let element = pending.element;
+                self.positioned_element(
+                    element.id,
+                    element.href,
+                    element.style,
+                    element.display,
+                    pending.static_position,
+                    None,
+                );
+            }
             self.y = content_top.saturating_add(height);
         } else if !grid {
             let first_letter_host = match content {
@@ -2004,6 +2060,7 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            deferred_flex: None,
             block_epoch: 0,
             line_baselines: None,
             floats: Vec::new(),
@@ -2368,6 +2425,7 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            deferred_flex: None,
             block_epoch: 0,
             line_baselines: None,
             floats: Vec::new(),
@@ -2439,6 +2497,7 @@ impl<'a> Context<'a, '_> {
                     metrics.border,
                 );
                 self.flex_atomic(id, None, style, available, height, true)
+                    .0
                     .width
             } else {
                 let (min, preferred) =
@@ -2480,6 +2539,7 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            deferred_flex: None,
             block_epoch: 0,
             line_baselines: None,
             floats: Vec::new(),
@@ -2522,7 +2582,7 @@ impl<'a> Context<'a, '_> {
         containing_width: i32,
         height: ContentHeight,
         intrinsic: bool,
-    ) -> InlineAtomic {
+    ) -> (InlineAtomic, Vec<DeferredFlexPositioned<'a>>) {
         let (main, cross) = match style.flex_direction {
             FlexDirection::Row | FlexDirection::RowReverse => {
                 (FlexAxis::Horizontal, FlexAxis::Vertical)
@@ -2543,6 +2603,7 @@ impl<'a> Context<'a, '_> {
         let children = self.document.children(id).to_vec();
         let mut pending = Vec::new();
         let mut children_out = Vec::new();
+        let mut positioned = Vec::new();
         self.push_flex_icon(id, PseudoElement::Before, href, width, &mut children_out);
         self.collect_flex_nodes(
             &children,
@@ -2828,6 +2889,10 @@ impl<'a> Context<'a, '_> {
                     last = Some(y.saturating_add(child.atomic.last_baseline()));
                 }
                 append_atomic(&mut output, child.atomic, x, y);
+                for mut pending in child.positioned {
+                    pending.translate(x, y);
+                    positioned.push(pending);
+                }
                 main_cursor = main_cursor.saturating_add(size);
                 if after_auto {
                     main_cursor = main_cursor.saturating_add(share(allocated_margins));
@@ -2846,7 +2911,7 @@ impl<'a> Context<'a, '_> {
             cross_cursor = cross_cursor.saturating_add(line_size);
         }
         (output.width, output.height) = main.orient(main_extent, cross_cursor);
-        output
+        (output, positioned)
     }
 
     /// Resolve flexible lengths before measuring line cross sizes.
@@ -3020,9 +3085,8 @@ impl<'a> Context<'a, '_> {
         resized.height = Some(LengthPercentage::Px(specified_height as f32));
         // A later stretch across a wrapped column must keep its flexed height.
         item.style.height = resized.height;
-        item.atomic = self
-            .flex_element_atomic(node, item.href, resized, constraints, None)
-            .0;
+        (item.atomic, item.positioned, _) =
+            self.flex_element_atomic(node, item.href, resized, constraints, None);
     }
 
     /// Convert an assigned outer flex width back into a content/border
@@ -3038,9 +3102,8 @@ impl<'a> Context<'a, '_> {
         let mut resized = flex_item_zero_auto_margins(item.style);
         let metrics = resolve_block_horizontal(resized, containing_width);
         resized.width = Some(metrics.flex_width(resized.box_sizing, outer_width));
-        item.atomic = self
-            .flex_element_atomic(node, item.href, resized, constraints, None)
-            .0;
+        (item.atomic, item.positioned, _) =
+            self.flex_element_atomic(node, item.href, resized, constraints, None);
     }
 
     fn collect_flex_nodes(
@@ -3100,7 +3163,7 @@ impl<'a> Context<'a, '_> {
                             .computed_styles
                             .style_for(*id)
                             .filter(|s| constraints.uses_auto_minimum(s));
-                        let (atomic, auto_minimum) = self.flex_element_atomic(
+                        let (atomic, positioned, auto_minimum) = self.flex_element_atomic(
                             *id,
                             current_href,
                             base_style,
@@ -3109,6 +3172,7 @@ impl<'a> Context<'a, '_> {
                         );
                         output.push(FlexItem {
                             atomic,
+                            positioned,
                             node: Some(*id),
                             style: base_style,
                             href: current_href,
@@ -3185,6 +3249,7 @@ impl<'a> Context<'a, '_> {
             .max(0);
         let height = lines.bottom().max(0);
         output.push(FlexItem {
+            positioned: Vec::new(),
             atomic: InlineAtomic {
                 hit_node: None,
                 hit_regions: lines.hit_regions,
@@ -3213,7 +3278,7 @@ impl<'a> Context<'a, '_> {
         mut style: Style,
         constraints: FlexConstraints,
         minimum_style: Option<&ComputedStyle>,
-    ) -> (InlineAtomic, i32) {
+    ) -> (InlineAtomic, Vec<DeferredFlexPositioned<'a>>, i32) {
         let containing_width = constraints.width;
         let display = self.document.element(id).map_or(Display::Block, |element| {
             self.element_display(id, &element.tag_name)
@@ -3271,6 +3336,7 @@ impl<'a> Context<'a, '_> {
             inline_positioned: Vec::new(),
             inline_fragments: Vec::new(),
             deferred_inline: Vec::new(),
+            deferred_flex: Some(Vec::new()),
             block_epoch: 0,
             line_baselines: None,
             floats: Vec::new(),
@@ -3335,8 +3401,10 @@ impl<'a> Context<'a, '_> {
                 containing_width,
             )))
         });
+        let positioned = local.deferred_flex.take().unwrap_or_default();
         (
             local.finish_atomic(width, height, Some(baselines), 0, 0),
+            positioned,
             auto_minimum,
         )
     }

@@ -1,5 +1,13 @@
 # CSS Syntax Foundation
 
+## Static declarative controls (12 December 2026)
+
+A supported host can contain one `<template shadowrootmode="open">` and only whitespace or comments beside it. The renderer accepts a small set of text, button and SVG elements plus direct style blocks. It limits each component to 256 descendants and 64 KiB of text and attribute data. Ordinary templates, scripts, nested templates, slots, closed roots and mixed light content do not enter this rendering path.
+
+The host passes inherited properties and CSS variables to its contents. Local selectors cannot climb through the root. Document styles do not match inner controls. This is a rendering subset. The DOM has no JavaScript shadow-root API, slot assignment or event retargeting.
+
+Open the [field index](../examples/css/declarative-controls.html) and press Tab. Explore shows a panel. Two more steps reach its two links. A fourth moves to the Search preview and closes the panel. The example uses CSS focus states without a script or search backend.
+
 ## Grid columns (12 December 2026)
 
 `display: grid` and `display: block grid` enable [horizontal grid layout](CSS-Box-Model.md) with an explicit `grid-template-columns` list. Supported tracks include lengths, percentages, `auto`, `min-content`, `max-content`, fractional units and `minmax(0, 1fr)` with a length or percentage minimum. Integer `repeat()` expands to at most 32 columns in total. Custom properties resolve before parsing. The layout shares gap and alignment values with flexbox and accepts `justify-items` and `justify-self`.

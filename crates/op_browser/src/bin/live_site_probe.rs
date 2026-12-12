@@ -119,12 +119,23 @@ fn run() -> Result<(), String> {
     let mut url = None;
     let mut bitmap = None;
     let mut settle_ms = 1300_u64;
+    let mut tab_count = 0_u8;
     let mut width = 1280_i32;
     let mut height = 720_i32;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--url" => url = args.next(),
             "--bitmap" => bitmap = args.next().map(PathBuf::from),
+            "--tab-count" => {
+                tab_count = args
+                    .next()
+                    .ok_or("missing tab-count")?
+                    .parse()
+                    .map_err(|_| "bad tab-count")?;
+                if tab_count > 16 {
+                    return Err("tab-count exceeds 16".into());
+                }
+            }
             "--settle-ms" => {
                 settle_ms = args
                     .next()
@@ -186,6 +197,16 @@ fn run() -> Result<(), String> {
     }
     report("settle_ticks", ticks);
     report("settle_repaints", repaints);
+    // Opt in to keyboard focus traversal without activating links or controls.
+    if tab_count > 0 {
+        report("phase", "focus");
+        for _ in 0..tab_count {
+            page = engine
+                .focus_next(false, width, height)
+                .ok_or("no focusable target")?;
+        }
+        report("focus_steps", tab_count);
+    }
     report(
         "script_executed",
         engine.active_script_report().map_or(0, |r| r.executed),

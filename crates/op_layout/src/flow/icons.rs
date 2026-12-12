@@ -129,6 +129,7 @@ impl<'a> Context<'a, '_> {
         {
             output.push(FlexItem {
                 atomic: self.icon_atomic(id, pseudo, href, &icon),
+                positioned: Vec::new(),
                 node: None,
                 style: icon.style,
                 href,

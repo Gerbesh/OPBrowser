@@ -2,6 +2,26 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S150",
+      "title": "Declarative search controls and focus-driven menu panels",
+      "status": "Scoped styles, inert templates, SVG circles, positioned panels, responsive focus and link activation tested",
+      "steps": [
+        {"path": "crates/op_html/src/tree_builder.rs", "symbol": "fn process_head_token"},
+        {"path": "crates/op_css/src/style/shadow.rs", "symbol": "fn supported"},
+        {"path": "crates/op_css/src/style.rs", "symbol": "fn collect_stylesheet_rules"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn compute_subtree"},
+        {"path": "crates/op_engine/src/images/inline_svg.rs", "symbol": "fn path_icon"},
+        {"path": "crates/op_image/src/svg.rs", "symbol": "fn circle"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "struct DeferredFlexPositioned"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn positioned_element"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn flex_atomic"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn focus_next"},
+        {"path": "crates/op_browser/src/bin/live_site_probe.rs", "symbol": "fn run"},
+        {"path": "crates/op_engine/tests/declarative_controls.rs", "symbol": "fn menu_link_navigates_at_its_painted_position_after_resize"}
+      ],
+      "limitation": "Only small open roots without slots or light content. No JavaScript shadow API. Absolute descendants of static flex items are covered, direct absolute flex children are not."
+    },
+    {
       "id": "S149",
       "title": "Navigation clocks from document loading to JavaScript",
       "status": "Read-only timestamps, delayed HTTP response, reload and local pages tested",

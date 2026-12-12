@@ -1,5 +1,13 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Static control styling and positioned menus
+
+- `op_html::TreeBuilder::process_head_token` retains style, link and script nodes inside their template. Engine stylesheet discovery and script execution skip template resources. Direct self-closing SVG paths and circles remain siblings.
+- `op_css::style::shadow::supported` checks the host and a bounded subtree. `CollectedSheets` separates document rules from each accepted template's local styles. `StyleMap::rendered_templates` makes those template boxes transparent in computed layout. Custom properties inherit from the host.
+- `ComputedStyleMap::suppressed_template_roots` lists alternate components under hidden ancestors. `op_engine::images::inline_svg` can spend the remaining page budget on them after visible artwork. `op_image::svg` shares bounded circle tessellation with round stroke caps.
+- `op_layout::flow::DeferredFlexPositioned` carries a descendant and its hypothetical position through final item sizing. Nested static items forward the request until the positioned containing block is available. The final overlay participates in paint and hit testing.
+- `live_site_probe --tab-count` uses `Engine::focus_next` after settling. The default remains zero. No new dependencies.
+
 ## 12 December 2026 - Network timing for page scripts
 
 - `op_net::HttpResponseTiming` holds monotonic instants observed at the final response headers and end of body. Only HTTP document loads populate `LoadedDocument::http_timing`.
