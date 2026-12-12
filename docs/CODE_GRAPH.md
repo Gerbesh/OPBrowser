@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Automatic flex minimums
+
+`op_css::ComputedStyle::{min_width,min_height}` keep `None` for `auto` and `Some(LengthPercentage::ZERO)` for an explicit zero. Outside the automatic flex path the layout style resolves absent minimums to zero.
+
+`FlexConstraints::uses_auto_minimum` selects eligible items. `Context::flex_element_atomic` reuses measured widths or the natural content height returned by `Context::block`. `FlexConstraints::content_minimum` applies the original specified and maximum size caps, then converts to an outer size. `FlexItem::auto_minimum` is separate from the base. `FlexItem::hypothetical_size` feeds line breaking and `Context::resolve_flex_line` freezes items before the final reflow. No new dependencies.
+
 ## 12 December 2026 - Flex gaps and content height
 
 `op_css::FlexGap` stores row and column values as `LengthPercentage` in `ComputedStyle`. Table spacing retains its separate `BorderSpacing` representation. `op_layout::flow::FlexConstraints::gaps` resolves the percentages against physical content dimensions before mapping them to main and cross axes.

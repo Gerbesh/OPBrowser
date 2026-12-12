@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Automatic flex item minimums (R2d partial)
+
+The CSS cascade distinguishes automatic minimums from explicit zero. Non-scrollable row items use measured content widths and columns reuse natural block heights. The line builder considers these minimums when wrapping, then distributes flexible space from the original bases and freezes constrained items. See the [local example](../examples/css/flex-minimums.html).
+
+The [four-site Release comparison](REAL_WEB_BASELINE.md) found no confirmed visual improvement on live pages. GitHub Explore still shows an expanded menu. Its diagnostics include 357 unsupported media conditions. Reproduce the relevant conditions in isolated fixtures before drawing conclusions about the menu. Intrinsic sizes of complex nested items, aspect ratio transfer, complete line breaking and redistribution after maximum constraints remain open.
+
 ## 12 December 2026 - Percentage gaps and flex height constraints (R2d partial)
 
 The cascade keeps percentages until layout can resolve each gap against its own content dimension. Columns and rows now use min/max-height bounds during flex sizing and alignment. The [column fixture](../examples/css/flex-columns.html) shows an auto-height column with a minimum and a wrapped column with mixed percentage and pixel gaps.

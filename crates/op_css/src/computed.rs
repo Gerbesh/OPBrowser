@@ -517,10 +517,12 @@ pub struct ComputedStyle {
     pub padding: PaddingEdges,
     pub border: BorderEdges,
     pub width: Option<LengthPercentage>,
-    pub min_width: LengthPercentage,
+    /// None preserves the automatic minimum for layout.
+    pub min_width: Option<LengthPercentage>,
     pub max_width: Option<LengthPercentage>,
     pub height: Option<LengthPercentage>,
-    pub min_height: LengthPercentage,
+    /// None preserves the automatic minimum for layout.
+    pub min_height: Option<LengthPercentage>,
     pub max_height: Option<LengthPercentage>,
     pub box_sizing: BoxSizing,
     pub border_collapse: BorderCollapse,
@@ -654,10 +656,10 @@ impl ComputedStyle {
             padding: PaddingEdges::ZERO,
             border: BorderEdges::NONE,
             width: None,
-            min_width: LengthPercentage::ZERO,
+            min_width: None,
             max_width: None,
             height: None,
-            min_height: LengthPercentage::ZERO,
+            min_height: None,
             max_height: None,
             box_sizing: BoxSizing::ContentBox,
             border_collapse: BorderCollapse::Separate,
@@ -2220,12 +2222,13 @@ fn apply_author_declarations(
     }) {
         style.width = resolve_non_inherited(value, parent_style.map(|parent| parent.width), None);
     }
-    style.min_width = resolve_size_property(
+    style.min_width = resolve_optional_size_property(
         declarations,
         "min-width",
         style.font_size_px,
         parent_style.map(|parent| parent.min_width),
-        LengthPercentage::ZERO,
+        None,
+        true,
     );
     style.max_width = resolve_optional_size_property(
         declarations,
@@ -2240,12 +2243,13 @@ fn apply_author_declarations(
     }) {
         style.height = resolve_non_inherited(value, parent_style.map(|parent| parent.height), None);
     }
-    style.min_height = resolve_size_property(
+    style.min_height = resolve_optional_size_property(
         declarations,
         "min-height",
         style.font_size_px,
         parent_style.map(|parent| parent.min_height),
-        LengthPercentage::ZERO,
+        None,
+        true,
     );
     style.max_height = resolve_optional_size_property(
         declarations,
@@ -3280,21 +3284,6 @@ fn resolve_optional_size_property(
     resolve_non_inherited(value, parent, initial)
 }
 
-fn resolve_size_property(
-    declarations: &[MatchedDeclaration],
-    property: &str,
-    font_px: f32,
-    parent: Option<LengthPercentage>,
-    initial: LengthPercentage,
-) -> LengthPercentage {
-    let Some((_, value)) = winning_value(declarations, property, |tokens| {
-        parse_required_size(tokens, font_px)
-    }) else {
-        return initial;
-    };
-    resolve_non_inherited(value, parent, initial)
-}
-
 fn parse_optional_size(
     tokens: &[TokenKind],
     font_px: f32,
@@ -3312,14 +3301,6 @@ fn parse_optional_size(
     }
     parse_length_percentage_token(single_significant_token(tokens)?, font_px, false, true)
         .map(|value| Specified::Value(Some(value)))
-}
-
-fn parse_required_size(tokens: &[TokenKind], font_px: f32) -> Option<Specified<LengthPercentage>> {
-    if let Some(keyword) = global_keyword(tokens) {
-        return Some(keyword.map(|()| LengthPercentage::ZERO));
-    }
-    parse_length_percentage_token(single_significant_token(tokens)?, font_px, false, true)
-        .map(Specified::Value)
 }
 
 fn winning_border_width(
@@ -6063,6 +6044,40 @@ mod tests {
     }
 
     #[test]
+    fn automatic_minimum_sizes_remain_distinct_from_explicit_zero() {
+        use LengthPercentage::{Percent, Px};
+
+        let document = parse_document(
+            "<div id='parent' style='min-width:25%;min-height:12px'>\
+             <i id='plain'></i>\
+             <i id='zero' style='min-width:0;min-height:0px'></i>\
+             <i id='auto' style='min-width:0;min-width:auto;min-height:10%;min-height:AUTO'></i>\
+             <i id='inherit' style='min-width:inherit;min-height:inherit'></i>\
+             <i id='reset' style='min-width:0;min-width:initial;min-height:0;min-height:unset'></i>\
+             <i id='priority' style='min-width:auto!important;min-width:2px;min-height:0%!important;min-height:auto'></i>\
+             <i id='invalid' style='min-width:7px;min-width:none;min-height:8px;min-height:-1%;\
+                max-width:9px;max-width:auto;max-height:10px;max-height:auto'></i></div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let minimum = |id| {
+            let style = computed.style_for(find_by_id(&document, id)).unwrap();
+            (style.min_width, style.min_height)
+        };
+        assert_eq!(minimum("plain"), (None, None));
+        assert_eq!(minimum("zero"), (Some(Px(0.0)), Some(Px(0.0))));
+        assert_eq!(minimum("auto"), (None, None));
+        assert_eq!(minimum("inherit"), (Some(Percent(0.25)), Some(Px(12.0))));
+        assert_eq!(minimum("reset"), (None, None));
+        assert_eq!(minimum("priority"), (None, Some(Percent(0.0))));
+        assert_eq!(minimum("invalid"), (Some(Px(7.0)), Some(Px(8.0))));
+        let invalid = computed
+            .style_for(find_by_id(&document, "invalid"))
+            .unwrap();
+        assert_eq!(invalid.max_width, Some(Px(9.0)));
+        assert_eq!(invalid.max_height, Some(Px(10.0)));
+    }
+
+    #[test]
     fn computes_percent_auto_sizes_box_sizing_and_relative_units() {
         let document = parse_document(
             "<div id='box' style='font-size:20px; width:50%; min-width:12em; max-width:40rem; height:120px; min-height:4em; margin:10% auto -1em; padding:5% 1em; box-sizing:border-box; border-width:thin medium thick 4px; border-style:solid; border-color:red green blue #123456'>x</div>",
@@ -6072,10 +6087,10 @@ mod tests {
         let style = computed.style_for(find_by_id(&document, "box")).unwrap();
 
         assert_eq!(style.width, Some(LengthPercentage::Percent(0.5)));
-        assert_eq!(style.min_width, LengthPercentage::Px(240.0));
+        assert_eq!(style.min_width, Some(LengthPercentage::Px(240.0)));
         assert_eq!(style.max_width, Some(LengthPercentage::Px(640.0)));
         assert_eq!(style.height, Some(LengthPercentage::Px(120.0)));
-        assert_eq!(style.min_height, LengthPercentage::Px(80.0));
+        assert_eq!(style.min_height, Some(LengthPercentage::Px(80.0)));
         assert_eq!(style.box_sizing, BoxSizing::BorderBox);
         assert_eq!(
             style.margin.top,

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OPBrowser - Automatic flex minimums</title>
+<style>
+body { margin: 0; background: #f1f3f6; color: #172e43; font-family: Arial; }
+main { margin: 32px; }
+.label { font-size: 13px; font-weight: bold; color: #116863; }
+h1 { font-size: 34px; margin: 8px 0 24px; }
+.examples { display: flex; flex-wrap: wrap; gap: 16px; }
+.card { width: 364px; padding: 20px; background: white; }
+h2 { font-size: 20px; margin: 0 0 18px; }
+.sample { display: flex; gap: 10px; height: 158px; }
+.item { flex: 1; padding: 12px; line-height: 24px; background: #b7e5dc; }
+.heading { font-size: 26px; line-height: 34px; font-weight: bold; }
+.status { background: #bcd8f7; font-weight: bold; }
+.column { flex-direction: column; }
+.column .item { background: #ffd2ad; }
+.column .status { background: #d7cefa; }
+p { margin: 16px 0 0; font-size: 15px; color: #42586c; }
+</style>
+</head>
+<body>
+<main>
+  <div class="label">OPBROWSER / FLEXBOX</div>
+  <h1>Automatic minimums</h1>
+  <div class="examples">
+    <div class="card">
+      <h2>Row</h2>
+      <div class="sample">
+        <div class="item heading">Documentation</div>
+        <div class="item status">Ready</div>
+      </div>
+      <p>The long word sets the minimum width of the first item. The second gets the remaining space.</p>
+    </div>
+    <div class="card">
+      <h2>Column</h2>
+      <div class="sample column">
+        <div class="item">Review the layout<br>Check the native pixels<br>Publish the changes</div>
+        <div class="item status">Ready</div>
+      </div>
+      <p>Three lines and padding set the minimum height. The second item starts below the text.</p>
+    </div>
+  </div>
+</main>
+</body>
+</html>

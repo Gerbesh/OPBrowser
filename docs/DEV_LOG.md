@@ -4167,3 +4167,10 @@ This file is append-only project history.
 - Shared the content height calculation across blocks and flex containers. A minimum wins over a conflicting maximum. Automatic heights can now constrain wrapping, growth, shrinkage, stretching and line distribution without supplying a percentage basis for descendants.
 - Added nine regression tests including a padded Windows pixel case. Verified 1,106 workspace tests, strict Clippy, formatting, startup and both offline examples. Inspected the [column fixture](../examples/css/flex-columns.html) with the 28px row gap and 16px column gap.
 - Automatic flex item minimums and full intrinsic sizing remain incomplete. Live pages were not evaluated.
+
+## 2026-12-12 - Automatic flex item minimums
+
+- Preserved the distinction between automatic and zero CSS minimum sizes. A flex row can now protect an unbroken word, and a column can use its existing block layout to protect several lines without laying the block out twice. Explicit zero and scrollable overflow still permit shrinking.
+- Used the constrained size to form lines and retained the original flex basis for distributing space. Added 11 CSS, geometry and native rendering tests. The [local example](../examples/css/flex-minimums.html) kept the heading on one line and all three instructions inside their background.
+- Verified formatting, strict Clippy, all 1,117 workspace tests on rerun, startup, four offline examples and the generated code index. The earlier run exposed a timing assumption in the interval cancellation test.
+- Compared Release builds against `52756ca` on [four public sites](REAL_WEB_BASELINE.md). GitHub Explore and MDN produced identical pixels. Pikabu responses varied and Wikipedia timed out in both builds. No live rendering improvement was established.

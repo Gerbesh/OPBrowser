@@ -1062,6 +1062,50 @@ mod overflow_tests {
     }
 
     #[test]
+    fn flex_minimum_example_keeps_the_long_heading_intact() {
+        let page = Engine::new().render_html(
+            include_str!("../../../examples/css/flex-minimums.html"),
+            952,
+            514,
+        );
+        assert!(page.commands.iter().any(|cmd| matches!(
+            cmd,
+            op_paint::PaintCommand::Text { text, .. } if text == "Documentation"
+        )));
+    }
+
+    #[test]
+    fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels() {
+        let engine = Engine::new();
+        for (minimum, footer_y) in [("", 48), ("min-height:0", 36)] {
+            let html = format!(
+                "<body style='margin:0'><div style='display:flex;flex-direction:column;\
+                 width:100px;height:60px;font-size:16px;line-height:24px'>\
+                 <div style='background:#f00000;{minimum}'>A<br>B</div>\
+                 <div style='height:24px;flex-shrink:0;background:#0000f0'></div></div></body>"
+            );
+            let page = engine.render_html(&html, 240, 140);
+            let (left, top) = page
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    op_paint::PaintCommand::FillRect { x, y, color, .. }
+                        if (color.r, color.g, color.b) == (240, 0, 0) =>
+                    {
+                        Some((*x, *y))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let pixels = op_platform_win::render_display_list_to_bgra(&page, 240, 140).unwrap();
+            let pixel = |y| rgb_at(&pixels, 240, left + 80, top + y);
+            assert_eq!(pixel(footer_y - 1), (240, 0, 0), "{minimum}");
+            assert_eq!(pixel(footer_y), (0, 0, 240), "{minimum}");
+            assert_eq!(pixel(footer_y + 23), (0, 0, 240), "{minimum}");
+        }
+    }
+
+    #[test]
     fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels() {
         let page = Engine::new().render_html(
             "<body style='margin:0'><div style='display:flex;flex-wrap:wrap;align-content:flex-start;\

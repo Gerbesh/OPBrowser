@@ -347,6 +347,14 @@ impl UsedBlockHorizontal {
             .saturating_add(self.border.right.width)
     }
 
+    fn vertical_extras(self) -> i32 {
+        self.padding
+            .top
+            .saturating_add(self.padding.bottom)
+            .saturating_add(self.border.top.width)
+            .saturating_add(self.border.bottom.width)
+    }
+
     fn specified_width(self, sizing: BoxSizing, content: i32) -> LengthPercentage {
         let width = match sizing {
             BoxSizing::ContentBox => content,
@@ -469,6 +477,59 @@ impl FlexConstraints {
         })
     }
 
+    fn uses_auto_minimum(self, style: &ComputedStyle) -> bool {
+        // A scrollable overflow value on either axis makes the other
+        // visible/clip axis compute to auto/hidden.
+        matches!(style.overflow_x, Overflow::Visible | Overflow::Clip)
+            && matches!(style.overflow_y, Overflow::Visible | Overflow::Clip)
+            && match self.main {
+                FlexAxis::Horizontal => style.min_width.is_none(),
+                FlexAxis::Vertical => style.min_height.is_none(),
+            }
+    }
+
+    /// Convert a content minimum to an outer size once. The preferred
+    /// size is the author's width/height, even when flex-basis replaces it.
+    fn content_minimum(
+        self,
+        style: &ComputedStyle,
+        used: UsedBlockHorizontal,
+        content: i32,
+    ) -> i32 {
+        let (extras, margins, specified, maximum) = match self.main {
+            FlexAxis::Horizontal => {
+                let extras = used.horizontal_extras();
+                let resolve =
+                    |size| size_to_content_width(size, style.box_sizing, self.width, extras);
+                (
+                    extras,
+                    used.margin_left.saturating_add(used.margin_right),
+                    style.width.map(resolve),
+                    style.max_width.map(resolve),
+                )
+            }
+            FlexAxis::Vertical => {
+                let extras = used.vertical_extras();
+                let margins = resolve_vertical_margin(style.margin.top, self.width)
+                    .saturating_add(resolve_vertical_margin(style.margin.bottom, self.width));
+                let resolve =
+                    |size| size_to_content_height(size, style.box_sizing, self.height, extras);
+                (
+                    extras,
+                    margins,
+                    style.height.and_then(resolve),
+                    style.max_height.and_then(resolve),
+                )
+            }
+        };
+        content
+            .min(specified.unwrap_or(i32::MAX))
+            .min(maximum.unwrap_or(i32::MAX))
+            .saturating_add(extras)
+            .saturating_add(margins)
+            .max(0)
+    }
+
     fn minimum_main_size(self, item: &FlexItem<'_>) -> i32 {
         if item.node.is_none() {
             return self.main.size(item);
@@ -513,9 +574,16 @@ struct FlexItem<'a> {
     href: Option<&'a str>,
     grow: f32,
     shrink: f32,
+    // Preserve the unclamped basis for growth. Line breaking uses the
+    // hypothetical size, while flexing can freeze an item at this floor.
+    auto_minimum: i32,
 }
 
 impl FlexItem<'_> {
+    fn hypothetical_size(&self, main: FlexAxis) -> i32 {
+        main.size(self).max(self.auto_minimum)
+    }
+
     fn alignment(&self, parent: AlignItems) -> AlignItems {
         if self.node.is_some() {
             self.style.align_self.unwrap_or(parent)
@@ -1339,7 +1407,7 @@ impl<'a> Context<'a, '_> {
         style: Style,
         containing_x: i32,
         containing_width: i32,
-    ) {
+    ) -> i32 {
         let containing_height = self.flow_height_stack.last().copied().flatten();
         self.block_epoch = self.block_epoch.saturating_add(1);
 
@@ -1356,7 +1424,7 @@ impl<'a> Context<'a, '_> {
                 self.self_collapsing_block_margin(id, style, containing_width, containing_height)
         {
             self.merge_pending_margin(margin);
-            return;
+            return 0;
         }
 
         let output_start = self.output_start();
@@ -1747,6 +1815,9 @@ impl<'a> Context<'a, '_> {
             };
             self.mark_positioned_outputs_since(output_start, self.paint_group(id, style));
         }
+        // A flex parent can reuse the measured content height before
+        // height constraints, avoiding a second layout of the subtree.
+        natural_content_height
     }
 
     fn table(&mut self, id: NodeId, style: Style, containing_x: i32, containing_width: i32) {
@@ -2455,7 +2526,7 @@ impl<'a> Context<'a, '_> {
                 height.used(
                     children_out
                         .iter()
-                        .map(|item| main.size(item))
+                        .map(|item| item.hypothetical_size(main))
                         .fold(gaps, i32::saturating_add),
                 )
             })
@@ -2463,7 +2534,7 @@ impl<'a> Context<'a, '_> {
             width
         };
         for child in children_out {
-            let size = main.size(&child);
+            let size = child.hypothetical_size(main);
             let next = occupied.saturating_add(main_gap).saturating_add(size);
             if wrap && !current.is_empty() && next > limit {
                 lines.push(std::mem::take(&mut current));
@@ -2714,43 +2785,68 @@ impl<'a> Context<'a, '_> {
         let gap_total = main_gap.saturating_mul(count.saturating_sub(1) as i32);
         let occupied = line
             .iter()
-            .map(|item| main.size(item))
+            .map(|item| item.hypothetical_size(main))
             .fold(gap_total, i32::saturating_add);
-        let free = limit.saturating_sub(occupied).max(0);
-        let total_grow: f64 = line.iter().map(|item| f64::from(item.grow)).sum();
-        if free > 0 && total_grow > 0.0 {
-            let mut granted = 0i32;
-            let last = line
-                .iter()
-                .rposition(|item| item.grow > 0.0 && item.node.is_some());
-            for (i, item) in line.iter_mut().enumerate() {
-                if item.node.is_none() {
-                    continue;
+        let grow = occupied < limit && line.iter().any(|item| item.grow > 0.0);
+        if !grow
+            && occupied <= limit
+            && line.iter().all(|item| main.size(item) >= item.auto_minimum)
+        {
+            return;
+        }
+
+        let mut sizes: Vec<i32> = line
+            .iter()
+            .map(|item| item.hypothetical_size(main))
+            .collect();
+        if grow {
+            // Distribute from the bases, not from already clamped sizes.
+            // If a share is too small, freeze that item and redistribute.
+            let mut active: Vec<bool> = line.iter().map(|item| item.grow > 0.0).collect();
+            for _ in 0..count {
+                let mut reserved = gap_total;
+                let mut total = 0.0;
+                let mut last = None;
+                for (i, item) in line.iter().enumerate() {
+                    if active[i] {
+                        total += f64::from(item.grow);
+                        reserved = reserved.saturating_add(main.size(item));
+                        last = Some(i);
+                    } else {
+                        reserved = reserved.saturating_add(sizes[i]);
+                    }
                 }
-                if item.grow <= 0.0 {
-                    continue;
+                let Some(last) = last else { break };
+                let free = limit.saturating_sub(reserved).max(0);
+                let mut left = free;
+                let mut froze = false;
+                for (i, item) in line.iter().enumerate() {
+                    if !active[i] {
+                        continue;
+                    }
+                    let share = if i == last {
+                        left
+                    } else {
+                        ((f64::from(free) * f64::from(item.grow) / total).floor() as i32)
+                            .clamp(0, left)
+                    };
+                    left -= share;
+                    let proposal = main.size(item).saturating_add(share);
+                    sizes[i] = proposal.max(item.auto_minimum);
+                    if proposal < item.auto_minimum {
+                        active[i] = false;
+                        froze = true;
+                    }
                 }
-                let extra = if Some(i) == last {
-                    free.saturating_sub(granted)
-                } else {
-                    ((f64::from(free) * f64::from(item.grow) / total_grow).floor() as i32)
-                        .clamp(0, free.saturating_sub(granted))
-                };
-                granted = granted.saturating_add(extra);
-                if extra > 0 {
-                    self.reflow_flex_main(item, main.size(item).saturating_add(extra), constraints);
+                if !froze {
+                    break;
                 }
             }
-        }
-        if occupied > limit {
-            // CSS flex-shrink distributes negative free space by each
-            // item's shrink factor multiplied by its initial base size.
-            // Redistribute any amount blocked by minimum sizes to remaining
-            // eligible items rather than allowing overlap silently.
-            let mut sizes: Vec<i32> = line.iter().map(|item| main.size(item)).collect();
+        } else if occupied > limit {
+            // Redistribute the deficit when an item reaches its minimum.
             let minimums: Vec<i32> = line
                 .iter()
-                .map(|item| constraints.minimum_main_size(item))
+                .map(|item| constraints.minimum_main_size(item).max(item.auto_minimum))
                 .collect();
             let weights: Vec<f64> = line
                 .iter()
@@ -2798,10 +2894,10 @@ impl<'a> Context<'a, '_> {
                 }
                 deficit = deficit.saturating_sub(reduced);
             }
-            for (item, size) in line.iter_mut().zip(sizes) {
-                if item.node.is_some() && size != main.size(item) {
-                    self.reflow_flex_main(item, size, constraints);
-                }
+        }
+        for (item, size) in line.iter_mut().zip(sizes) {
+            if item.node.is_some() && size != main.size(item) {
+                self.reflow_flex_main(item, size, constraints);
             }
         }
     }
@@ -2847,7 +2943,9 @@ impl<'a> Context<'a, '_> {
         resized.height = Some(LengthPercentage::Px(specified_height as f32));
         // A later stretch across a wrapped column must keep its flexed height.
         item.style.height = resized.height;
-        item.atomic = self.flex_element_atomic(node, item.href, resized, constraints);
+        item.atomic = self
+            .flex_element_atomic(node, item.href, resized, constraints, None)
+            .0;
     }
 
     /// Convert an assigned outer flex width back into a content/border
@@ -2863,7 +2961,9 @@ impl<'a> Context<'a, '_> {
         let mut resized = flex_item_zero_auto_margins(item.style);
         let metrics = resolve_block_horizontal(resized, containing_width);
         resized.width = Some(metrics.flex_width(resized.box_sizing, outer_width));
-        item.atomic = self.flex_element_atomic(node, item.href, resized, constraints);
+        item.atomic = self
+            .flex_element_atomic(node, item.href, resized, constraints, None)
+            .0;
     }
 
     fn collect_flex_nodes(
@@ -2919,8 +3019,17 @@ impl<'a> Context<'a, '_> {
                                 FlexAxis::Vertical => base_style.height = Some(basis),
                             }
                         }
-                        let atomic =
-                            self.flex_element_atomic(*id, current_href, base_style, constraints);
+                        let minimum_style = self
+                            .computed_styles
+                            .style_for(*id)
+                            .filter(|s| constraints.uses_auto_minimum(s));
+                        let (atomic, auto_minimum) = self.flex_element_atomic(
+                            *id,
+                            current_href,
+                            base_style,
+                            constraints,
+                            minimum_style,
+                        );
                         output.push(FlexItem {
                             atomic,
                             node: Some(*id),
@@ -2928,6 +3037,7 @@ impl<'a> Context<'a, '_> {
                             href: current_href,
                             grow: current.flex_grow,
                             shrink: current.flex_shrink,
+                            auto_minimum,
                         });
                     }
                 }
@@ -3013,6 +3123,7 @@ impl<'a> Context<'a, '_> {
             href: None,
             grow: 0.0,
             shrink: 1.0,
+            auto_minimum: 0,
         });
     }
 
@@ -3022,14 +3133,18 @@ impl<'a> Context<'a, '_> {
         href: Option<&'a str>,
         mut style: Style,
         constraints: FlexConstraints,
-    ) -> InlineAtomic {
+        minimum_style: Option<&ComputedStyle>,
+    ) -> (InlineAtomic, i32) {
         let containing_width = constraints.width;
         let display = self.document.element(id).map_or(Display::Block, |element| {
             self.element_display(id, &element.tag_name)
         });
         let stretch = constraints.stretches_width(style);
         style = flex_item_zero_auto_margins(style);
-        if style.width.is_none() && !stretch {
+        let preferred_width = style.width.is_none() && !stretch;
+        let mut min_content_width = 0;
+        if preferred_width || (constraints.main == FlexAxis::Horizontal && minimum_style.is_some())
+        {
             let (minimum, mut preferred_text) =
                 self.flex_intrinsic_text_widths(id, style.inline, containing_width);
             let metrics = resolve_block_horizontal(style, containing_width);
@@ -3049,8 +3164,11 @@ impl<'a> Context<'a, '_> {
             } else {
                 0
             };
-            let preferred = preferred_text.max(preferred_image).max(child_width).max(1);
-            style.width = Some(metrics.specified_width(style.box_sizing, preferred));
+            min_content_width = minimum.max(preferred_image).max(child_width);
+            if preferred_width {
+                let preferred = preferred_text.max(min_content_width).max(1);
+                style.width = Some(metrics.specified_width(style.box_sizing, preferred));
+            }
         }
 
         let used = resolve_block_horizontal(style, containing_width);
@@ -3093,8 +3211,14 @@ impl<'a> Context<'a, '_> {
             scroll_containers: Vec::new(),
         };
 
-        if matches!(display, Display::Table | Display::InlineTable) {
+        let natural_height = if matches!(display, Display::Table | Display::InlineTable) {
             local.table(id, style, 0, containing_width.max(1));
+            // The table wrapper already includes its top margin and border box.
+            local
+                .y
+                .saturating_sub(resolve_vertical_margin(style.margin.top, containing_width))
+                .saturating_sub(used.vertical_extras())
+                .max(0)
         } else {
             local.block(
                 BlockContent::Element(id),
@@ -3102,31 +3226,38 @@ impl<'a> Context<'a, '_> {
                 style,
                 0,
                 containing_width.max(1),
-            );
-        }
+            )
+        };
         local.flush_pending_margin();
         local.finish_deferred_inline();
         let height = local.y.max(0);
-        InlineAtomic {
-            hit_node: None,
-            width: used
-                .margin_left
-                .saturating_add(used.border_width)
-                .saturating_add(margin_right)
-                .max(1),
-            height,
-            // Synthesize at the bottom border edge, excluding the bottom margin.
-            baselines: Some(local.line_baselines.unwrap_or_else(|| {
-                LineBaselines::single(height.saturating_sub(resolve_vertical_margin(
-                    style.margin.bottom,
-                    containing_width,
-                )))
-            })),
-            decorations: local.decorations,
-            text_boxes: local.text,
-            image_boxes: local.images_out,
-            order: local.order,
-        }
+        let auto_minimum = minimum_style.map_or(0, |author| {
+            let content = constraints.main.orient(min_content_width, natural_height).0;
+            constraints.content_minimum(author, used, content)
+        });
+        (
+            InlineAtomic {
+                hit_node: None,
+                width: used
+                    .margin_left
+                    .saturating_add(used.border_width)
+                    .saturating_add(margin_right)
+                    .max(1),
+                height,
+                // Synthesize at the bottom border edge, excluding the bottom margin.
+                baselines: Some(local.line_baselines.unwrap_or_else(|| {
+                    LineBaselines::single(height.saturating_sub(resolve_vertical_margin(
+                        style.margin.bottom,
+                        containing_width,
+                    )))
+                })),
+                decorations: local.decorations,
+                text_boxes: local.text,
+                image_boxes: local.images_out,
+                order: local.order,
+            },
+            auto_minimum,
+        )
     }
 
     fn append_atomic_output(&mut self, mut atomic: InlineAtomic, x: i32, y: i32) {
@@ -4219,6 +4350,13 @@ impl<'a> Context<'a, '_> {
         }
     }
 
+    fn out_of_flow_descendant(&self, id: NodeId) -> bool {
+        self.computed_styles.style_for(id).is_some_and(|style| {
+            style.display != Display::Contents
+                && matches!(style.position, Position::Absolute | Position::Fixed)
+        })
+    }
+
     fn table_cell_explicit_descendant_width(&self, source: &TableCellSource) -> i32 {
         let mut stack = match source {
             TableCellSource::Element(id) => self.document.children(*id).to_vec(),
@@ -4229,9 +4367,11 @@ impl<'a> Context<'a, '_> {
             let Some(element) = self.document.element(id) else {
                 continue;
             };
+            if self.out_of_flow_descendant(id) {
+                continue;
+            }
             if let Some(style) = self.computed_styles.style_for(id)
                 && !matches!(style.display, Display::None | Display::Contents)
-                && !matches!(style.position, Position::Absolute | Position::Fixed)
                 && let Some(LengthPercentage::Px(width)) = style.width
             {
                 let padding = resolve_length(style.padding.left, 0)
@@ -4371,11 +4511,10 @@ impl<'a> Context<'a, '_> {
         let children = self.document.children(id);
         for child in children.iter().copied().map(Some).chain([None]) {
             let inline_flex = if let Some(node) = child {
-                let Some(item) = self
-                    .computed_styles
-                    .style_for(node)
-                    .filter(|s| s.display == Display::InlineFlex)
-                else {
+                let Some(item) = self.computed_styles.style_for(node).filter(|s| {
+                    s.display == Display::InlineFlex
+                        && !matches!(s.position, Position::Absolute | Position::Fixed)
+                }) else {
                     self.collect_intrinsic_text(node, &mut text, collapse_source);
                     continue;
                 };
@@ -4434,7 +4573,7 @@ impl<'a> Context<'a, '_> {
             NodeKind::Text(text) => output.push_str(text),
             NodeKind::Element(element) => {
                 let display = self.element_display(node, &element.tag_name);
-                if display == Display::None {
+                if display == Display::None || self.out_of_flow_descendant(node) {
                     return;
                 }
                 if element.tag_name == "img" {
@@ -4505,6 +4644,7 @@ impl<'a> Context<'a, '_> {
         self.document
             .children(node)
             .iter()
+            .filter(|child| !self.out_of_flow_descendant(**child))
             .map(|child| self.table_intrinsic_image_width(*child, style, width_basis))
             .max()
             .unwrap_or(0)
@@ -7148,10 +7288,10 @@ fn computed_style(style: ComputedStyle) -> Style {
         invert_filter: style.invert_filter,
         border,
         width: style.width,
-        min_width: style.min_width,
+        min_width: style.min_width.unwrap_or(LengthPercentage::ZERO),
         max_width: style.max_width,
         height: style.height,
-        min_height: style.min_height,
+        min_height: style.min_height.unwrap_or(LengthPercentage::ZERO),
         max_height: style.max_height,
         box_sizing: style.box_sizing,
         border_collapse: style.border_collapse,

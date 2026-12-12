@@ -2498,7 +2498,7 @@ mod tests {
         }
     }
 
-    mod flex_columns {
+    mod flex_geometry {
         use super::*;
 
         const RED: (u8, u8, u8) = (255, 0, 0);
@@ -2534,6 +2534,146 @@ mod tests {
             let origin = find((0, 0, 0));
             let d = find(rgb);
             (d.x - origin.x, d.y - origin.y, d.width, d.height)
+        }
+
+        #[test]
+        fn flex_auto_minimum_freezes_long_words_and_redistributes_shrinkage() {
+            for (extra, expected) in [
+                ("", 88),
+                ("min-width:auto", 88),
+                ("overflow:clip", 88),
+                ("min-width:0", 60),
+                ("overflow:hidden", 60),
+                ("overflow:auto", 60),
+                ("overflow-y:scroll", 60),
+                ("min-width:70px", 70),
+            ] {
+                let tree = render(
+                    "flex-direction:row;font-size:20px",
+                    &format!(
+                        "<div style='width:100px;background:red;{extra}'>abcdefgh</div>\
+                              <div style='width:100px;background:blue'></div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, RED).2, expected, "{extra}");
+                assert_eq!(rect(&tree, BLUE).0, expected, "{extra}");
+                assert_eq!(rect(&tree, BLUE).2, 120 - expected, "{extra}");
+            }
+        }
+
+        #[test]
+        fn flex_zero_basis_growth_shares_space_before_freezing_content_minimums() {
+            for (label, expected) in [("abcd", 60), ("abcdefgh", 88), ("ab cd", 60)] {
+                let tree = render(
+                    "flex-direction:row;font-size:20px",
+                    &format!(
+                        "<div style='flex:1;background:red'>{label}</div>\
+                              <div style='flex:1;background:blue'>Z</div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, RED).2, expected, "{label}");
+                assert_eq!(rect(&tree, BLUE).2, 120 - expected, "{label}");
+            }
+        }
+
+        #[test]
+        fn flex_auto_minimum_uses_forced_breaks_and_whitespace_before_wrapping() {
+            for (label, whitespace, wraps) in [
+                ("aaaa bbbb", "normal", false),
+                ("aaaa bbbb", "nowrap", true),
+                ("aaaa<br>bbbb", "nowrap", false),
+            ] {
+                let tree = render(
+                    "flex-direction:row;flex-wrap:wrap;font-size:20px;align-items:flex-start",
+                    &format!(
+                        "<div style='flex:0 1 0px;background:red;white-space:{whitespace}'>{label}</div>\
+                              <div style='width:60px;height:20px;background:blue'></div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, BLUE).1 > 0, wraps, "{label} {whitespace}");
+            }
+        }
+
+        #[test]
+        fn flex_auto_minimum_caps_by_authored_size_and_accounts_for_edges_once() {
+            for (constraint, expected) in [
+                ("width:50%", 60),
+                ("width:80px;max-width:56px", 56),
+                ("width:100px", 100),
+            ] {
+                let tree = render(
+                    "flex-direction:row;font-size:20px",
+                    &format!(
+                        "<div style='flex-basis:0px;{constraint};box-sizing:border-box;\
+                              margin:0 3px;padding:4px;border:2px solid black;background:red'>abcdefgh</div>\
+                              <div style='width:10px;height:10px;background:blue'></div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, RED).2, expected, "{constraint}");
+                assert_eq!(rect(&tree, BLUE).0, expected + 6, "{constraint}");
+            }
+        }
+
+        #[test]
+        fn flex_auto_minimum_ignores_out_of_flow_subtrees() {
+            for extra in [
+                "<span style='position:absolute'>LongUnbrokenLabel</span>",
+                "<span style='position:fixed;display:inline-flex;width:130px'>Z</span>",
+                "<div style='position:absolute'><img style='width:150px'></div>",
+            ] {
+                let tree = render(
+                    "flex-direction:row",
+                    &format!(
+                        "<div style='width:120px;background:red;position:relative'>A{extra}</div>\
+                              <div style='width:120px;height:24px;background:blue'></div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, BLUE).0, 60, "{extra}");
+            }
+        }
+
+        #[test]
+        fn flex_column_auto_minimum_uses_natural_lines_capped_before_basis_override() {
+            for (constraint, expected) in [
+                ("", 48),
+                ("height:80px", 48),
+                ("height:40px", 40),
+                ("max-height:42px", 42),
+                ("min-height:0", 0),
+                ("overflow-y:auto", 0),
+            ] {
+                let tree = render(
+                    "height:70px;line-height:24px",
+                    &format!(
+                        "<div style='flex-basis:0px;{constraint}'>A<br>B</div>\
+                              <div style='height:20px;background:blue'></div>"
+                    ),
+                );
+                assert_eq!(rect(&tree, BLUE).1, expected, "{constraint}");
+            }
+        }
+
+        #[test]
+        fn flex_column_table_minimum_uses_the_measured_wrapper_once() {
+            let items = "<table style='border-spacing:0;padding:5px;border:2px solid black;\
+                         margin:4px 0'><tr><td>Cell</td></tr></table>\
+                         <div style='height:16px;flex-shrink:0;background:blue'></div>";
+            let natural = render("line-height:20px", items);
+            let constrained = render("height:20px;line-height:20px", items);
+            let start = rect(&natural, BLUE).1;
+            assert!(start >= 42);
+            assert_eq!(rect(&constrained, BLUE).1, start);
+        }
+
+        #[test]
+        fn flex_column_minimum_includes_padding_borders_and_margins_once() {
+            let tree = render(
+                "height:55px;line-height:20px",
+                "<div style='padding:4px;border:1px solid black;margin:3px 0;background:red'>A<br>B</div>\
+                 <div style='height:15px;flex-shrink:0;background:blue'></div>",
+            );
+            assert_eq!(rect(&tree, RED).3, 50);
+            assert_eq!(rect(&tree, BLUE).1, 56);
         }
 
         #[test]

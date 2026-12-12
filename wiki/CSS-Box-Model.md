@@ -16,6 +16,12 @@ Items sort by integer `order` before wrapping. Equal values keep their flattened
 
 A column uses height for `flex-basis`, growth and shrinkage. With a definite content height, percentage bases resolve against that height and items can wrap. With automatic height, the column grows with its contents and gaps within the declared `min-height` and `max-height`. A maximum can cause wrapping or shrinkage. A minimum can make room for growth and alignment. A single column stretches eligible items to the available width before measuring text.
 
+### Automatic minimum sizes
+
+A row can keep a long word intact with the default `min-width:auto`. A column can retain room for several lines with `min-height:auto`. The [automatic minimums example](../examples/css/flex-minimums.html) shows both cases with `flex:1`. Items still share available space equally when both minimums fit their shares.
+
+Set `min-width:0` on a row item or `min-height:0` on a column item to allow tighter shrinking. Scrollable overflow values also disable the content minimum. `overflow:clip` by itself preserves it. A definite width or height and the corresponding maximum can limit the automatic minimum.
+
 ### Spacing
 
 In `gap:10px 24px` the first value sets the row gap and the second sets the column gap. In a column this gives 10px between items and 24px between wrapped columns. `row-gap` and `column-gap` override their own component according to the cascade. Absolute and font-relative lengths range from 0 to 4096 CSS pixels after conversion. `normal` resolves to zero.
@@ -32,7 +38,7 @@ Use `align-items:baseline` or `align-items:first baseline` to line up the first 
 
 The [text alignment example](../examples/css/flex-baselines.html) places a day and time next to a two-line title. In columns, items fall back to their own inline start or end. See [Inline layout](Inline-Layout.md) for how the engine tracks the line coordinates.
 
-The engine supports horizontal writing mode. Baseline content distribution, automatic minimum sizes of individual items and complex intrinsic sizes remain incomplete.
+The engine supports horizontal writing mode. Baseline content distribution, aspect ratio transfer and complex intrinsic sizes remain incomplete.
 
 ## Image sizing
 

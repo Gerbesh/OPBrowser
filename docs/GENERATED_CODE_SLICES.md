@@ -3,6 +3,32 @@
 > Generated from `tools/code_slices.json` and validated against live Rust files.
 > This is a curated vertical feature map, **not** an AST/call/data-flow slicer.
 
+## S142 — Automatic flex minimums from CSS to native pixels
+
+Status: **Automatic and explicit minima, wrapping, growth, shrinkage, overflow and Windows pixels tested**.
+
+```text
+op_css::fn resolve_optional_size_property
+op_css::fn automatic_minimum_sizes_remain_distinct_from_explicit_zero
+op_layout::fn uses_auto_minimum
+op_layout::fn content_minimum
+op_layout::fn hypothetical_size
+op_layout::fn resolve_flex_line
+op_layout::fn flex_zero_basis_growth_shares_space_before_freezing_content_minimums
+op_browser::fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels
+```
+
+- [`op_css::fn resolve_optional_size_property`](../crates/op_css/src/computed.rs#L3271)
+- [`op_css::fn automatic_minimum_sizes_remain_distinct_from_explicit_zero`](../crates/op_css/src/computed.rs#L6047)
+- [`op_layout::fn uses_auto_minimum`](../crates/op_layout/src/flow.rs#L480)
+- [`op_layout::fn content_minimum`](../crates/op_layout/src/flow.rs#L493)
+- [`op_layout::fn hypothetical_size`](../crates/op_layout/src/flow.rs#L583)
+- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2776)
+- [`op_layout::fn flex_zero_basis_growth_shares_space_before_freezing_content_minimums`](../crates/op_layout/src/lib.rs#L2565)
+- [`op_browser::fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1078)
+
+Text runs, image widths and block measurements approximate intrinsic sizes. Full aspect ratio transfer and nested intrinsic sizing remain open.
+
 ## S141 — Percentage flex gaps and constrained container heights to native pixels
 
 Status: **Independent percentage axes, cyclic gaps, height limits, wrapping and GDI edges tested**.
@@ -19,13 +45,13 @@ op_browser::fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels
 ```
 
 - [`op_css::struct FlexGap`](../crates/op_css/src/computed.rs#L456)
-- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2725)
-- [`op_layout::struct ContentHeight`](../crates/op_layout/src/flow.rs#L7023)
-- [`op_layout::fn gaps`](../crates/op_layout/src/flow.rs#L455)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn flex_min_height_controls_spacing_without_making_percentage_gaps_definite`](../crates/op_layout/src/lib.rs#L2540)
-- [`op_layout::fn flex_percentage_gaps_follow_physical_axes_before_column_wrapping`](../crates/op_layout/src/lib.rs#L2584)
-- [`op_browser::fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels`](../crates/op_browser/src/main.rs#L1065)
+- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2729)
+- [`op_layout::struct ContentHeight`](../crates/op_layout/src/flow.rs#L7163)
+- [`op_layout::fn gaps`](../crates/op_layout/src/flow.rs#L463)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn flex_min_height_controls_spacing_without_making_percentage_gaps_definite`](../crates/op_layout/src/lib.rs#L2680)
+- [`op_layout::fn flex_percentage_gaps_follow_physical_axes_before_column_wrapping`](../crates/op_layout/src/lib.rs#L2724)
+- [`op_browser::fn flex_percentage_gaps_use_content_box_dimensions_in_native_pixels`](../crates/op_browser/src/main.rs#L1109)
 
 Integer pixel layout. Intrinsic sizing of nested items and automatic minimum item sizes remain approximate.
 
@@ -46,16 +72,16 @@ op_layout::fn wrapped_rows_reserve_both_sides_of_each_shared_baseline
 op_browser::fn flex_row_baselines_align_text_and_shift_native_backgrounds
 ```
 
-- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2571)
-- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2603)
+- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2575)
+- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2607)
 - [`op_layout::struct LineBaselines`](../crates/op_layout/src/inline.rs#L341)
 - [`op_layout::fn flush`](../crates/op_layout/src/inline.rs#L990)
-- [`op_layout::fn flex_intrinsic_text_widths`](../crates/op_layout/src/flow.rs#L4358)
-- [`op_layout::struct BaselineGroup`](../crates/op_layout/src/flow.rs#L531)
-- [`op_layout::struct FlexLineMetrics`](../crates/op_layout/src/flow.rs#L562)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
+- [`op_layout::fn flex_intrinsic_text_widths`](../crates/op_layout/src/flow.rs#L4498)
+- [`op_layout::struct BaselineGroup`](../crates/op_layout/src/flow.rs#L599)
+- [`op_layout::struct FlexLineMetrics`](../crates/op_layout/src/flow.rs#L630)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
 - [`op_layout::fn wrapped_rows_reserve_both_sides_of_each_shared_baseline`](../crates/op_layout/src/lib.rs#L2383)
-- [`op_browser::fn flex_row_baselines_align_text_and_shift_native_backgrounds`](../crates/op_browser/src/main.rs#L1279)
+- [`op_browser::fn flex_row_baselines_align_text_and_shift_native_backgrounds`](../crates/op_browser/src/main.rs#L1323)
 
 Horizontal writing mode only. Columns use edge fallback. Baseline content alignment remains open.
 
@@ -74,14 +100,14 @@ op_layout::fn flex_column_wrap_orders_items_before_sizing_each_line
 op_browser::fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels
 ```
 
-- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2509)
-- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2725)
-- [`op_layout::struct FlexConstraints`](../crates/op_layout/src/flow.rs#L445)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2705)
-- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2822)
-- [`op_layout::fn flex_column_wrap_orders_items_before_sizing_each_line`](../crates/op_layout/src/lib.rs#L2696)
-- [`op_browser::fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels`](../crates/op_browser/src/main.rs#L1100)
+- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2513)
+- [`op_css::fn resolve_flex_gap`](../crates/op_css/src/computed.rs#L2729)
+- [`op_layout::struct FlexConstraints`](../crates/op_layout/src/flow.rs#L453)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn resolve_flex_line`](../crates/op_layout/src/flow.rs#L2776)
+- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2918)
+- [`op_layout::fn flex_column_wrap_orders_items_before_sizing_each_line`](../crates/op_layout/src/lib.rs#L2836)
+- [`op_browser::fn flex_columns_paint_vertical_gaps_and_rtl_alignment_in_native_pixels`](../crates/op_browser/src/main.rs#L1144)
 
 Horizontal writing mode only. See S141 for percentage gaps and height limits.
 
@@ -96,9 +122,9 @@ op_layout::fn flex_row_auto_margins_consume_free_space_after_growth
 op_browser::fn flex_auto_margin_pushes_item_to_edge_in_native_pixels
 ```
 
-- [`op_layout::fn flex_item_zero_auto_margins`](../crates/op_layout/src/flow.rs#L6720)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn flex_row_auto_margins_consume_free_space_after_growth`](../crates/op_layout/src/lib.rs#L2763)
+- [`op_layout::fn flex_item_zero_auto_margins`](../crates/op_layout/src/flow.rs#L6860)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn flex_row_auto_margins_consume_free_space_after_growth`](../crates/op_layout/src/lib.rs#L2903)
 - [`op_browser::fn flex_auto_margin_pushes_item_to_edge_in_native_pixels`](../crates/op_browser/src/main.rs#L1036)
 
 This slice tests horizontal auto margins. S139 covers the column path.
@@ -115,11 +141,11 @@ op_layout::fn flex_row_reverse_respects_rtl_and_justify_edges
 op_browser::fn flex_row_reverse_paints_from_the_right
 ```
 
-- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2509)
-- [`op_css::fn parse_justify_content`](../crates/op_css/src/computed.rs#L2534)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn flex_row_reverse_respects_rtl_and_justify_edges`](../crates/op_layout/src/lib.rs#L2872)
-- [`op_browser::fn flex_row_reverse_paints_from_the_right`](../crates/op_browser/src/main.rs#L1146)
+- [`op_css::fn parse_flex_direction`](../crates/op_css/src/computed.rs#L2513)
+- [`op_css::fn parse_justify_content`](../crates/op_css/src/computed.rs#L2538)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn flex_row_reverse_respects_rtl_and_justify_edges`](../crates/op_layout/src/lib.rs#L3012)
+- [`op_browser::fn flex_row_reverse_paints_from_the_right`](../crates/op_browser/src/main.rs#L1190)
 
 Vertical writing modes and complete flex sizing remain open.
 
@@ -135,11 +161,11 @@ op_engine::fn flex_order_changes_visual_order_without_reordering_dom_children
 op_browser::fn flex_order_changes_native_pixel_positions
 ```
 
-- [`op_css::fn parse_order`](../crates/op_css/src/computed.rs#L2386)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn flex_order_is_stable_and_applied_before_wrapping`](../crates/op_layout/src/lib.rs#L2955)
+- [`op_css::fn parse_order`](../crates/op_css/src/computed.rs#L2390)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn flex_order_is_stable_and_applied_before_wrapping`](../crates/op_layout/src/lib.rs#L3095)
 - [`op_engine::fn flex_order_changes_visual_order_without_reordering_dom_children`](../crates/op_engine/tests/scripts.rs#L3855)
-- [`op_browser::fn flex_order_changes_native_pixel_positions`](../crates/op_browser/src/main.rs#L1172)
+- [`op_browser::fn flex_order_changes_native_pixel_positions`](../crates/op_browser/src/main.rs#L1216)
 
 Positioned stacking-context ordering and full flex sizing remain open.
 
@@ -154,10 +180,10 @@ op_layout::fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges
 op_browser::fn flex_wrap_reverse_paints_rows_bottom_to_top
 ```
 
-- [`op_css::fn parse_flex_wrap`](../crates/op_css/src/computed.rs#L2522)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges`](../crates/op_layout/src/lib.rs#L3002)
-- [`op_browser::fn flex_wrap_reverse_paints_rows_bottom_to_top`](../crates/op_browser/src/main.rs#L1200)
+- [`op_css::fn parse_flex_wrap`](../crates/op_css/src/computed.rs#L2526)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn flex_wrap_reverse_preserves_order_and_aligns_against_correct_edges`](../crates/op_layout/src/lib.rs#L3142)
+- [`op_browser::fn flex_wrap_reverse_paints_rows_bottom_to_top`](../crates/op_browser/src/main.rs#L1244)
 
 The pixel test covers horizontal writing mode. S139 exercises wrapped columns.
 
@@ -173,11 +199,11 @@ op_layout::fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallba
 op_browser::fn flex_align_content_stretches_wrapped_lines_in_native_pixels
 ```
 
-- [`op_css::fn parse_align_content`](../crates/op_css/src/computed.rs#L2553)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2822)
-- [`op_layout::fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks`](../crates/op_layout/src/lib.rs#L3077)
-- [`op_browser::fn flex_align_content_stretches_wrapped_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1226)
+- [`op_css::fn parse_align_content`](../crates/op_css/src/computed.rs#L2557)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2918)
+- [`op_layout::fn flex_align_content_distributes_lines_with_gaps_and_overflow_fallbacks`](../crates/op_layout/src/lib.rs#L3217)
+- [`op_browser::fn flex_align_content_stretches_wrapped_lines_in_native_pixels`](../crates/op_browser/src/main.rs#L1270)
 
 See S141 for constrained row heights.
 
@@ -194,12 +220,12 @@ op_layout::fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_m
 op_browser::fn flex_cross_alignment_and_stretch_paint_native_pixels
 ```
 
-- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2571)
-- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2603)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2822)
-- [`op_layout::fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_margin`](../crates/op_layout/src/lib.rs#L3125)
-- [`op_browser::fn flex_cross_alignment_and_stretch_paint_native_pixels`](../crates/op_browser/src/main.rs#L1324)
+- [`op_css::fn parse_align_items`](../crates/op_css/src/computed.rs#L2575)
+- [`op_css::fn parse_align_self`](../crates/op_css/src/computed.rs#L2607)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn reflow_flex_item_to_outer_height`](../crates/op_layout/src/flow.rs#L2918)
+- [`op_layout::fn flex_cross_alignment_offsets_each_wrapped_line_and_respects_auto_margin`](../crates/op_layout/src/lib.rs#L3265)
+- [`op_browser::fn flex_cross_alignment_and_stretch_paint_native_pixels`](../crates/op_browser/src/main.rs#L1368)
 
 This slice tests row cross sizing. See S140 for baseline alignment.
 
@@ -292,7 +318,7 @@ op_engine::textarea_soft_wrap_scroll_click_and_unicode_insert_keep_full_dom_valu
 ```
 
 - [`op_layout::fn textarea_visual_lines`](../crates/op_layout/src/lib.rs#L682)
-- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1892)
+- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1963)
 - [`op_engine::wrapped_textarea_caret_at_point`](../crates/op_engine/src/forms.rs#L394)
 - [`op_engine::wrapped_textarea_selection_fragments`](../crates/op_engine/src/forms.rs#L416)
 - [`op_engine::textarea_soft_wrap_scroll_click_and_unicode_insert_keep_full_dom_value`](../crates/op_engine/src/lib.rs#L3413)
@@ -313,7 +339,7 @@ op_engine::textarea_atomic_viewport_follows_caret_and_click_maps_to_scrolled_row
 ```
 
 - [`op_html::textarea`](../crates/op_html/src/tree_builder.rs#L2147)
-- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1892)
+- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1963)
 - [`op_layout::InlineAtomic`](../crates/op_layout/src/inline.rs#L363)
 - [`op_engine::reveal_textarea_row`](../crates/op_engine/src/forms.rs#L290)
 - [`op_engine::text_caret_at`](../crates/op_engine/src/lib.rs#L433)
@@ -334,8 +360,8 @@ op_engine::PreparedDocument
 ```
 
 - [`op_html::input`](../crates/op_html/src/tree_builder.rs#L53)
-- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1892)
-- [`op_layout::fn text_input_atomic`](../crates/op_layout/src/flow.rs#L2036)
+- [`op_layout::fn textarea_atomic`](../crates/op_layout/src/flow.rs#L1963)
+- [`op_layout::fn text_input_atomic`](../crates/op_layout/src/flow.rs#L2107)
 - [`op_layout::form_size_and_cols_hints_change_native_inline_control_width`](../crates/op_layout/src/lib.rs#L2083)
 - [`op_engine::PreparedDocument`](../crates/op_engine/src/lib.rs#L282)
 
@@ -961,10 +987,10 @@ op_layout::fn reflow_flex_item_to_outer_width
 op_platform_win::render_display_list_to_bgra
 ```
 
-- [`op_css::parse_flex_shorthand`](../crates/op_css/src/computed.rs#L1920)
-- [`op_css::parse_flex_basis`](../crates/op_css/src/computed.rs#L1951)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
-- [`op_layout::fn reflow_flex_item_to_outer_width`](../crates/op_layout/src/flow.rs#L2855)
+- [`op_css::parse_flex_shorthand`](../crates/op_css/src/computed.rs#L1922)
+- [`op_css::parse_flex_basis`](../crates/op_css/src/computed.rs#L1953)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
+- [`op_layout::fn reflow_flex_item_to_outer_width`](../crates/op_layout/src/flow.rs#L2953)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 
 The shrink weights use outer sizes. Automatic minimum sizes and intrinsic constraints remain approximate.
@@ -981,9 +1007,9 @@ op_paint::build_display_list
 op_platform_win::render_display_list_to_bgra
 ```
 
-- [`op_css::parse_flex_grow`](../crates/op_css/src/computed.rs#L1938)
-- [`op_css::parse_justify_content`](../crates/op_css/src/computed.rs#L1890)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
+- [`op_css::parse_flex_grow`](../crates/op_css/src/computed.rs#L1940)
+- [`op_css::parse_justify_content`](../crates/op_css/src/computed.rs#L1892)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 
@@ -1001,9 +1027,9 @@ op_paint::build_display_list
 op_platform_win::render_display_list_to_bgra
 ```
 
-- [`op_css::parse_flex_wrap`](../crates/op_css/src/computed.rs#L1883)
-- [`op_css::parse_flex_gap`](../crates/op_css/src/computed.rs#L2731)
-- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2380)
+- [`op_css::parse_flex_wrap`](../crates/op_css/src/computed.rs#L1885)
+- [`op_css::parse_flex_gap`](../crates/op_css/src/computed.rs#L2735)
+- [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_platform_win::render_display_list_to_bgra`](../crates/op_platform_win/src/lib.rs#L135)
 
@@ -1063,7 +1089,7 @@ op_js::set_dom_scroll_top
 op_engine::reflow
 ```
 
-- [`op_layout::max_scroll_top`](../crates/op_layout/src/flow.rs#L1612)
+- [`op_layout::max_scroll_top`](../crates/op_layout/src/flow.rs#L1680)
 - [`op_engine::render`](../crates/op_engine/src/lib.rs#L1040)
 - [`op_js::sync_dom_scroll_limits`](../crates/op_js/src/runtime.rs#L3643)
 - [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3658)
@@ -1126,7 +1152,7 @@ op_platform_win::paint_command
 op_engine::click_at
 ```
 
-- [`op_css::parse_overflow`](../crates/op_css/src/computed.rs#L2090)
+- [`op_css::parse_overflow`](../crates/op_css/src/computed.rs#L2092)
 - [`op_layout::collect_overflow_clips`](../crates/op_layout/src/flow.rs#L102)
 - [`op_layout::ClipRect`](../crates/op_layout/src/lib.rs#L187)
 - [`op_paint::clip_commands_since`](../crates/op_paint/src/lib.rs#L243)

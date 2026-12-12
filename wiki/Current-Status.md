@@ -4,7 +4,7 @@
 
 Rows and columns support both directions, stable item order, wrapping and reverse wrapping. Items share space through growth, shrinkage, automatic margins and alignment. The layout engine resolves percentage gaps against the corresponding content dimension. Minimum and maximum heights affect flex sizing and alignment.
 
-Row items can also share the first or last text baseline. The [box model guide](CSS-Box-Model.md) links to offline examples. CSS, geometry and native Windows pixel tests cover the supported subset. Automatic minimum sizes of individual items, full intrinsic sizing and vertical writing modes remain open.
+Row items can also share the first or last text baseline. The [box model guide](CSS-Box-Model.md) links to offline examples. CSS, geometry and native Windows pixel tests cover the supported subset. Non-scrollable flex items now protect a measured minimum along their main axis. Complex intrinsic sizing and vertical writing modes remain open. The [four-site comparison](../docs/REAL_WEB_BASELINE.md) found no confirmed improvement in live rendering.
 
 The performance clock for loaded documents starts before document loading, so fetch time is included. This does not yet provide `performance.timing.responseStart` or complete Navigation Timing.
 

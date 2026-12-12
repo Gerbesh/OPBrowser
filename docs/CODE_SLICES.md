@@ -1,5 +1,14 @@
 # OPBrowser Code Slices
 
+## S142 - Automatic flex minimums to Windows pixels
+
+1. Preserve `min-width:auto` and `min-height:auto` through the CSS cascade. Explicit lengths and percentages, including zero, use the authored minimum.
+2. Non-scrollable flex items use content on their main axis. The width probe skips out-of-flow subtrees. A column reuses the measured content height before the block applies its height constraints. Cap the result by definite preferred and maximum sizes and count padding, borders and margins once.
+3. Break lines using hypothetical sizes. Distribute positive space from bases, freeze items that need their minimum, then redistribute. Negative space cannot shrink a participating item past the same minimum.
+4. The Windows test checks that a two-line item moves the following background to pixel 48 with automatic height minimum and pixel 36 with explicit zero. The [example](../examples/css/flex-minimums.html) covers a long heading and a three-line column.
+
+The current width probe uses measured unbreakable text runs and image hints. Replaced elements, nested flex formatting and complete Unicode break opportunities still require work.
+
 ## S141 - Percentage gaps and height limits to Windows pixels
 
 1. Preserve each declared percentage in the CSS cascade, including mixed units and explicit inheritance.

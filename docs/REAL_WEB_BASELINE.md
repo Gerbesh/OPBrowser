@@ -1,5 +1,18 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Automatic minimums in rows and columns
+
+Compared a clean archive of `52756ca` with the automatic-minimum implementation using the same Rust Release profile, native WinHTTP and GDI. Both ran `tools/live_web_suite.py` at 1280 by 720 with 1300 ms settling, a 23-second process limit and one worker. Pikabu and Wikipedia were retried as a pair with a 60-second limit and two workers. Public responses were fetched independently. Raw screenshots, response details and logs stay local.
+
+| Manifest site | Observed result |
+| --- | --- |
+| `github_explore` | Identical viewport pixels despite 3973 versus 3933 connected DOM nodes. Expanded navigation still dominates the viewport. Both runs reported 462 style diagnostics, including 357 unsupported media conditions in the new build. |
+| `mdn` | Identical pixels, 3752 connected nodes, 758 paint commands and 67 style diagnostics in both runs. The navigation remains a tall list. |
+| `pikabu` | The candidate exceeded 23 seconds in the first run. On retry both rendered mostly the header and reported one failed script. The snapshots differed at 2924 pixels in the right header region. Node counts differed (6955 versus 6495), so a layout effect cannot be isolated. |
+| `wikipedia` | Both attempts in each build returned WinHTTP 12002 during navigation. No screenshot was available. |
+
+The deterministic [local example](../examples/css/flex-minimums.html) at 952 by 514 showed a row heading growing from 177px to 214px and the first column item growing from 74px to 96px. The word and all three lines now fit. The public comparison establishes no live-site visual improvement.
+
 ## 30 October 2026: native Array.map/filter, measured YouTube progression
 
 Original Release source-of-truth diagnostics: `artifacts/live_web/youtube-map-after-2026-10-30/` showed 13 executed / 3 failed / 27 skipped, no visible text after adding map (without opt-in member context); contextual follow-up `youtube-map-context-2026-10-30/` identified the new failing member as `filter`. After adding native filter, contextual Release `artifacts/live_web/youtube-array-map-filter-2026-10-30/` identifies the next failing member as `sort`, with the same 13/3/27 counters, 0 text primitives, 130 paint commands and `no_text_rendered`. The first error still names `responseStart` after `timing`; a third names a nullish `prototype`; contextual trace names are bounded and correlation is not proof of the responsible call site. These are one-site sequential tests, not a new 20-site compatibility score. No visual/browser acceptance has been established.

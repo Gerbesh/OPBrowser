@@ -2,6 +2,22 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S142",
+      "title": "Automatic flex minimums from CSS to native pixels",
+      "status": "Automatic and explicit minima, wrapping, growth, shrinkage, overflow and Windows pixels tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn resolve_optional_size_property"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn automatic_minimum_sizes_remain_distinct_from_explicit_zero"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn uses_auto_minimum"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn content_minimum"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn hypothetical_size"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn resolve_flex_line"},
+        {"path": "crates/op_layout/src/lib.rs", "symbol": "fn flex_zero_basis_growth_shares_space_before_freezing_content_minimums"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn flex_column_auto_min_height_preserves_text_lines_in_native_pixels"}
+      ],
+      "limitation": "Text runs, image widths and block measurements approximate intrinsic sizes. Full aspect ratio transfer and nested intrinsic sizing remain open."
+    },
+    {
       "id": "S141",
       "title": "Percentage flex gaps and constrained container heights to native pixels",
       "status": "Independent percentage axes, cyclic gaps, height limits, wrapping and GDI edges tested",
