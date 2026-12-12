@@ -164,7 +164,7 @@ op_browser::fn flex_order_changes_native_pixel_positions
 - [`op_css::fn parse_order`](../crates/op_css/src/computed.rs#L2390)
 - [`op_layout::fn flex_atomic`](../crates/op_layout/src/flow.rs#L2451)
 - [`op_layout::fn flex_order_is_stable_and_applied_before_wrapping`](../crates/op_layout/src/lib.rs#L3095)
-- [`op_engine::fn flex_order_changes_visual_order_without_reordering_dom_children`](../crates/op_engine/tests/scripts.rs#L3855)
+- [`op_engine::fn flex_order_changes_visual_order_without_reordering_dom_children`](../crates/op_engine/tests/scripts.rs#L3874)
 - [`op_browser::fn flex_order_changes_native_pixel_positions`](../crates/op_browser/src/main.rs#L1216)
 
 Positioned stacking-context ordering and full flex sizing remain open.
@@ -277,7 +277,7 @@ op_engine::xhr_real_http_404_reaches_page_callbacks_and_native_paint
 - [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1674)
 - [`op_js::window.postMessage`](../crates/op_js/src/window_message.js#L7)
 - [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2801)
-- [`op_engine::xhr_real_http_404_reaches_page_callbacks_and_native_paint`](../crates/op_engine/tests/scripts.rs#L3594)
+- [`op_engine::xhr_real_http_404_reaches_page_callbacks_and_native_paint`](../crates/op_engine/tests/scripts.rs#L3613)
 
 GET/text/json subset only: no POST, sync XHR, streamed progress, cross-origin scripts, full structured clone, true frames or visual site acceptance. 18 Pikabu scripts remain skipped.
 

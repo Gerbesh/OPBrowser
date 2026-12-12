@@ -3071,27 +3071,46 @@ fn replacing_document_discards_timer_callbacks_from_old_page() {
 
 #[test]
 fn interval_self_cancel_runs_twice_without_orphaned_tasks() {
+    use std::time::{Duration, Instant};
+
+    let period = Duration::from_millis(4);
     let mut engine = Engine::new();
-    engine.set_html_page(
+    let mut started = Instant::now();
+    let mut display = engine.set_html_page(
         "<p id='out'>Waiting</p><script>\
-         var ticks=0;var id=setInterval(function(){\
+         var ticks=0;var log='';var id=setInterval(function(){\
            ticks=ticks+1;\
-           document.getElementById('out').textContent='Tick-'+ticks;\
+           log=log+'Tick-'+ticks;\
+           document.getElementById('out').textContent=log;\
            if(ticks==2){clearInterval(id);}\
          },4);</script>",
         800,
         600,
     );
-    assert!(engine.tick_timers(800, 600).is_none());
-    std::thread::sleep(std::time::Duration::from_millis(15));
-    let page = engine.tick_timers(800, 600).expect("first interval");
-    assert!(page.display_list.commands.iter().any(|cmd| matches!(
-        cmd, op_paint::PaintCommand::Text {text,..} if text.contains("Tick-1")
+    assert!(display.commands.iter().any(|cmd| matches!(
+        cmd, op_paint::PaintCommand::Text {text,..} if text == "Waiting"
     )));
-    std::thread::sleep(std::time::Duration::from_millis(15));
-    let page = engine.tick_timers(800, 600).expect("second interval");
-    assert!(page.display_list.commands.iter().any(|cmd| matches!(
-        cmd, op_paint::PaintCommand::Text {text,..} if text.contains("Tick-2")
+    // Painting can take longer than the interval. A due timer reports zero wait.
+    for _ in 0..2 {
+        let wait = engine.next_timer_wait().expect("interval scheduled");
+        assert!(wait <= period, "wait exceeds interval: {wait:?}");
+        assert!(started.elapsed() + wait >= period, "interval due too early");
+        std::thread::sleep(wait);
+        started = Instant::now();
+        display = engine
+            .tick_timers(800, 600)
+            .expect("interval repaint")
+            .display_list;
+        // A slow callback can make the next tick due in the same batch.
+        if engine.next_timer_wait().is_none() {
+            break;
+        }
+        assert!(display.commands.iter().any(|cmd| matches!(
+            cmd, op_paint::PaintCommand::Text {text,..} if text == "Tick-1"
+        )));
+    }
+    assert!(display.commands.iter().any(|cmd| matches!(
+        cmd, op_paint::PaintCommand::Text {text,..} if text == "Tick-1Tick-2"
     )));
     assert!(engine.next_timer_wait().is_none());
     assert!(engine.tick_timers(800, 600).is_none());

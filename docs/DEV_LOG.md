@@ -4174,3 +4174,9 @@ This file is append-only project history.
 - Used the constrained size to form lines and retained the original flex basis for distributing space. Added 11 CSS, geometry and native rendering tests. The [local example](../examples/css/flex-minimums.html) kept the heading on one line and all three instructions inside their background.
 - Verified formatting, strict Clippy, all 1,117 workspace tests on rerun, startup, four offline examples and the generated code index. The earlier run exposed a timing assumption in the interval cancellation test.
 - Compared Release builds against `52756ca` on [four public sites](REAL_WEB_BASELINE.md). GitHub Explore and MDN produced identical pixels. Pikabu responses varied and Wikipedia timed out in both builds. No live rendering improvement was established.
+
+## 2026-12-12 - Exercise interval cancellation after a delayed first paint
+
+- The engine integration test assumed the first frame always finished within a 4ms interval. It failed in the workspace suite and in isolation when the first poll legitimately ran a callback.
+- Check the initial paint, bound the reported wait against the interval and retain both callback results in the DOM. This verifies order and self-cancellation even when both callbacks run in one batch. The browser scheduler is unchanged.
+- Ran 50 ordinary repetitions and 50 with the first poll delayed by 12ms in a temporary test harness. All passed. Formatting, strict Clippy, 1,117 workspace tests, startup and all four flex examples passed.
