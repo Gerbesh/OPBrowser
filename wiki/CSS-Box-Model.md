@@ -1,5 +1,17 @@
 # CSS Block Box Model
 
+## Grid navigation and automatic rows (12 December 2026)
+
+Open [Shoreline](../examples/css/grid-navigation.html) with the local browser.
+
+    cargo run -p op_browser -- examples/css/grid-navigation.html
+
+Above 760 CSS pixels the header has a logo, a centered menu and a link on the right. The articles share three equal columns. At 760px and below the menu disappears and the articles stack. Resize back and click **Field notes** to open the vector icon example.
+
+The [column template](CSS-Syntax-Foundation.md) sets the tracks. Items flow across a row in stable `order` sequence, including children of `display:contents`. RTL starts on the right. A `grid-column: 1 / -1` item occupies the full row. Gaps separate the columns and rows. Alignment moves text, images, backgrounds, overflow clips and click targets together.
+
+The formatter handles up to 2,048 cells and visits up to 8,192 nodes when flattening a grid. If collection exceeds a limit the entire container uses ordinary block flow. This version also uses block flow for generated content directly on the grid or its flattened wrappers. Explicit row sizing, general placement, baseline groups and full sizing of spanning and nested grids remain open. Stretch adjusts the item's outer geometry and leaves the intrinsic layout of its descendants in place.
+
 ## Intrinsic navigation width (12 December 2026)
 
 The [responsive navigation example](../examples/css/media-queries.html) uses an automatic row width with a 28px gap. At 768 CSS pixels all three labels should fit. Resize down to 767px to switch to the compact header.
@@ -240,8 +252,7 @@ background propagation and general alpha composition remain later rendering work
   table box and contributes to line height. Complete CSS Tables overconstraint/min-width/percentage
   edge algorithms, non-cell collapsed-border precedence and deeper colgroup repair remain later;
   general inline sub/super/text-top/text-bottom/length/% alignment is not implemented yet;
-- floats, flexbox and positioning are initial subsets rather than complete specs; sticky positioning,
-  flex direction/wrap/alignment/flexible sizing and CSS Grid remain unsupported;
+- floats, flexbox, [grid](#grid-navigation-and-automatic-rows-12-december-2026) and positioning have partial support. Sticky positioning remains open.
 - no complete stacking-context/background-propagation model.
 
 Unsupported or invalid values are ignored before cascade winner selection, so a valid lower

@@ -9223,6 +9223,43 @@ mod tests {
     }
 
     #[test]
+    fn nested_flex_link_in_grid_uses_final_position_after_breakpoint_changes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/css/grid-navigation.html");
+        let mut engine = Engine::new();
+        engine.navigate(path.to_str().unwrap(), 1040, 640).unwrap();
+        let narrow = engine.reflow(390, 640).unwrap();
+        assert!(!contains_text(&narrow.display_list, "Field notes"));
+        let wide = engine.reflow(960, 640).unwrap();
+        let (x, y) = wide
+            .display_list
+            .commands
+            .iter()
+            .find_map(|command| {
+                if let PaintCommand::Text {
+                    text, x, y, links, ..
+                } = command
+                    && text == "Field notes"
+                    && links.iter().any(|link| link.href == "vector-icons.html")
+                {
+                    return Some((x + 1, y + 1));
+                }
+                None
+            })
+            .expect("visible link after reflow");
+        let page = engine
+            .activate_link_at("vector-icons.html", x, y, 960, 640)
+            .unwrap()
+            .unwrap();
+        assert!(engine.navigation().can_go_back());
+        assert!(contains_text(&page.display_list, "Along the headland"));
+        assert_eq!(
+            engine.go_back(960, 640).unwrap().unwrap().display_list,
+            wide.display_list
+        );
+    }
+
+    #[test]
     fn link_with_only_a_generated_image_activates_at_its_top_edge() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/css/generated-images.html");

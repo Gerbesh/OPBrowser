@@ -1,5 +1,23 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Responsive grid header
+
+Compared the Release probe at `495f163` with the grid build in fresh processes, with 1300 ms settling. The MDN JavaScript page served 3752 connected nodes and 49 CSS diagnostics on each run. Its compact header uses three columns and its desktop header uses four, with the menu inside a contents wrapper.
+
+| MDN viewport | Observation | Updated paint commands |
+| --- | --- | ---: |
+| 390 by 640 | The menu icon moved from the breadcrumb strip to the right of the logo. | 408 |
+| 960 by 640 | The compact button stays above the strip. | 341 |
+| 1044 by 640 | Last compact width. The menu icon is visible on the right. | 335 |
+| 1045 by 640 | First desktop width. The logo, shortened JS label and Blog link fit in one row. | 375 |
+| 1280 by 720 | The logo and full menu share one row, leaving the breadcrumb strip clear. | 797 |
+
+Paired RGB comparisons at 390, 960 and 1280 pixels found the last differing rows at y=103, 104 and 105 respectively. The article below was unchanged at all three widths. The two breakpoint captures were additional checks of the updated build. The search component was still absent. These public probes cover initial rendering only.
+
+GitHub Explore at 1280 by 720 retained its logo, main menu and feed. Its search label moved vertically. The responses changed from 3939 to 3960 connected nodes and 1810 to 1813 paint commands, with 106 CSS diagnostics in both. The changed feed prevents a direct comparison of all pixels.
+
+The [offline example](../examples/css/grid-navigation.html) was inspected at 1040 and 390 pixels. The first clickable nested menu item initially timed out because the flex formatter discarded the item's DOM rectangle. Native link smoke now succeeds. An engine test resizes from 1040 to 390 to 960, activates Field notes at the painted point and verifies the destination and return trip. A separate native test samples the columns and gaps at 761, 760 and 761 pixels.
+
 ## 12 December 2026 - Inline icons and generated decorations
 
 Ran the Release probe for GitHub Explore and MDN JavaScript against the `db1b8d0` control. Each navigation used a fresh process, a 1280 by 720 viewport and 1300 ms settling. The observations describe the initial viewport only.

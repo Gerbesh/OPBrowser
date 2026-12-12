@@ -1,8 +1,12 @@
 # Current Project Status
 
+## Responsive grid navigation (12 December 2026)
+
+[Block grid layout](CSS-Box-Model.md) supports explicit columns and automatic rows. The [MDN comparison](../docs/REAL_WEB_BASELINE.md) shows the logo and desktop links on the same line and a compact menu button clear of the breadcrumbs on narrower screens. Local tests verify SVG and text link activation, including nested flex links after resizing. Explicit row tracks and arbitrary placement remain open.
+
 ## Navigation icons (12 December 2026)
 
-[Static SVG paths](Image-Loading.md) draw inline icons and [generated alpha masks](CSS-Syntax-Foundation.md) draw separators and link decorations. The [Release comparison](../docs/REAL_WEB_BASELINE.md) found eight external-link arrows on MDN and the GitHub logo and feed icons. MDN's grid header, SVG transforms and dynamic SVG updates remain open.
+[Static SVG paths](Image-Loading.md) draw inline icons and [generated alpha masks](CSS-Syntax-Foundation.md) draw separators and link decorations. The [Release comparison](../docs/REAL_WEB_BASELINE.md) found eight external-link arrows on MDN and the GitHub logo and feed icons. SVG transforms and dynamic SVG updates remain open.
 
 ## Main menu layout and hidden content (12 December 2026)
 
@@ -504,8 +508,8 @@ text/decoration using the final width.
 
 Native GDI pixel tests, cascade tests and the offline demo at
 examples/css/flex-sizing.html verify the bounded feature.
-This is not complete Flexbox: automatic min-content, flex-basis:content,
-column direction, align-items, ordering and CSS Grid remain unsupported.
+At this milestone automatic min-content, flex-basis:content,
+column direction, align-items, ordering and CSS Grid were still open.
 Frozen WPT Static stays 194/200 and Positioning 54/100.
 
 ## R2b: proportional flex growth and justify-content

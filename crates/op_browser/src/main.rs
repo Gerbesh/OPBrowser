@@ -871,6 +871,63 @@ mod overflow_tests {
     }
 
     #[test]
+    fn grid_tracks_repaint_at_the_exact_responsive_breakpoint() {
+        let mut engine = Engine::new();
+        let initial = engine.set_html_page(
+            "<style>body{margin:0} nav{display:grid;width:220px;grid-template-columns:40px 1fr 60px;\
+             gap:10px;align-items:center;height:60px;background:#102030}\
+             .logo{height:28px;background:#eb7828}.menu{height:20px;background:#148061}\
+             .end{height:30px;background:#f8bc38}@media (width <= 760px){\
+             nav{grid-template-columns:1fr 60px}.menu{display:none}}\
+             </style><body><nav><div class='logo'></div><div class='menu'></div>\
+             <div class='end'></div></nav></body>",
+            761, 160,
+        );
+        let sample = |list: &op_paint::DisplayList, width| {
+            let (left, top) = list
+                .commands
+                .iter()
+                .find_map(|command| match command {
+                    op_paint::PaintCommand::FillRect {
+                        x,
+                        y,
+                        width: 220,
+                        height: 60,
+                        ..
+                    } => Some((*x, *y)),
+                    _ => None,
+                })
+                .unwrap();
+            let pixels = op_platform_win::render_display_list_to_bgra(list, width, 160).unwrap();
+            [
+                (39, 30),
+                (45, 30),
+                (50, 30),
+                (149, 30),
+                (155, 30),
+                (160, 30),
+                (180, 14),
+            ]
+            .map(|(x, y)| rgb_at(&pixels, width, left + x, top + y))
+        };
+        let bg = (16, 32, 48);
+        let logo = (235, 120, 40);
+        let menu = (20, 128, 97);
+        let end = (248, 188, 56);
+        let wide = [logo, bg, menu, menu, bg, end, bg];
+        assert_eq!(sample(&initial, 761), wide);
+        let narrow = engine.reflow(760, 160).unwrap();
+        assert_eq!(
+            sample(&narrow.display_list, 760),
+            [logo, logo, logo, logo, bg, end, bg]
+        );
+        assert_eq!(
+            sample(&engine.reflow(761, 160).unwrap().display_list, 761),
+            wide
+        );
+    }
+
+    #[test]
     fn path_and_mask_icons_preserve_transparent_pixels_on_a_flex_row() {
         let list = Engine::new().set_html_page(
             r##"<style>

@@ -2,6 +2,27 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S147",
+      "title": "Responsive grid navigation from column templates to clicks",
+      "status": "Explicit columns, automatic rows, alignment, clipped cells, nested link activation and breakpoint pixels tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn parse_display"},
+        {"path": "crates/op_css/src/computed/grid.rs", "symbol": "fn parse_columns"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn grid_columns_for"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn block_with_display"},
+        {"path": "crates/op_layout/src/flow/grid.rs", "symbol": "fn layout_grid"},
+        {"path": "crates/op_layout/src/flow/grid.rs", "symbol": "fn grid_intrinsic"},
+        {"path": "crates/op_layout/src/flow/grid/tracks.rs", "symbol": "fn size_columns"},
+        {"path": "crates/op_layout/src/flow/grid.rs", "symbol": "fn place_grid_cell"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn finish_atomic_hits"},
+        {"path": "crates/op_layout/src/flow/grid.rs", "symbol": "fn finish_grid_cell"},
+        {"path": "crates/op_engine/tests/grid_navigation.rs", "symbol": "fn linked_svg_and_text_keep_distinct_grid_hit_targets_after_resize"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn nested_flex_link_in_grid_uses_final_position_after_breakpoint_changes"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn grid_tracks_repaint_at_the_exact_responsive_breakpoint"}
+      ],
+      "limitation": "Block grids with up to 32 explicit columns in horizontal writing mode. No explicit row tracks, arbitrary line placement, subgrid or general spanning contributions."
+    },
+    {
       "id": "S146",
       "title": "Inline SVG paths and generated alpha masks in navigation",
       "status": "Static path rasterization, shared image budgets, linked icons and native pixel coverage tested",

@@ -363,6 +363,8 @@ impl LineBaselines {
 pub(super) struct InlineAtomic {
     /// Whole control hit target, including the empty area beyond its glyphs.
     pub hit_node: Option<op_dom::NodeId>,
+    /// Descendant DOM rectangles measured inside the atomic formatting context.
+    pub hit_regions: Vec<ClickRegion>,
     pub width: i32,
     pub height: i32,
     pub baselines: Option<LineBaselines>,
@@ -1285,6 +1287,9 @@ impl<'a, 'm> Lines<'a, 'm> {
                                 decoration.paint_layer = decoration.paint_layer.positioned();
                             }
                         }
+                        for hit in &mut atomic.hit_regions {
+                            hit.paint_key.get_or_insert(key);
+                        }
                         for item in &mut atomic.order {
                             *item = item.clone().positioned(key);
                         }
@@ -1347,6 +1352,11 @@ impl<'a, 'm> Lines<'a, 'm> {
                         image.y = image.y.saturating_add(top).saturating_add(dy);
                     }
 
+                    for mut hit in atomic.hit_regions {
+                        hit.x = hit.x.saturating_add(x).saturating_add(dx);
+                        hit.y = hit.y.saturating_add(top).saturating_add(dy);
+                        self.hit_regions.push(hit);
+                    }
                     self.decorations.extend(atomic.decorations);
                     self.text_boxes.extend(atomic.text_boxes);
                     self.image_boxes.extend(atomic.image_boxes);

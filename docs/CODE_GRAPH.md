@@ -1,5 +1,12 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Responsive grid navigation
+
+- `op_css::computed::grid::Template` stores a shared slice of `GridTrack` values and placement flags in a sparse map. `ComputedStyleMap::grid_columns_for` exposes the columns only when the placement mode is supported. Small item alignment and full-row fields live on `ComputedStyle`.
+- `op_layout::flow::grid` flattens contents wrappers and assigns cells to rows. It reuses the flex intrinsic measurements, with extra handling for adjacent inline images and mask icons. `grid::tracks` sizes each column and rounds shared edges. A fixed-size or fixed-minimum column can skip intrinsic measurement for a stretched cell.
+- `block_with_display` gives each grid item an independent formatting context. `OutputStart` records primitive, hit, overflow and scrollbar ranges. `finish_grid_cell` moves the corresponding outputs after measuring the whole row. Automatic row stretch adjusts item boundaries without recursively laying out each subtree again.
+- `InlineAtomic::hit_regions` carries nested targets. `finish_atomic_hits` clips local targets before the outer line or flex item moves them. `Engine::activate_link_at` still checks the active DOM at the painted point. No additional dependencies.
+
 ## 12 December 2026 - Static vector icons
 
 - `op_html::TreeBuilder` closes self-closing paths directly inside SVG. `op_engine::images::inline_svg` extracts approved geometry and paint attributes from direct paths. Its page-local cache keys on the resulting source and computed RGBA. No external resources are followed from SVG.

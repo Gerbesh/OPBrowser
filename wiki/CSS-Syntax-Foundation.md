@@ -1,5 +1,11 @@
 # CSS Syntax Foundation
 
+## Grid columns (12 December 2026)
+
+`display: grid` and `display: block grid` enable [horizontal grid layout](CSS-Box-Model.md) with an explicit `grid-template-columns` list. Supported tracks include lengths, percentages, `auto`, `min-content`, `max-content`, fractional units and `minmax(0, 1fr)` with a length or percentage minimum. Integer `repeat()` expands to at most 32 columns in total. Custom properties resolve before parsing. The layout shares gap and alignment values with flexbox and accepts `justify-items` and `justify-self`.
+
+Explicit row templates, named areas, column flow and dense placement use ordinary block flow. This preserves the column template for a child that explicitly inherits it. Line names, automatic repeat counts, inline grids and subgrid remain open.
+
 ## Generated icon masks (12 December 2026)
 
 An explicitly sized `::before` or `::after` with empty content, whitespace or a zero-width space can use one `mask-image: url(...)`. The visible color comes from `background-color`, including `currentColor`. A trailing alternative string after a slash adds no visible text. The URL uses the declaring stylesheet's final location. [Image loading](Image-Loading.md) retains the source for reflow.

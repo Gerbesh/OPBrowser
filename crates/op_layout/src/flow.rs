@@ -1,3 +1,4 @@
+mod grid;
 mod icons;
 
 use super::inline::{
@@ -306,6 +307,8 @@ struct OutputStart {
     clicks: usize,
     fragments: usize,
     deferred: usize,
+    scopes: usize,
+    scrolls: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -1043,6 +1046,8 @@ impl<'a> Context<'a, '_> {
             clicks: self.click_regions.len(),
             fragments: self.inline_fragments.len(),
             deferred: self.deferred_inline.len(),
+            scopes: self.overflow_scopes.len(),
+            scrolls: self.scroll_containers.len(),
         }
     }
 
@@ -1071,32 +1076,36 @@ impl<'a> Context<'a, '_> {
     }
 
     fn translate_outputs_since(&mut self, start: OutputStart, dx: i32, dy: i32) {
+        self.translate_output_range(start, self.output_start(), dx, dy);
+    }
+
+    fn translate_output_range(&mut self, start: OutputStart, end: OutputStart, dx: i32, dy: i32) {
         if dx == 0 && dy == 0 {
             return;
         }
-        for region in &mut self.click_regions[start.clicks..] {
+        for region in &mut self.click_regions[start.clicks..end.clicks] {
             region.x = region.x.saturating_add(dx);
             region.y = region.y.saturating_add(dy);
         }
-        for fragment in &mut self.inline_fragments[start.fragments..] {
+        for fragment in &mut self.inline_fragments[start.fragments..end.fragments] {
             fragment.x = fragment.x.saturating_add(dx);
             fragment.y = fragment.y.saturating_add(dy);
         }
-        for pending in &mut self.deferred_inline[start.deferred..] {
+        for pending in &mut self.deferred_inline[start.deferred..end.deferred] {
             pending.static_position.0 = pending.static_position.0.saturating_add(dx);
             pending.static_position.1 = pending.static_position.1.saturating_add(dy);
             pending.fallback.x = pending.fallback.x.saturating_add(dx);
             pending.fallback.y = pending.fallback.y.saturating_add(dy);
         }
-        for decoration in &mut self.decorations[start.decorations..] {
+        for decoration in &mut self.decorations[start.decorations..end.decorations] {
             decoration.x = decoration.x.saturating_add(dx);
             decoration.y = decoration.y.saturating_add(dy);
         }
-        for text in &mut self.text[start.text..] {
+        for text in &mut self.text[start.text..end.text] {
             text.x = text.x.saturating_add(dx);
             text.y = text.y.saturating_add(dy);
         }
-        for image in &mut self.images_out[start.images..] {
+        for image in &mut self.images_out[start.images..end.images] {
             image.x = image.x.saturating_add(dx);
             image.y = image.y.saturating_add(dy);
         }
@@ -1456,6 +1465,26 @@ impl<'a> Context<'a, '_> {
         containing_x: i32,
         containing_width: i32,
     ) -> i32 {
+        let display = self.block_content_display(content);
+        self.block_with_display(
+            content,
+            href,
+            style,
+            containing_x,
+            containing_width,
+            display,
+        )
+    }
+
+    fn block_with_display(
+        &mut self,
+        content: BlockContent,
+        href: Option<&'a str>,
+        style: Style,
+        containing_x: i32,
+        containing_width: i32,
+        display: Display,
+    ) -> i32 {
         let containing_height = self.flow_height_stack.last().copied().flatten();
         self.block_epoch = self.block_epoch.saturating_add(1);
 
@@ -1464,7 +1493,6 @@ impl<'a> Context<'a, '_> {
             self.y = self.y.max(self.clearance_bottom(style.clear));
         }
 
-        let display = self.block_content_display(content);
         if let BlockContent::Element(id) = content
             && display == Display::Block
             && !matches!(style.position, Position::Absolute | Position::Fixed)
@@ -1481,6 +1509,7 @@ impl<'a> Context<'a, '_> {
             Display::FlowRoot
                 | Display::FlowRootListItem
                 | Display::Flex
+                | Display::Grid
                 | Display::InlineFlex
                 | Display::InlineBlock
         );
@@ -1587,6 +1616,12 @@ impl<'a> Context<'a, '_> {
         }
         self.flow_height_stack.push(definite_content_height);
 
+        let grid = match content {
+            BlockContent::Element(id) if display == Display::Grid => {
+                self.layout_grid(id, href, style, content_x, content_width, height_limits)
+            }
+            _ => false,
+        };
         if let BlockContent::Element(id) = content
             && matches!(display, Display::Flex | Display::InlineFlex)
         {
@@ -1599,7 +1634,7 @@ impl<'a> Context<'a, '_> {
             }
             self.append_atomic_output(flex, content_x, content_top);
             self.y = content_top.saturating_add(height);
-        } else {
+        } else if !grid {
             let first_letter_host = match content {
                 BlockContent::Element(id) => Some(id),
                 BlockContent::Generated(_, _) | BlockContent::ImageAlt(_) => None,
@@ -1873,6 +1908,20 @@ impl<'a> Context<'a, '_> {
         self.table_box(&children, id, style, containing_x, containing_width);
     }
 
+    // A child context has its own overflow scopes. Clip its DOM targets
+    // before moving them to the enclosing line or flex item.
+    fn finish_atomic_hits(&mut self, dx: i32, dy: i32) -> Vec<ClickRegion> {
+        if !self.overflow_scopes.is_empty() {
+            self.collect_overflow_clips();
+        }
+        let mut hits = std::mem::take(&mut self.click_regions);
+        for hit in &mut hits {
+            hit.x = hit.x.saturating_add(dx);
+            hit.y = hit.y.saturating_add(dy);
+        }
+        hits
+    }
+
     fn inline_table_atomic(
         &mut self,
         id: NodeId,
@@ -1987,6 +2036,7 @@ impl<'a> Context<'a, '_> {
 
         InlineAtomic {
             hit_node: None,
+            hit_regions: local.finish_atomic_hits(margin_left, margin_top),
             width: margin_left
                 .saturating_add(metrics.width)
                 .saturating_add(margin_right)
@@ -2141,6 +2191,7 @@ impl<'a> Context<'a, '_> {
         }
         InlineAtomic {
             hit_node: Some(id),
+            hit_regions: Vec::new(),
             width,
             height,
             baselines: None,
@@ -2274,6 +2325,7 @@ impl<'a> Context<'a, '_> {
         };
         InlineAtomic {
             hit_node: Some(id),
+            hit_regions: Vec::new(),
             width,
             height,
             baselines: None,
@@ -2367,6 +2419,7 @@ impl<'a> Context<'a, '_> {
         let baseline = local.line_baselines.map_or(border_height, |b| b.last);
         InlineAtomic {
             hit_node: None,
+            hit_regions: local.finish_atomic_hits(margin_left, margin_top),
             width: margin_left
                 .saturating_add(used.border_width)
                 .saturating_add(margin_right)
@@ -2495,6 +2548,7 @@ impl<'a> Context<'a, '_> {
         let content_height = local.y.max(0);
         InlineAtomic {
             hit_node: None,
+            hit_regions: local.finish_atomic_hits(margin_left, margin_top),
             width: margin_left
                 .saturating_add(used.border_width)
                 .saturating_add(margin_right)
@@ -2568,6 +2622,7 @@ impl<'a> Context<'a, '_> {
 
         let mut output = InlineAtomic {
             hit_node: None,
+            hit_regions: Vec::new(),
             width: 0,
             height: 0,
             baselines: None,
@@ -3187,6 +3242,7 @@ impl<'a> Context<'a, '_> {
         output.push(FlexItem {
             atomic: InlineAtomic {
                 hit_node: None,
+                hit_regions: lines.hit_regions,
                 width,
                 height,
                 baselines: lines.baselines,
@@ -3317,6 +3373,7 @@ impl<'a> Context<'a, '_> {
         (
             InlineAtomic {
                 hit_node: None,
+                hit_regions: local.finish_atomic_hits(0, 0),
                 width: used
                     .margin_left
                     .saturating_add(used.border_width)
@@ -3352,6 +3409,7 @@ impl<'a> Context<'a, '_> {
         self.decorations.extend(atomic.decorations);
         self.text.extend(atomic.text_boxes);
         self.images_out.extend(atomic.image_boxes);
+        self.click_regions.extend(atomic.hit_regions);
     }
 
     fn anonymous_table(
@@ -6994,6 +7052,10 @@ fn measure_intrinsic_text_run(
 }
 
 fn shift_atomic(atomic: &mut InlineAtomic, x: i32, y: i32) {
+    for hit in &mut atomic.hit_regions {
+        hit.x = hit.x.saturating_add(x);
+        hit.y = hit.y.saturating_add(y);
+    }
     for decoration in &mut atomic.decorations {
         decoration.x = decoration.x.saturating_add(x);
         decoration.y = decoration.y.saturating_add(y);
@@ -7021,6 +7083,7 @@ fn append_atomic(target: &mut InlineAtomic, mut child: InlineAtomic, x: i32, y: 
     target.decorations.extend(child.decorations);
     target.text_boxes.extend(child.text_boxes);
     target.image_boxes.extend(child.image_boxes);
+    target.hit_regions.extend(child.hit_regions);
 }
 
 fn inherit_atomic_href(atomic: &mut InlineAtomic, href: &str) {
@@ -7687,6 +7750,7 @@ fn is_block_level_display(display: Display) -> bool {
             | Display::ListItem
             | Display::FlowRootListItem
             | Display::Flex
+            | Display::Grid
     )
 }
 

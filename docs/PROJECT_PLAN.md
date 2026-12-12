@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Responsive navigation in CSS Grid
+
+Block grids with explicit columns and automatic rows now place MDN's logo and desktop links in one row. The compact navigation button stays beside the logo, clear of the breadcrumbs. [Shoreline](../examples/css/grid-navigation.html) exercises the same layout primitives offline. Links in a nested flex menu retain their DOM targets when the grid moves or resizes.
+
+The [public comparison](REAL_WEB_BASELINE.md) covers initial rendering at several widths. Next, check the missing custom search control and the behavior of navigation when opened. Explicit row tracks, arbitrary line placement, complex spanning items, subgrid and inline-grid remain open.
+
 ## 12 December 2026 - Navigation icons and link decorations
 
 The [vector icon example](../examples/css/vector-icons.html) exercises inline SVG paths, generated separators and link arrows. OPBrowser rasterizes these with its own code. Repeated paths with the same paint share pixels. A failed mask leaves the declared space transparent. Clicks on generated images now use their final painted bounds and DOM owner, fixing navigation from the [image-only link](../examples/css/generated-images.html).

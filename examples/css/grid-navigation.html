@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shoreline | North coast field guide</title>
+<style>
+  body { margin: 0; color: #143747; font-family: "Segoe UI", sans-serif }
+  a { color: #155967; text-decoration: none }
+  header {
+    display: grid; grid-template-columns: min-content 1fr min-content;
+    align-items: center; justify-items: center; column-gap: 22px;
+    background: #103645; padding: 16px 24px; color: white;
+  }
+  .brand, .links, .open { display: flex; align-items: center }
+  .brand { gap: 10px; font-size: 21px; font-weight: bold }
+  .links { gap: 28px }
+  .links a { color: #c9e6e5 }
+  .links .here { color: white; font-weight: bold }
+  .contents { display: contents }
+  .open { white-space: nowrap; gap: 8px; padding: 9px 14px; color: #0e3940; background: #a4e9d7; font-weight: bold }
+  main {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px; padding: 24px; background: #eff5f3;
+  }
+  .intro, footer { grid-column: 1 / -1 }
+  .intro { padding: 4px 0 8px }
+  h1 { margin: 4px 0; font-size: 32px }
+  p { margin: 0; color: #40606d; line-height: 23px }
+  .category { font-weight: bold; color: #08736d; font-size: 13px; letter-spacing: 1px }
+  article { background: white; padding: 18px; border-top: 4px solid #197caa }
+  .walk { border-color: #148373 }
+  .camp { border-color: #b8612c }
+  h2 { margin: 10px 0 6px; font-size: 20px }
+  footer { padding: 4px 0; color: #40606d; font-size: 14px }
+  @media (max-width: 760px) {
+    header { grid-template-columns: 1fr min-content; column-gap: 8px; padding: 14px }
+    .brand { justify-self: start; font-size: 17px; gap: 6px }
+    .links { display: none }
+    .open { padding: 8px; font-size: 14px }
+    main { grid-template-columns: 1fr; gap: 12px; padding: 14px }
+    h1 { font-size: 25px }
+    article { padding: 14px }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="#92e7d2" stroke-width="2.5" stroke-linecap="round">
+      <path d="M7 15A9 9 0 0 1 25 15M3 19Q6 16 10 19T18 19T26 19Q28 20 29 19M3 25Q6 22 10 25T18 25T26 25Q28 26 29 25"/>
+    </svg>
+    Shoreline
+  </div>
+  <div class="contents">
+    <nav class="links"><a class="here" href="grid-navigation.html">Day trips</a><a href="vector-icons.html">Field notes</a><a href="media-queries.html">Navigation</a></nav>
+    <a class="open" href="vector-icons.html">Open guide<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 8H14M8 2L14 8L8 14"/></svg></a>
+  </div>
+</header>
+<main>
+  <div class="intro">
+    <div class="category">FIELD GUIDE &nbsp; / &nbsp; 01</div>
+    <h1>The north coast</h1>
+    <p>Three stops along the headland, from the water to the cliffs.</p>
+  </div>
+  <article>
+    <div class="category">01 &nbsp; WATER</div>
+    <h2><a href="vector-icons.html#cove">Tidal pools</a></h2>
+    <p>At low tide, look for tiny crabs among the rocks below the cove.</p>
+  </article>
+  <article class="walk">
+    <div class="category">02 &nbsp; TRAIL</div>
+    <h2><a href="vector-icons.html#ridge">Ridge walk</a></h2>
+    <p>Follow the trail through the heather for a view across the bay.</p>
+  </article>
+  <article class="camp">
+    <div class="category">03 &nbsp; CAMP</div>
+    <h2><a href="vector-icons.html#camp">Clifftop camp</a></h2>
+    <p>Watch the last light from the sheltered meadow near the pines.</p>
+  </article>
+  <footer>Shoreline &nbsp; / &nbsp; North coast collection</footer>
+</main>
+</body>
+</html>

@@ -1,3 +1,7 @@
+mod grid;
+
+pub use grid::GridTrack;
+
 use crate::color::{
     lab_to_srgb, oklab_to_srgb_gamut_mapped, predefined_to_srgb, srgb_to_lab, system_color_rgba,
 };
@@ -22,6 +26,7 @@ pub enum Display {
     InlineTable,
     Flex,
     InlineFlex,
+    Grid,
     Table,
     TableCaption,
     TableColumnGroup,
@@ -80,7 +85,7 @@ pub enum AlignContent {
     SpaceEvenly,
 }
 
-/// Supported flex cross-axis alignment values.
+/// Supported alignment values for flex and grid items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlignItems {
     Stretch,
@@ -475,6 +480,11 @@ pub struct ComputedStyle {
     pub flex_direction: FlexDirection,
     pub flex_gap: FlexGap,
     pub justify_content: JustifyContent,
+    pub justify_items: AlignItems,
+    /// None represents justify-self:auto.
+    pub justify_self: Option<AlignItems>,
+    /// True for a grid item spanning from the first to the last explicit line.
+    pub grid_full_row: bool,
     pub align_items: AlignItems,
     pub align_content: AlignContent,
     /// None represents align-self:auto.
@@ -648,6 +658,9 @@ impl ComputedStyle {
             flex_direction: FlexDirection::Row,
             flex_gap: FlexGap::ZERO,
             justify_content: JustifyContent::Start,
+            justify_items: AlignItems::Stretch,
+            justify_self: None,
+            grid_full_row: false,
             align_items: AlignItems::Stretch,
             align_content: AlignContent::Stretch,
             align_self: None,
@@ -704,6 +717,7 @@ impl ComputedStyle {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComputedStyleMap {
     entries: HashMap<NodeId, ComputedStyle>,
+    grid_templates: HashMap<NodeId, grid::Template>,
     pseudo_entries: HashMap<(NodeId, PseudoElement), ComputedPseudoStyle>,
     custom_properties: HashMap<NodeId, Arc<CustomPropertyMap>>,
     pseudo_custom_properties: HashMap<(NodeId, PseudoElement), Arc<CustomPropertyMap>>,
@@ -714,6 +728,11 @@ pub struct ComputedStyleMap {
 }
 
 impl ComputedStyleMap {
+    /// Explicit columns after repeat() expansion, for supported row auto-placement.
+    pub fn grid_columns_for(&self, node: NodeId) -> Option<&[GridTrack]> {
+        self.grid_templates.get(&node)?.columns()
+    }
+
     pub fn background_image_for(&self, node: NodeId) -> Option<(&str, NodeId)> {
         self.background_images
             .get(&node)
@@ -866,6 +885,19 @@ fn compute_subtree(
         let mut style = inherited_base(parent_style);
         apply_ua_defaults(&mut style, element);
         apply_author_declarations(&mut style, parent_style, &resolved);
+        if resolved
+            .iter()
+            .any(|d| d.declaration.name.starts_with("grid-"))
+        {
+            let parent = document
+                .node(node)
+                .and_then(|n| n.parent)
+                .and_then(|parent| computed.grid_templates.get(&parent));
+            let template = grid::Template::compute(&resolved, style.font_size_px, parent);
+            if template != grid::Template::default() {
+                computed.grid_templates.insert(node, template);
+            }
+        }
         // A hidden input never generates a form control, even under an
         // author display rule. The global hidden attribute is overridable.
         if element.tag_name == "input"
@@ -1749,6 +1781,9 @@ fn inherited_base(parent: Option<ComputedStyle>) -> ComputedStyle {
             flex_direction: initial.flex_direction,
             flex_gap: initial.flex_gap,
             justify_content: initial.justify_content,
+            justify_items: initial.justify_items,
+            justify_self: initial.justify_self,
+            grid_full_row: initial.grid_full_row,
             align_items: initial.align_items,
             align_content: initial.align_content,
             align_self: initial.align_self,
@@ -1974,6 +2009,24 @@ fn apply_author_declarations(
             value,
             parent_style.map(|parent| parent.justify_content),
             JustifyContent::Start,
+        );
+    }
+    if let Some((_, value)) = winning_value(declarations, "justify-items", parse_align_items) {
+        style.justify_items = resolve_non_inherited(
+            value,
+            parent_style.map(|parent| parent.justify_items),
+            AlignItems::Stretch,
+        );
+    }
+    if let Some((_, value)) = winning_value(declarations, "justify-self", parse_align_self) {
+        style.justify_self =
+            resolve_non_inherited(value, parent_style.map(|parent| parent.justify_self), None);
+    }
+    if let Some((_, value)) = winning_value(declarations, "grid-column", grid::parse_column) {
+        style.grid_full_row = resolve_non_inherited(
+            value,
+            parent_style.map(|parent| parent.grid_full_row),
+            false,
         );
     }
     if let Some((_, value)) = winning_value(declarations, "align-items", parse_align_items) {
@@ -2415,6 +2468,10 @@ fn parse_display(tokens: &[TokenKind]) -> Option<Specified<Display>> {
         .collect::<Option<Vec<_>>>()?;
 
     if values.len() == 2 {
+        if values.iter().any(|value| value == "block") && values.iter().any(|value| value == "grid")
+        {
+            return Some(Specified::Value(Display::Grid));
+        }
         let has_flow_root = values.iter().any(|value| value == "flow-root");
         let has_list_item = values.iter().any(|value| value == "list-item");
         if has_flow_root && has_list_item {
@@ -2435,6 +2492,7 @@ fn parse_display(tokens: &[TokenKind]) -> Option<Specified<Display>> {
         "inline-table" => Some(Specified::Value(Display::InlineTable)),
         "flex" => Some(Specified::Value(Display::Flex)),
         "inline-flex" => Some(Specified::Value(Display::InlineFlex)),
+        "grid" => Some(Specified::Value(Display::Grid)),
         "table" => Some(Specified::Value(Display::Table)),
         "table-caption" => Some(Specified::Value(Display::TableCaption)),
         "table-column-group" => Some(Specified::Value(Display::TableColumnGroup)),
@@ -4960,6 +5018,125 @@ mod tests {
         }
 
         find(document, document.root(), id).expect("expected id")
+    }
+
+    #[test]
+    fn grid_tracks_expand_after_substitution_and_share_gap_and_alignment_values() {
+        use GridTrack::{Auto, Fr, Length, MaxContent, MinContent, MinMax};
+        use LengthPercentage::{Percent, Px};
+
+        let document = parse_document(
+            "<div id='host' style='display:block grid; --cols:repeat(2,minmax(0,1fr) 2FR);
+                grid-template-columns:2em 25% var(--cols) min-content max-content auto minmax(1rem,.5fr);
+                font-size:12px;gap:3px 4px;column-gap:5px;align-items:center;justify-items:start'>
+             <i id='child' style='display:grid;--span:1 / -1;grid-column:var(--span);
+                grid-template-columns:inherit;align-items:start;justify-self:center'></i>
+             <i id='unsupported' style='display:block;display:inline-grid;display:inline grid'></i>
+             </div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let id = |name| find_by_id(&document, name);
+        let host = computed.style_for(id("host")).unwrap();
+        assert_eq!(host.display, Display::Grid);
+        assert_eq!(host.flex_gap.row, Px(3.0));
+        assert_eq!(host.flex_gap.column, Px(5.0));
+        assert_eq!(host.align_items, AlignItems::Center);
+        assert_eq!(host.justify_items, AlignItems::PhysicalStart);
+        let expected = [
+            Length(Px(24.0)),
+            Length(Percent(0.25)),
+            MinMax(Px(0.0), 1.0),
+            Fr(2.0),
+            MinMax(Px(0.0), 1.0),
+            Fr(2.0),
+            MinContent,
+            MaxContent,
+            Auto,
+            MinMax(Px(16.0), 0.5),
+        ];
+        assert_eq!(
+            computed.grid_columns_for(id("host")),
+            Some(expected.as_slice())
+        );
+        assert_eq!(
+            computed.grid_columns_for(id("child")),
+            Some(expected.as_slice())
+        );
+        let child = computed.style_for(id("child")).unwrap();
+        assert_eq!(child.display, Display::Grid);
+        assert_eq!(child.align_items, AlignItems::PhysicalStart);
+        assert_eq!(child.justify_self, Some(AlignItems::Center));
+        assert!(child.grid_full_row);
+        assert_eq!(
+            computed.style_for(id("unsupported")).unwrap().display,
+            Display::Block
+        );
+    }
+
+    #[test]
+    fn grid_cascade_preserves_priority_and_discarded_or_unresolved_values() {
+        let document = parse_document(
+            "<style>#host {grid-template-columns:2fr!important;justify-items:center!important;
+                justify-self:end;grid-column:1/-1!important}</style>
+             <div id='host' style='grid-template-columns:none;justify-items:end;grid-column:auto'>
+                <i id='plain'></i>
+                <i id='inherit' style='justify-items:inherit;justify-self:inherit;grid-column:inherit'></i>
+                <i id='invalid' style='grid-template-columns:auto;grid-template-columns:2fr -1px;
+                    grid-column:1/-1;grid-column:0/2;justify-items:start;justify-items:auto'></i>
+                <i id='missing' style='grid-template-columns:auto;grid-template-columns:var(--missing);
+                    grid-column:1/-1;grid-column:var(--missing);justify-self:start;justify-self:var(--missing)'></i>
+                <i id='reset' style='grid-template-columns:inherit;grid-template-columns:none;
+                    grid-column:1/-1;grid-column:auto;justify-self:end;justify-self:auto;justify-items:center;justify-items:unset'></i>
+             </div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let columns = |name| computed.grid_columns_for(find_by_id(&document, name));
+        let style = |name| computed.style_for(find_by_id(&document, name)).unwrap();
+        assert_eq!(columns("host").unwrap(), &[GridTrack::Fr(2.0)]);
+        assert_eq!(style("host").justify_items, AlignItems::Center);
+        assert!(style("host").grid_full_row);
+        assert!(style("inherit").grid_full_row);
+        assert_eq!(style("inherit").justify_items, AlignItems::Center);
+        assert_eq!(style("inherit").justify_self, Some(AlignItems::PhysicalEnd));
+        assert_eq!(columns("invalid").unwrap(), &[GridTrack::Auto]);
+        assert!(style("invalid").grid_full_row);
+        assert_eq!(style("invalid").justify_items, AlignItems::PhysicalStart);
+        for name in ["plain", "missing", "reset"] {
+            assert_eq!(columns(name), None);
+            assert!(!style(name).grid_full_row);
+            assert_eq!(style(name).justify_self, None);
+            assert_eq!(style(name).justify_items, AlignItems::Stretch);
+        }
+    }
+
+    #[test]
+    fn grid_unsupported_placement_uses_fallback_without_losing_inheritable_columns() {
+        let document = parse_document(
+            "<style>div,i { display:grid; grid-template-columns:1fr 2fr }</style>
+             <div id='parent' style='grid-template-rows:auto 1fr'>
+               <i id='child' style='grid-template-columns:inherit'></i>
+               <i id='rows' style='grid-template-rows:inherit'></i>
+               <i id='area' style='grid-template-areas:&quot;nav main&quot;'></i>
+               <i id='column' style='grid-auto-flow:column!important;grid-auto-flow:row'></i>
+               <i id='dense' style='grid-auto-flow:row dense'></i>
+               <i id='reset' style='grid-template-rows:auto;grid-template-rows:none;grid-auto-flow:column;
+                   grid-auto-flow:row;grid-template-areas:&quot;. .&quot;'></i>
+               <i id='global' style='grid-template-rows:1fr;grid-template-rows:initial;
+                   grid-auto-flow:dense;grid-auto-flow:unset;grid-template-areas:none'></i>
+             </div>",
+        );
+        let computed = compute_styles(&document, &collect_author_styles(&document).styles);
+        let columns = |name| computed.grid_columns_for(find_by_id(&document, name));
+        for name in ["parent", "rows", "area", "column", "dense"] {
+            assert_eq!(columns(name), None, "{name}");
+        }
+        for name in ["child", "reset", "global"] {
+            assert_eq!(
+                columns(name).unwrap(),
+                &[GridTrack::Fr(1.0), GridTrack::Fr(2.0)],
+                "{name}"
+            );
+        }
     }
 
     #[test]

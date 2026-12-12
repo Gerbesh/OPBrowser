@@ -1,5 +1,15 @@
 # OPBrowser Code Slices
 
+## S147 - Responsive grid navigation
+
+1. Reevaluate media rules on viewport changes. Resolve custom properties and parse at most 32 explicit columns. Retain the winning template for inheritance even when the element needs block fallback.
+2. Flatten `display:contents`, skip hidden nodes and separate positioned descendants. Group anonymous text and place the remaining cells in stable order. A full-width cell starts on the next available whole row.
+3. Measure intrinsic content and box edges. Reserve gaps, allocate flexible space and offset tracks for the inline direction. A nonwrapping label can include several inline icons.
+4. Format each cell at its column width. Align the row's final output ranges, including overflow clips and DOM targets. Carry nested link hits through atomic formatting contexts and verify navigation after resizing.
+5. [Shoreline](../examples/css/grid-navigation.html) shows a desktop menu, three columns and spanning rows. At 760px the menu collapses and the articles form a single column. Native tests sample both sides of that breakpoint. Engine tests cover clickable SVG and text links, RTL, order, stretch limits and clipped content.
+
+The slice supports horizontal block grids with automatic rows. It leaves explicit row sizing, arbitrary placement, complex intrinsic contributions across tracks and inline grids open.
+
 ## S146 - SVG icons and generated masks
 
 1. Parse sibling inline SVG paths. For generated content, separate the alternative string and resolve a single mask URL with its stylesheet origin.

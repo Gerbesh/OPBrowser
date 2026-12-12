@@ -54,6 +54,7 @@ impl<'a> Context<'a, '_> {
     ) -> InlineAtomic {
         let mut atomic = InlineAtomic {
             hit_node: None,
+            hit_regions: Vec::new(),
             width: icon.outer_width,
             height: icon.outer_height,
             baselines: None,
