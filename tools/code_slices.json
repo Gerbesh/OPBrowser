@@ -2,6 +2,22 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S144",
+      "title": "Inherited CSS custom properties from a shared scope to paint",
+      "status": "Allocation identity, local overrides, pseudo isolation, cycles and rendered values tested",
+      "steps": [
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn compute_subtree"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn compute_custom_properties"},
+        {"path": "crates/op_css/src/custom.rs", "symbol": "fn resolve_custom_values"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn substitute_declarations"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn unchanged_custom_properties_share_storage_until_a_local_override"},
+        {"path": "crates/op_css/src/computed.rs", "symbol": "fn inherited_custom_map_is_reused_along_a_wide_branch"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn custom_properties_and_var_reach_native_display_list"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn cyclic_custom_properties_use_consumer_fallbacks_in_paint_and_reflow"}
+      ],
+      "limitation": "Local changes still materialize and resolve a complete map. Sharing is scoped to a computed style pass."
+    },
+    {
       "id": "S143",
       "title": "Media queries and stylesheet attributes across a viewport change",
       "status": "Range, typed calc, bounded late sheets, cached reflow, profiles and native pixels tested",

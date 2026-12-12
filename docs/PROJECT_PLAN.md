@@ -1,5 +1,9 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Share inherited CSS variables
+
+Elements and pseudos reuse an immutable set of resolved custom properties unless a local declaration changes their scope. The [memory comparison](REAL_WEB_BASELINE.md) measured GitHub Explore at 651.3 to 56.1 MiB peak process working set and MDN at 102.6 to 39.6 MiB in independent Release runs. The local stress page and MDN retained identical pixels. Live GitHub feed content varied. A page with many distinct overrides still creates many maps.
+
 ## 12 December 2026 - Late navigation stylesheets
 
 The engine can attempt 20 distinct stylesheet requests per document. The 2 MiB aggregate decoded text budget, per-sheet cap, 32-node limit and ten-second discovery guard remain in place. A rejected oversized sheet leaves the remaining text budget available.

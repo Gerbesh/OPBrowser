@@ -1,5 +1,9 @@
 # CSS Syntax Foundation
 
+## CSS variable inheritance (12 December 2026)
+
+A child or generated pseudo normally reads the same immutable variable map as its parent or host. A local override gets a separate map. Values already computed on the parent stay resolved even when a child changes a variable they referenced. The cycle detector and value limits apply when the engine builds a new map. The cache lasts for one style computation. See the [memory measurements](../docs/REAL_WEB_BASELINE.md).
+
 ## Responsive styles on screen (12 December 2026)
 
 Open the [responsive example](../examples/css/media-queries.html) and resize the viewport across 768 CSS pixels. Below the threshold the compact menu and stacked panels appear. At the threshold the full navigation and a horizontal layout appear. A [stylesheet media attribute](Stylesheet-Loading.md) and an at-rule share the evaluator.

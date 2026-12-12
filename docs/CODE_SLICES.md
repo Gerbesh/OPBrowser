@@ -1,5 +1,12 @@
 # OPBrowser Code Slices
 
+## S144 - Inherited variables from the cascade to paint
+
+1. Start a computation with one empty scope. Select custom property winners for each element or pseudo. Keep the parent scope for unchanged inheritance, including explicit inherit and unset.
+2. On a local assignment or removal, copy the parent values and resolve dependencies once. Parent and sibling tokens stay unchanged. Values such as `--frozen: var(--ink)` keep the result computed at their point of definition.
+3. Substitute into ordinary declarations and generated content. Skip the generated-content pass for absent before/after content except for default quotes.
+4. Pointer identity tests cover siblings, pseudo styles, nested overrides and a 512-element branch. Engine tests cover native display lists, fallback after cycles and reflow.
+
 ## S143 - Responsive styles from the source to native pixels
 
 1. The engine considers supported screen links even if a width test currently fails. Keep text and profile data associated with the source DOM node. Load up to 20 distinct URLs within the two MiB text budget. A rejected sheet consumes an attempt but leaves the remaining decoded text budget available.

@@ -4193,3 +4193,9 @@ This file is append-only project history.
 - GitHub Explore served navigation rules in its seventeenth stylesheet. Tested 20-request limits with 4 MiB and 2 MiB. Both exposed the feed. Kept the 2 MiB budget and increased distinct attempts from 8 to 20. Rejected expanded text no longer exhausts the bytes needed for a later smaller sheet.
 - Added tests for sheet 17 visibility, sheet 20 color, rejection of source 21, reuse of a cached source after the limit and a Windows-1252 expansion that would exceed the available space.
 - Verified formatting, strict Clippy, 1,135 workspace tests, generated code links, startup and two offline pages. Built the Release browser and live probe. The [live report](REAL_WEB_BASELINE.md) records viewport changes, timing and peak process memory. Header spacing and visibility defects remain on both public pages.
+
+## 2026-12-12 - Share resolved custom property maps
+
+- A temporary stage probe isolated the GitHub memory increase to style computation. Only four of 1758 elements declared custom properties. Store resolved maps behind Arc and reuse them across unchanged branches and pseudo styles. Skip absent pseudo content while preserving default quotes.
+- Added tests for allocation identity, nested overrides, inheritance keywords, frozen references, generated content and a wide sibling branch. Public accessors, cascade rules and resolution limits remain unchanged.
+- Verified formatting, strict Clippy, 1137 workspace tests, startup, two local smoke checks and generated code links in an isolated snapshot. Three local image pairs matched. The [Release measurements](REAL_WEB_BASELINE.md) include controls and variable live responses.

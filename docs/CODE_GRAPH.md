@@ -1,5 +1,9 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Shared custom property scopes
+
+`ComputedStyleMap` stores private `Arc<CustomPropertyMap>` handles for hosts and pseudos. Public lookups still borrow a map. `compute_subtree` passes the parent's scope by reference. `compute_custom_properties` considers the cascade first, then copies the inherited values only for a local change. The existing cycle and expansion checks in `op_css::custom` apply to each new scope. There is no global cache or new dependency.
+
 ## 12 December 2026 - Screen media evaluation
 
 `op_css::media::Query` reads existing CSS tokens for both the rule parser and stylesheet collector. `Outcome` separates fixed results from conditions that need viewport dimensions. Unrecognized syntax has no result. `media::calc` evaluates typed length expressions using the same initial font size as computed styles. No new dependencies.
@@ -2015,7 +2019,7 @@ classDiagram
     CustomPropertyMap --> CustomDependencyGraph : op_css::custom dependency discovery
     CustomDependencyGraph --> CustomPropertyMap : exact cycle invalidation / dependency-order resolution
     ValueBudget --> CustomPropertyMap : bounded expansion and per-target retained storage
-    CustomPropertyMap --> ComputedStyleMap : retained host + pseudo snapshots
+    CustomPropertyMap --> ComputedStyleMap : shared immutable host and pseudo scopes
     StyleMap --> ComputedStyleMap : host + pseudo cascade / substituted value parsing
     MatchedDeclaration --> ComputedStyleMap : invalid computed var() candidate keeps priority and resolves unset
     StyleMap --> CounterOperation : counter-reset/set/increment winner parsing

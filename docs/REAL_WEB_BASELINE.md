@@ -1,5 +1,19 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - CSS custom property memory
+
+Compared the Release probe at `907b93b` against a build with only the inheritance optimization. Measurements used separate processes at 1280 by 720. The process peak working set came from Windows via psutil, polled every 20 ms. It includes all page and rendering allocations. This is neither a private heap measurement nor a total memory limit.
+
+| Input | Peak working set before | Peak working set after | Pixel comparison |
+| --- | ---: | ---: | --- |
+| Local inherited variables, median of three pairs | 132.5 MiB | 23.9 MiB | Zero differences in all pairs |
+| GitHub Explore, one pair | 651.3 MiB | 56.1 MiB | 33640 differing pixels in the feed area. Connected DOM nodes changed from 3963 to 3934. |
+| MDN JavaScript, one pair | 102.6 MiB | 39.6 MiB | Identical viewport, 3752 nodes and 817 paint commands in each run |
+
+The local HTTP fixture used a main element with 512 custom properties named `--p0` through `--p511`, each holding its index in px. Its 1000 sibling spans contained the same short text and used `font-size:var(--p16)` and `color:#345`. Both versions reported 2008 nodes, 28 paint commands and no style errors. Local settling was zero. Public page settling was 1300 ms. Timings varied with network and concurrent compilation and are excluded from performance claims.
+
+In a separate instrumented pair, the GitHub process went from 30 to 625 MiB during computed style generation before the change, and from 28 to 30 MiB after. The 1758 element lookups exposed 2186798 logical entries in either case. Only four distinct maps were needed in the optimized run. MDN used 24 distinct maps for 1788 elements. Diagnostics counted entries and allocations only. Instrumentation and raw public pages are excluded from Git.
+
 ## 12 December 2026 - Navigation styles beyond the first eight sheets
 
 Compared the final 20-request Release probe with `6b65cfc` and the media-only build `e23b139` below. The viewport was 1280 by 720 with 1300 ms settling, one worker and a 45-second per-site limit. Public pages were fetched separately. The totals cover only processed styles and include CSS diagnostics beyond media queries.

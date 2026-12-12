@@ -5,6 +5,7 @@ use crate::custom::{contains_var, resolve_custom_values, substitute_vars};
 use crate::{MatchedDeclaration, PseudoElement, Specificity, StyleMap, StyleSource, TokenKind};
 use op_dom::{Document, ElementData, NodeId};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) const INITIAL_FONT_SIZE_PX: f32 = 16.0;
 
@@ -676,8 +677,8 @@ impl ComputedStyle {
 pub struct ComputedStyleMap {
     entries: HashMap<NodeId, ComputedStyle>,
     pseudo_entries: HashMap<(NodeId, PseudoElement), ComputedPseudoStyle>,
-    custom_properties: HashMap<NodeId, CustomPropertyMap>,
-    pseudo_custom_properties: HashMap<(NodeId, PseudoElement), CustomPropertyMap>,
+    custom_properties: HashMap<NodeId, Arc<CustomPropertyMap>>,
+    pseudo_custom_properties: HashMap<(NodeId, PseudoElement), Arc<CustomPropertyMap>>,
     quotes: HashMap<NodeId, ComputedQuotes>,
     background_images: HashMap<NodeId, (String, NodeId)>,
 }
@@ -706,7 +707,7 @@ impl ComputedStyleMap {
     }
 
     pub fn custom_properties_for(&self, node: NodeId) -> Option<&CustomPropertyMap> {
-        self.custom_properties.get(&node)
+        self.custom_properties.get(&node).map(Arc::as_ref)
     }
 
     pub fn pseudo_custom_properties_for(
@@ -714,7 +715,9 @@ impl ComputedStyleMap {
         node: NodeId,
         pseudo: PseudoElement,
     ) -> Option<&CustomPropertyMap> {
-        self.pseudo_custom_properties.get(&(node, pseudo))
+        self.pseudo_custom_properties
+            .get(&(node, pseudo))
+            .map(Arc::as_ref)
     }
 
     pub fn len(&self) -> usize {
@@ -801,12 +804,13 @@ struct GeneratedContext {
 pub fn compute_styles(document: &Document, author_styles: &StyleMap) -> ComputedStyleMap {
     let mut computed = ComputedStyleMap::default();
     let mut generated = GeneratedContext::default();
+    let initial_custom = Arc::default();
     for child in document.children(document.root()) {
         compute_subtree(
             document,
             *child,
             None,
-            None,
+            &initial_custom,
             author_styles,
             &mut generated,
             &mut computed,
@@ -819,7 +823,7 @@ fn compute_subtree(
     document: &Document,
     node: NodeId,
     parent_style: Option<ComputedStyle>,
-    parent_custom: Option<CustomPropertyMap>,
+    parent_custom: &Arc<CustomPropertyMap>,
     author_styles: &StyleMap,
     generated: &mut GeneratedContext,
     computed: &mut ComputedStyleMap,
@@ -827,7 +831,7 @@ fn compute_subtree(
     let was_suppressed = generated.suppressed;
     let current = document.element(node).map(|element| {
         let declarations = author_styles.declarations_for(node);
-        let custom = compute_custom_properties(parent_custom.as_ref(), declarations);
+        let custom = compute_custom_properties(parent_custom, declarations);
         let resolved = substitute_declarations(declarations, &custom);
         let mut style = inherited_base(parent_style);
         apply_ua_defaults(&mut style, element);
@@ -862,7 +866,7 @@ fn compute_subtree(
             }
         }
         computed.entries.insert(node, style);
-        computed.custom_properties.insert(node, custom.clone());
+        computed.custom_properties.insert(node, Arc::clone(&custom));
         computed.quotes.insert(node, quotes.clone());
         compute_pseudo_style(
             node,
@@ -907,10 +911,7 @@ fn compute_subtree(
     });
 
     let inherited_style = current.as_ref().map(|(style, _)| *style).or(parent_style);
-    let inherited_custom = current
-        .as_ref()
-        .map(|(_, custom)| custom.clone())
-        .or(parent_custom);
+    let inherited_custom = current.as_ref().map_or(parent_custom, |(_, custom)| custom);
 
     let child_scope = generated.counters.snapshot_lengths();
     for child in document.children(node) {
@@ -918,7 +919,7 @@ fn compute_subtree(
             document,
             *child,
             inherited_style,
-            inherited_custom.clone(),
+            inherited_custom,
             author_styles,
             generated,
             computed,
@@ -949,7 +950,7 @@ fn compute_subtree(
 struct PseudoHost<'a> {
     element: &'a ElementData,
     style: ComputedStyle,
-    custom: &'a CustomPropertyMap,
+    custom: &'a Arc<CustomPropertyMap>,
     quotes: &'a ComputedQuotes,
 }
 
@@ -989,7 +990,7 @@ fn compute_fragment_pseudo_style(
         return;
     }
 
-    let custom = compute_custom_properties(Some(host.custom), declarations);
+    let custom = compute_custom_properties(host.custom, declarations);
     let resolved = substitute_declarations(declarations, &custom);
     let mut style = inherited_base(Some(host.style));
     apply_author_declarations(&mut style, Some(host.style), &resolved);
@@ -1023,7 +1024,12 @@ fn compute_pseudo_style(
         return;
     }
     let declarations = author_styles.declarations_for_pseudo(node, pseudo);
-    let custom = compute_custom_properties(Some(host.custom), declarations);
+    // Quotes have built-in generated content even without a matching author rule.
+    if host.element.tag_name != "q" && !declarations.iter().any(|d| d.declaration.name == "content")
+    {
+        return;
+    }
+    let custom = compute_custom_properties(host.custom, declarations);
     let resolved = substitute_declarations(declarations, &custom);
 
     let mut style = inherited_base(Some(host.style));
@@ -1218,10 +1224,9 @@ fn is_reserved_counter_name(name: &str) -> bool {
 }
 
 fn compute_custom_properties(
-    parent: Option<&CustomPropertyMap>,
+    parent: &Arc<CustomPropertyMap>,
     declarations: &[MatchedDeclaration],
-) -> CustomPropertyMap {
-    let mut raw = parent.cloned().unwrap_or_default();
+) -> Arc<CustomPropertyMap> {
     let mut winners: HashMap<&str, &MatchedDeclaration> = HashMap::new();
     for matched in declarations
         .iter()
@@ -1237,25 +1242,29 @@ fn compute_custom_properties(
             .or_insert(matched);
     }
 
+    // Inherited values are already resolved in their defining scope. Only
+    // materialize a new map and dependency graph for a local change.
+    let mut raw = None;
     for (name, winner) in winners {
         match custom_property_keyword(&winner.declaration.value) {
+            Some(CustomPropertyKeyword::Inherit) => {}
             Some(CustomPropertyKeyword::Initial) => {
-                raw.remove(name);
-            }
-            Some(CustomPropertyKeyword::Inherit) => {
-                if let Some(value) = parent.and_then(|parent| parent.get(name)) {
-                    raw.insert(name.to_owned(), value.clone());
-                } else {
-                    raw.remove(name);
+                if parent.contains_key(name) {
+                    raw.get_or_insert_with(|| parent.as_ref().clone())
+                        .remove(name);
                 }
             }
             None => {
-                raw.insert(name.to_owned(), winner.declaration.value.clone());
+                raw.get_or_insert_with(|| parent.as_ref().clone())
+                    .insert(name.to_owned(), winner.declaration.value.clone());
             }
         }
     }
 
-    resolve_custom_values(&raw)
+    match raw {
+        Some(raw) => Arc::new(resolve_custom_values(&raw)),
+        None => Arc::clone(parent),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5427,6 +5436,80 @@ mod tests {
                 alpha: 255,
             }
         );
+    }
+
+    #[test]
+    fn unchanged_custom_properties_share_storage_until_a_local_override() {
+        let document = parse_document(
+            "<style>
+             #root { --ink: blue; --label: 'Shared'; --frozen: var(--ink) }
+             #left { --ink: red; --ink: inherit; --label: unset; --missing: initial }
+             #left::before { content: var(--label) }
+             #left::first-line { color: var(--ink) }
+             #right { --ink: red; --label: initial }
+             #right::after { --ink: green; content: 'Local' }
+             </style><div id='root'><p id='left'>A</p><p id='right'><b id='inner'>B</b></p>
+             <q id='last'>C</q></div>",
+        );
+        let author = collect_author_styles(&document);
+        let styles = compute_styles(&document, &author.styles);
+        let vars = |id| {
+            styles
+                .custom_properties_for(find_by_id(&document, id))
+                .unwrap()
+        };
+        let pseudo = |id, kind| {
+            styles
+                .pseudo_custom_properties_for(find_by_id(&document, id), kind)
+                .unwrap()
+        };
+        let root = vars("root");
+        for inherited in [
+            vars("left"),
+            vars("last"),
+            pseudo("left", PseudoElement::Before),
+            pseudo("left", PseudoElement::FirstLine),
+            pseudo("last", PseudoElement::After),
+        ] {
+            assert!(std::ptr::eq(root, inherited));
+        }
+        let right = vars("right");
+        let after = pseudo("right", PseudoElement::After);
+        assert!(std::ptr::eq(right, vars("inner")));
+        assert!(!std::ptr::eq(root, right));
+        assert!(!std::ptr::eq(right, after));
+        assert_ne!(root["--ink"], right["--ink"]);
+        assert_ne!(after["--ink"], right["--ink"]);
+        assert_eq!(right["--frozen"], root["--ink"]);
+        assert!(root.contains_key("--label"));
+        assert!(!right.contains_key("--label"));
+    }
+
+    #[test]
+    fn inherited_custom_map_is_reused_along_a_wide_branch() {
+        let names = (0..256)
+            .map(|i| format!("--v{i}:{i}px;"))
+            .collect::<String>();
+        let document = parse_document(&format!(
+            "<style>main{{{names}}}span{{width:var(--v255)}}</style><main id='root'>{}</main>",
+            "<span>x</span>".repeat(512)
+        ));
+        let author = collect_author_styles(&document);
+        let styles = compute_styles(&document, &author.styles);
+        let root = find_by_id(&document, "root");
+        let vars = styles.custom_properties_for(root).unwrap();
+        assert_eq!(vars.len(), 256);
+        assert_eq!(document.children(root).len(), 512);
+        for child in document.children(root) {
+            assert!(std::ptr::eq(
+                vars,
+                styles.custom_properties_for(*child).unwrap()
+            ));
+            assert_eq!(
+                styles.style_for(*child).unwrap().width,
+                Some(LengthPercentage::Px(255.0))
+            );
+        }
     }
 
     #[test]
