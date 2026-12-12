@@ -1,5 +1,13 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Image request priority on public feeds
+
+The Release probe at `1c3ccbb` and an updated build each visited Pikabu and Habr at 1280 by 720 with 1300 ms settling. The Habr viewport was pixel-identical and both responses produced seven image primitives. Pikabu returned different posts and banners. Both responses produced ten image primitives across the document. At 1280 by 1200, the first article heading and footer were visible but the post illustration was still absent.
+
+A separate replay of resource discovery for one Pikabu document put the explicitly high-priority story image first instead of thirteenth. Four WebP resources appeared among the first eight candidates. Twenty-five image elements supplied only a custom deferred URL instead of a usable `src`. The loader does not interpret arbitrary `data-src` values.
+
+Native loopback tests verify that eight distinct requests remain the maximum, a duplicate URL shares pixels and a hidden subtree cannot jump the queue. The installed Microsoft WebP decoder passed both an opaque lossy image test and a translucent lossless test with exact premultiplied pixel values.
+
 ## 12 December 2026 - MDN static search button and keyboard menu
 
 At 1280 by 720 the JavaScript article had 3752 connected nodes in both Release runs. The search button now shows a magnifier made of a path and a circle, alongside the full menu. Paint commands went from 797 to 799. Reported CSS diagnostics dropped from 49 to 17 because unsupported template styles no longer enter the document cascade. Five module scripts were still skipped. The button's presence does not establish a working search dialog.

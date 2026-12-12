@@ -1,5 +1,13 @@
 # OPBrowser Code Slices
 
+## S151 - Image request priority and WebP decoding
+
+1. Collect up to 32 image references and 512 mask references in tree order. Sort high, normal and low priorities stably. Share a cache and a limit of eight distinct requests. Accept WebP from HTTP and data sources under the existing encoded byte budget.
+2. Check RIFF, WEBP, VP8, VP8L or VP8X identification and the declared chunk bounds. Select the Microsoft WIC WebP decoder explicitly.
+3. Apply the existing dimension and decoded pixel checks. Convert frame zero to premultiplied BGRA. Verify both HTTP and embedded images, transparent pixels, invalid headers, low pixel budgets and fallback when the optional decoder is missing.
+
+There is no animation scheduling or automatic interpretation of site-specific lazy loading attributes.
+
 ## S150 - Scoped controls and keyboard menus
 
 1. Preserve metadata in templates. Ignore the contents of ordinary templates during document stylesheet, linked resource and script discovery. For a supported open declarative root, collect direct styles in a separate scope. Stop selector traversal at the template boundary.

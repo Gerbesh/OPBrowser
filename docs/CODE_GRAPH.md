@@ -1,5 +1,13 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Image scheduling
+
+`op_engine::images::collect_candidates` borrows each source and its effective base, assigning a `Target` and an order derived from `FetchPriority`. References are bounded during discovery. `load_resources` submits them to the shared `Loader::fetch` in stable priority order, then associates each result with the original element, pseudo or background.
+
+## 12 December 2026 - WebP via the system image codec
+
+`op_net::images` and the HTTP image loader accept `image/webp`. The latter also advertises the MIME type. `op_image::looks_like_webp` bounds the RIFF envelope and first chunk before WIC receives a stream. The decoder uses `CLSID_WICWebpDecoder` and the existing premultiplied pixel conversion. A missing Microsoft decoder returns `UnsupportedFormat`. The page can still paint alternative text. No new dependency or browser engine is involved.
+
 ## 12 December 2026 - Static control styling and positioned menus
 
 - `op_html::TreeBuilder::process_head_token` retains style, link and script nodes inside their template. Engine stylesheet discovery and script execution skip template resources. Direct self-closing SVG paths and circles remain siblings.

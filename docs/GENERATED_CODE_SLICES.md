@@ -3,6 +3,34 @@
 > Generated from `tools/code_slices.json` and validated against live Rust files.
 > This is a curated vertical feature map, **not** an AST/call/data-flow slicer.
 
+## S151 — Image request priority and bounded WebP decoding
+
+Status: **Priority, cache, visibility, request caps, headers, alpha and optional codec handling tested**.
+
+```text
+op_engine::fn collect_candidates
+op_engine::fn fetch_priority
+op_engine::fn high_priority_respects_hidden_subtrees_cache_and_request_limit
+op_engine::fn load_resources
+op_net::fn load_image
+op_net::fn load
+op_image::fn looks_like_webp
+op_image::fn optional_webp_codec_obeys_the_pixel_budget
+op_engine::fn http_and_data_webp_paint_premultiplied_pixels_or_fall_back_without_a_codec
+```
+
+- [`op_engine::fn collect_candidates`](../crates/op_engine/src/images.rs#L129)
+- [`op_engine::fn fetch_priority`](../crates/op_engine/src/images.rs#L104)
+- [`op_engine::fn high_priority_respects_hidden_subtrees_cache_and_request_limit`](../crates/op_engine/tests/image_priority.rs#L106)
+- [`op_engine::fn load_resources`](../crates/op_engine/src/images.rs#L52)
+- [`op_net::fn load_image`](../crates/op_net/src/http.rs#L334)
+- [`op_net::fn load`](../crates/op_net/src/images.rs#L35)
+- [`op_image::fn looks_like_webp`](../crates/op_image/src/lib.rs#L128)
+- [`op_image::fn optional_webp_codec_obeys_the_pixel_budget`](../crates/op_image/src/lib.rs#L383)
+- [`op_engine::fn http_and_data_webp_paint_premultiplied_pixels_or_fall_back_without_a_codec`](../crates/op_engine/tests/webp.rs#L15)
+
+Only the first frame is decoded. The Microsoft WebP codec must be present on Windows.
+
 ## S150 — Declarative search controls and focus-driven menu panels
 
 Status: **Scoped styles, inert templates, SVG circles, positioned panels, responsive focus and link activation tested**.
@@ -52,7 +80,7 @@ op_js::fn install_navigation_timing
 op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation
 ```
 
-- [`op_net::fn load_with_headers`](../crates/op_net/src/http.rs#L433)
+- [`op_net::fn load_with_headers`](../crates/op_net/src/http.rs#L434)
 - [`op_net::struct HttpResponseTiming`](../crates/op_net/src/lib.rs#L44)
 - [`op_engine::fn prepare_source`](../crates/op_engine/src/lib.rs#L3009)
 - [`op_engine::struct PageTiming`](../crates/op_engine/src/scripts.rs#L413)
@@ -856,7 +884,7 @@ op_platform_win::paint
 ```
 
 - [`op_engine::load`](../crates/op_engine/src/images.rs#L27)
-- [`op_image::convert_icc_rgb`](../crates/op_image/src/lib.rs#L148)
+- [`op_image::convert_icc_rgb`](../crates/op_image/src/lib.rs#L165)
 - [`op_platform_win::paint`](../crates/op_platform_win/src/raster.rs#L121)
 
 Windows WIC performs codec/color conversion; OPBrowser owns resource policy and paint.

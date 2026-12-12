@@ -1,5 +1,13 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Image request priority
+
+Pikabu's first explicitly high-priority story image was behind twelve earlier sources in a captured response. Order the eligible images by the author's `fetchpriority` hint before spending the eight available requests. Keep masks, backgrounds and generated images at normal priority. The [live comparison](REAL_WEB_BASELINE.md) still shows a missing post image. Request order alone does not establish visibility.
+
+## 12 December 2026 - WebP image delivery
+
+Pikabu supplied WebP in four of the first eight image requests on a captured page. OPBrowser can decode the first frame through the Microsoft WIC WebP codec when installed. The [image pipeline](../wiki/Image-Loading.md) keeps the existing transfer and pixel limits. Arbitrary `data-src` attributes still require page code to select an image and external SVG sprites remain unsupported.
+
 ## 12 December 2026 - Search icons and keyboard menus
 
 The [field index](../examples/css/declarative-controls.html) demonstrates a component with scoped CSS and a keyboard-operated menu. A static, slot-free subset of open declarative templates now renders controls and path/circle icons. A panel inside a static flex item uses the positioned ancestor after final flex sizing. The [live retest](REAL_WEB_BASELINE.md) shows the MDN search icon at desktop and compact widths, a fully visible three-column panel and focus on its first link.

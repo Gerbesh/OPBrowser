@@ -348,6 +348,7 @@ pub(crate) fn load_image(source: &str, limit: usize) -> Result<Vec<u8>, LoadErro
                 mime.as_str(),
                 "image/png"
                     | "image/svg+xml"
+                    | "image/webp"
                     | "image/jpeg"
                     | "image/gif"
                     | "image/bmp"
@@ -470,7 +471,9 @@ mod windows {
         let target = wide(&url.target);
         let accept = wide(match resource {
             ResourceKind::Document => "text/html",
-            ResourceKind::Image => "image/png,image/svg+xml,image/jpeg,image/gif,image/bmp",
+            ResourceKind::Image => {
+                "image/png,image/svg+xml,image/jpeg,image/gif,image/bmp,image/webp"
+            }
             ResourceKind::Stylesheet => "text/css,*/*;q=0.1",
             ResourceKind::Script => "text/javascript,application/javascript,*/*;q=0.1",
             ResourceKind::Text => "text/plain,application/json,text/html,*/*;q=0.1",
@@ -961,6 +964,7 @@ mod tests {
             "",
             "Content-Type: image/png\r\n",
             "Content-Type: image/svg+xml; charset=utf-8\r\n",
+            "Content-Type: image/webp\r\n",
             "Content-Type: application/octet-stream\r\n",
         ] {
             let (address, server) = serve(vec![response("200 OK", headers, b"12345678")]);
@@ -968,6 +972,7 @@ mod tests {
             let requests = server.join().unwrap();
             assert!(requests[0].contains("image/png"));
             assert!(requests[0].contains("image/svg+xml"));
+            assert!(requests[0].contains("image/webp"));
         }
         let (address, server) = serve(vec![response(
             "200 OK",

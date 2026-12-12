@@ -4237,3 +4237,9 @@ This file is append-only project history.
 - Added SVG circles alongside paths and reused the bounded stroke geometry. A resize test exposed a missing icon when a previously hidden host became visible. Use remaining inline artwork capacity for these alternate controls after visible icons.
 - A keyboard probe showed the MDN HTML panel starting at its tab with a viewport-wide box. Carry absolute descendants out of temporary flex item coordinates and resolve their insets after placement. The new [field index](../examples/css/declarative-controls.html) exercises the keyboard path, pointer focus and a link after resizing. The probe accepts up to 16 optional Tab steps.
 - Formatting, strict Clippy and 1223 workspace tests passed. Checked native startup, local page and image rendering, three link smoke cases and Release captures of the field index. The [live report](REAL_WEB_BASELINE.md) covers compact and desktop search icons and two keyboard states. The real search dialog remains unavailable.
+
+## 2026-12-12 - Prioritize requested feed images and decode WebP
+
+- Pikabu's first high-priority story image appeared after the request limit. Collect bounded references before fetching and apply stable high, normal and low priorities. Preserve the existing shared transfer, decode, time and request budgets.
+- Four early image sources used WebP. Accept the image MIME type, validate the RIFF envelope and first chunk, then use the optional Microsoft WIC decoder for frame zero. Missing codec support retains alternate content.
+- Formatting, strict Clippy, 1229 workspace tests and startup passed on the isolated revision. The [live report](REAL_WEB_BASELINE.md) distinguishes verified request order and codec results from the remaining missing artwork.

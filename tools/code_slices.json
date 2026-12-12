@@ -2,6 +2,23 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S151",
+      "title": "Image request priority and bounded WebP decoding",
+      "status": "Priority, cache, visibility, request caps, headers, alpha and optional codec handling tested",
+      "steps": [
+        {"path": "crates/op_engine/src/images.rs", "symbol": "fn collect_candidates"},
+        {"path": "crates/op_engine/src/images.rs", "symbol": "fn fetch_priority"},
+        {"path": "crates/op_engine/tests/image_priority.rs", "symbol": "fn high_priority_respects_hidden_subtrees_cache_and_request_limit"},
+        {"path": "crates/op_engine/src/images.rs", "symbol": "fn load_resources"},
+        {"path": "crates/op_net/src/http.rs", "symbol": "fn load_image"},
+        {"path": "crates/op_net/src/images.rs", "symbol": "fn load"},
+        {"path": "crates/op_image/src/lib.rs", "symbol": "fn looks_like_webp"},
+        {"path": "crates/op_image/src/lib.rs", "symbol": "fn optional_webp_codec_obeys_the_pixel_budget"},
+        {"path": "crates/op_engine/tests/webp.rs", "symbol": "fn http_and_data_webp_paint_premultiplied_pixels_or_fall_back_without_a_codec"}
+      ],
+      "limitation": "Only the first frame is decoded. The Microsoft WebP codec must be present on Windows."
+    },
+    {
       "id": "S150",
       "title": "Declarative search controls and focus-driven menu panels",
       "status": "Scoped styles, inert templates, SVG circles, positioned panels, responsive focus and link activation tested",

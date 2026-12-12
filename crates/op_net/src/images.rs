@@ -45,7 +45,7 @@ pub(super) fn load(source: &str, limit: usize) -> Result<Vec<u8>, LoadError> {
         let mime = parts.next().unwrap_or_default().to_ascii_lowercase();
         if !matches!(
             mime.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/bmp" | "image/svg+xml"
+            "image/png" | "image/jpeg" | "image/gif" | "image/bmp" | "image/svg+xml" | "image/webp"
         ) {
             return Err(LoadError::UnsupportedDataMime(mime));
         }
@@ -150,6 +150,12 @@ mod tests {
             [0, 1, 2, 3]
         );
         assert_eq!(load("data:image/gif,%00%FF", 2).unwrap(), [0, 255]);
+        assert_eq!(load("data:image/WebP;base64,UklGRg==", 4).unwrap(), b"RIFF");
+        assert_eq!(
+            load("data:image/webp,RIFF", 3),
+            Err(LoadError::ImageTooLarge)
+        );
+        assert!(load("data:image/webp;charset=utf-8,RIFF", 4).is_err());
         assert_eq!(
             load("data:image/png;base64,AAECAw==", 3),
             Err(LoadError::ImageTooLarge)

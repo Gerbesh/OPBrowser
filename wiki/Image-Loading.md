@@ -1,8 +1,14 @@
 # Image Loading
 
-OPBrowser supports initial `<img src>` loading for PNG, JPEG, GIF, BMP and static SVG. Files,
+OPBrowser supports initial `<img src>` loading for PNG, JPEG, GIF, BMP, WebP and static SVG. Files,
 HTTP(S) resources and `data:image/...` URLs feed the same owned resource pipeline.
-Only the first frame is decoded; GIF animation is not implemented.
+GIF and WebP show the first frame only.
+
+WebP uses the optional Microsoft WIC decoder on Windows. The loader checks RIFF and the first VP8, VP8L or VP8X chunk before decoding. Missing codec support, invalid data and over-budget image sizes leave normal fallback content in place. The [integration test](../crates/op_engine/tests/webp.rs) checks alpha conversion and the same two pixels over HTTP and a data URL.
+
+## Initial image priority
+
+The initial loader honors `<img fetchpriority="high">` and `fetchpriority="low"`. Auto, missing and invalid values share the middle priority with CSS backgrounds, generated images and masks. Tree order breaks ties. The loader applies reference limits before sorting. High priority cannot bypass a hidden subtree, the shared eight-request limit, filtering or byte and pixel caps. A repeated URL can reuse its cached image. A custom `data-src` alone does not initiate a request.
 
 ## Ownership and source policy
 
@@ -16,7 +22,7 @@ relative base, but can contain data or absolute HTTP(S) image sources.
 Network pages cannot request local files. HTTPS pages reject HTTP image downgrades;
 WinHTTP also rejects HTTPS-to-HTTP redirects. Cookies/automatic authentication stay
 disabled. Missing Content-Type or application/octet-stream permits supported raster
-signature detection. Other supported HTTP types include PNG, JPEG, GIF, BMP and `image/svg+xml`. HTML responses are
+signature detection. Other supported HTTP types include PNG, JPEG, GIF, BMP, `image/webp` and `image/svg+xml`. HTML responses are
 rejected. Image data URLs accept percent encoding or base64; unsupported parameters
 or types fail. These policies are distinct from page-link navigation.
 

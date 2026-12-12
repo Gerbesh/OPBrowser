@@ -3,7 +3,7 @@
 mod inline_svg;
 
 use op_css::{ComputedStyleMap, Display, GeneratedContentItem, PseudoElement};
-use op_dom::{Document, NodeId};
+use op_dom::{Document, ElementData, NodeId};
 use op_image::RasterImage;
 use op_layout::{GeneratedImageResources, ImageResources};
 use op_net::{NetworkContext, resolve_image_source};
@@ -56,19 +56,101 @@ fn load_resources(
     computed: &ComputedStyleMap,
     stylesheet_addresses: &HashMap<NodeId, String>,
 ) -> PageImages {
-    let base = page_base.unwrap_or_default();
     let mut loader = Loader {
         network,
         page_base,
         started: Instant::now(),
         cache: HashMap::new(),
-        nodes: 0,
         requests: 0,
         encoded: 0,
         pixels: 0,
     };
     let mut images = PageImages::default();
-    let mut mask_references = 0;
+    let candidates = collect_candidates(
+        document,
+        page_base.unwrap_or_default(),
+        computed,
+        stylesheet_addresses,
+    );
+    for candidate in candidates {
+        let Some(image) = loader.fetch(candidate.base, candidate.source) else {
+            continue;
+        };
+        match candidate.target {
+            Target::Element(id, _) => images.elements.insert(id, image),
+            Target::Background(id) => images.backgrounds.insert(id, image),
+            Target::Generated(id, pseudo, index) => {
+                images.generated.insert((id, pseudo, index), image)
+            }
+            Target::Mask(id, pseudo) => images.generated.masks.insert((id, pseudo), image),
+        };
+    }
+    inline_svg::load(
+        document,
+        computed,
+        &mut images.elements,
+        PIXEL_BUDGET - loader.pixels,
+    );
+    images
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FetchPriority {
+    High,
+    Auto,
+    Low,
+}
+
+fn fetch_priority(element: &ElementData) -> FetchPriority {
+    match element
+        .attributes
+        .iter()
+        .find(|attr| attr.name == "fetchpriority")
+    {
+        Some(attr) if attr.value.eq_ignore_ascii_case("high") => FetchPriority::High,
+        Some(attr) if attr.value.eq_ignore_ascii_case("low") => FetchPriority::Low,
+        _ => FetchPriority::Auto,
+    }
+}
+
+enum Target {
+    Element(NodeId, FetchPriority),
+    Background(NodeId),
+    Generated(NodeId, PseudoElement, usize),
+    Mask(NodeId, PseudoElement),
+}
+
+struct Candidate<'a> {
+    target: Target,
+    base: &'a str,
+    source: &'a str,
+}
+
+fn collect_candidates<'a>(
+    document: &'a Document,
+    base: &'a str,
+    computed: &'a ComputedStyleMap,
+    stylesheet_addresses: &'a HashMap<NodeId, String>,
+) -> Vec<Candidate<'a>> {
+    // Apply reference limits in tree order, before priority can reorder requests.
+    // Repeated masks share the same request, transfer and pixel budgets as images.
+    let mut images_left = MAX_IMAGE_NODES;
+    let mut masks_left = MAX_MASK_REFERENCES;
+    let mut candidates = Vec::new();
+    let mut enqueue = |target, base: &'a str, source: &'a str| {
+        let remaining = match target {
+            Target::Mask(..) => &mut masks_left,
+            _ => &mut images_left,
+        };
+        if *remaining > 0 {
+            *remaining -= 1;
+            candidates.push(Candidate {
+                target,
+                base,
+                source,
+            });
+        }
+    };
     let mut search = vec![document.root()];
     let mut root = document.root();
     while let Some(id) = search.pop() {
@@ -101,30 +183,23 @@ fn load_resources(
             } else {
                 PseudoElement::Before
             };
-            if let Some(generated) = computed.pseudo_style_for(id, pseudo) {
-                if generated.style.display != Display::None
-                    && generated.is_mask_icon()
-                    && mask_references < MAX_MASK_REFERENCES
+            if let Some(generated) = computed.pseudo_style_for(id, pseudo)
+                && generated.style.display != Display::None
+            {
+                if generated.is_mask_icon()
                     && let Some((url, style_node)) = &generated.mask_image
                 {
-                    mask_references += 1;
                     let resource_base = stylesheet_addresses
                         .get(style_node)
                         .map_or(base, String::as_str);
-                    // Repeated icons have a separate reference limit but share
-                    // the request cache, transfer cap and pixel budget.
-                    if let Some(image) = loader.fetch(resource_base, url) {
-                        images.generated.masks.insert((id, pseudo), image);
-                    }
+                    enqueue(Target::Mask(id, pseudo), resource_base, url);
                 }
                 for (index, item) in generated.items.iter().enumerate() {
                     if let GeneratedContentItem::Image { url, style_node } = item {
                         let resource_base = stylesheet_addresses
                             .get(style_node)
                             .map_or(base, String::as_str);
-                        if let Some(image) = loader.get(resource_base, url) {
-                            images.generated.insert((id, pseudo, index), image);
-                        }
+                        enqueue(Target::Generated(id, pseudo, index), resource_base, url);
                     }
                 }
             }
@@ -135,18 +210,19 @@ fn load_resources(
                 let resource_base = stylesheet_addresses
                     .get(&source_node)
                     .map_or(base, String::as_str);
-                if let Some(image) = loader.get(resource_base, url) {
-                    images.backgrounds.insert(id, image);
-                }
+                enqueue(Target::Background(id), resource_base, url);
             }
             if element.tag_name == "img" {
                 if let Some(src) = element
                     .attributes
                     .iter()
                     .find(|attribute| attribute.name == "src")
-                    && let Some(image) = loader.get(base, &src.value)
                 {
-                    images.elements.insert(id, image);
+                    enqueue(
+                        Target::Element(id, fetch_priority(element)),
+                        base,
+                        &src.value,
+                    );
                 }
                 continue;
             }
@@ -162,13 +238,12 @@ fn load_resources(
                 .map(|child| (*child, false)),
         );
     }
-    inline_svg::load(
-        document,
-        computed,
-        &mut images.elements,
-        PIXEL_BUDGET - loader.pixels,
-    );
-    images
+    // Stable ordering retains the original DOM/CSS traversal within each class.
+    candidates.sort_by_key(|candidate| match candidate.target {
+        Target::Element(_, priority) => priority,
+        _ => FetchPriority::Auto,
+    });
+    candidates
 }
 
 struct Loader<'a> {
@@ -176,21 +251,12 @@ struct Loader<'a> {
     page_base: Option<&'a str>,
     started: Instant,
     cache: HashMap<String, Option<Arc<RasterImage>>>,
-    nodes: usize,
     requests: usize,
     encoded: usize,
     pixels: usize,
 }
 
 impl Loader<'_> {
-    fn get(&mut self, base: &str, source: &str) -> Option<Arc<RasterImage>> {
-        self.nodes += 1;
-        if self.nodes > MAX_IMAGE_NODES {
-            return None;
-        }
-        self.fetch(base, source)
-    }
-
     fn fetch(&mut self, base: &str, source: &str) -> Option<Arc<RasterImage>> {
         if self.page_base.is_none()
             && !source

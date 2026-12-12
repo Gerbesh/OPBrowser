@@ -124,6 +124,23 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
     })
 }
 
+#[cfg(any(windows, test))]
+fn looks_like_webp(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.first_chunk::<20>() else {
+        return false;
+    };
+    if &header[..4] != b"RIFF"
+        || &header[8..12] != b"WEBP"
+        || !matches!(&header[12..16], b"VP8 " | b"VP8L" | b"VP8X")
+    {
+        return false;
+    }
+    // RIFF counts from its form type, including the first chunk's 8-byte header.
+    let riff = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+    let chunk = u32::from_le_bytes(header[16..20].try_into().unwrap()) as usize;
+    riff <= bytes.len() - 8 && chunk > 0 && chunk <= riff.saturating_sub(12)
+}
+
 pub fn decode(bytes: &[u8], pixel_budget: usize) -> Result<RasterImage, ImageError> {
     if bytes.len() > MAX_ENCODED_BYTES {
         return Err(ImageError::TooLarge);
@@ -163,6 +180,9 @@ pub fn convert_icc_rgb(profile: &[u8], rgb: [u8; 3]) -> Result<[u8; 3], ImageErr
 #[cfg(windows)]
 mod wic {
     use super::*;
+    use windows::Win32::Foundation::{
+        E_OUTOFMEMORY, REGDB_E_CLASSNOTREG, WINCODEC_ERR_COMPONENTNOTFOUND,
+    };
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
     use windows::core::Interface;
@@ -219,6 +239,8 @@ mod wic {
             GUID_ContainerFormatGif
         } else if bytes.starts_with(b"BM") {
             GUID_ContainerFormatBmp
+        } else if looks_like_webp(bytes) {
+            GUID_ContainerFormatWebp
         } else {
             return Err(ImageError::UnsupportedFormat);
         };
@@ -235,8 +257,13 @@ mod wic {
                     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
                 let stream = factory.CreateStream()?;
                 stream.InitializeFromMemory(bytes)?;
-                // Explicit formats and Microsoft vendor avoid arbitrary codec discovery.
-                let decoder = factory.CreateDecoder(&container, &GUID_VendorMicrosoft)?;
+                // WebP is optional. Pin its Microsoft decoder so a missing
+                // component cannot trigger discovery of third-party codecs.
+                let decoder = if container == GUID_ContainerFormatWebp {
+                    CoCreateInstance(&CLSID_WICWebpDecoder, None, CLSCTX_INPROC_SERVER)?
+                } else {
+                    factory.CreateDecoder(&container, &GUID_VendorMicrosoft)?
+                };
                 decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
                 let frame = decoder.GetFrame(0)?;
                 let (mut width, mut height) = (0, 0);
@@ -245,9 +272,7 @@ mod wic {
                 let length = match pixel_length(width, height, pixel_budget) {
                     Ok(length) => length,
                     Err(_) => {
-                        return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
-                            0x8007000e_u32 as i32,
-                        )));
+                        return Err(windows::core::Error::from_hresult(E_OUTOFMEMORY));
                     }
                 };
                 // WIC does not implicitly apply embedded ICC profiles when
@@ -316,12 +341,14 @@ mod wic {
                 })
             }
         };
-        operation().map_err(|error| {
-            if error.code().0 == 0x8007000e_u32 as i32 {
-                ImageError::TooLarge
-            } else {
-                ImageError::Decode(error.to_string())
+        operation().map_err(|error| match error.code() {
+            E_OUTOFMEMORY => ImageError::TooLarge,
+            REGDB_E_CLASSNOTREG | WINCODEC_ERR_COMPONENTNOTFOUND
+                if container == GUID_ContainerFormatWebp =>
+            {
+                ImageError::UnsupportedFormat
             }
+            _ => ImageError::Decode(error.to_string()),
         })
     }
 }
@@ -329,6 +356,39 @@ mod wic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Self-generated two-pixel lossy WebP.
+    const WEBP: &[u8] = b"RIFF\x32\0\0\0WEBPVP8 \x26\0\0\0\
+        \xd0\x01\0\x9d\x01\x2a\x02\0\x01\0\x01\x40\x26\x25\x94\x02\x74\x01\x0e\
+        \xfe\x03\xc8\0\0\xfd\xc4\x25\xb2\xc4\x17\x60\xcb\x6d\x8a\x4f\x2a\x80\0";
+
+    #[test]
+    fn webp_requires_a_bounded_riff_and_known_first_chunk() {
+        assert!(looks_like_webp(WEBP));
+        for end in 0..WEBP.len() {
+            assert!(!looks_like_webp(&WEBP[..end]));
+        }
+        for index in [0, 4, 8, 12, 16] {
+            let mut damaged = WEBP.to_vec();
+            damaged[index] = 0xff;
+            assert!(!looks_like_webp(&damaged));
+        }
+        let mut extended = WEBP.to_vec();
+        extended[15] = b'X';
+        assert!(looks_like_webp(&extended));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn optional_webp_codec_obeys_the_pixel_budget() {
+        let image = match decode(WEBP, 8) {
+            Err(ImageError::UnsupportedFormat) => return,
+            result => result.unwrap(),
+        };
+        assert_eq!((image.width(), image.height()), (2, 1));
+        assert_eq!(image.pixels().len(), 8);
+        assert_eq!(decode(WEBP, 7), Err(ImageError::TooLarge));
+    }
 
     #[test]
     #[cfg(windows)]
