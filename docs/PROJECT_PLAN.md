@@ -1,5 +1,12 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Interactive server pages and transport latency
+
+- Shipped same-origin HTML form submission, named disclosure groups, a local [PHP demonstration](../examples/php/routes/index.php) and a native verifier. Remaining work includes constraint validation, live selection edits, multipart forms, upload UI, default summaries and queued toggle notifications.
+- Added WinHTTP negotiation for HTTP/3 over QUIC with HTTP/2 and HTTP/1.x fallback. Track receipt of headers, body completion and negotiated protocol. Reuse up to four sessions, bound handshake waiting and remember recent TCP fallback for a minute per worker.
+- The [performance and public page retest](REAL_WEB_BASELINE.md) separates local performance from public response variance. Large resource batches still block navigation. Investigate concurrent scheduling within existing resource limits.
+- Current WPT totals are 194/200 static and 39/100 positioning in both builds tested today. Earlier milestone counts are historical. The three Test262 selections remain green.
+
 ## 12 December 2026 - Keep all pinned JavaScript selections green
 
 - Completed all 2,000 parse expectations and both runtime selections (91 and 289 files). CI checks for regressions and missing inputs. Keep the manifests frozen and expand with separate samples.

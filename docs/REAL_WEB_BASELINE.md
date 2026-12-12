@@ -1,5 +1,23 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Transport, forms and rendering
+
+The Windows Release probes used the same five public URLs at 1280 by 720, with two workers and 1300 ms of settling. The first run enabled HTTP/3 without the shorter handshake window. The tuned run requested 600 ms and temporarily remembered negotiated TCP fallback. The times include settling and capture. Public content and network conditions varied.
+
+| Site | First run | Tuned run | Document | Scripts run / failed / skipped | Tuned result |
+| --- | ---: | ---: | --- | ---: | --- |
+| Pikabu | 39.20 s | 17.80 s | HTTP/2 | 16 / 0 / 15 | Feed navigation and sign-in controls painted, three image primitives. Visual accuracy unverified. |
+| Habr | 39.05 s | 13.26 s | HTTP/2 | 7 / 8 / 0 | Listing controls and text painted. Some external script URLs failed resolution. |
+| YouTube | 4.19 s | 4.22 s | HTTP/3 | 16 / 0 / 27 | No text or image primitives. Placeholders remain and playback is unverified. |
+| Reddit | 0.89 s | 0.91 s | unavailable | unavailable | HTTP 403 before document execution. |
+| MDN | 5.16 s | 4.89 s | HTTP/3 | 5 / 1 / 0 | Article painted. One module exceeded the page instruction budget. |
+
+A controlled loopback HTTP/1.1 run alternated the Release probe saved from `6297d11` with this build. The [benchmark](../tools/transport_bench.py) discards a warm-up pair and launches a fresh process for each navigation. The same 13 requests served one document, six stylesheets and six scripts. Each probe executed six scripts and painted 82 commands. In 15 pairs, median navigation fell from **57 ms to 23 ms**. Median wall time fell from 70.2 to 35.7 ms. This measures the whole build on a small local workload. It cannot isolate the cost of QUIC.
+
+    python tools/transport_bench.py path/to/control.exe target/release/live_site_probe.exe
+
+The [PHP demo](../examples/php/routes/index.php) passed the engine test with PHP 8.4.28. A GET, a POST, a hidden value, UTF-8 and a GET reload reached the expected displayed text. The strict WPT samples on `97fe10c5d0e12e4a9d90f77b8db0602c64f3ad2d` matched 194/200 static and 39/100 positioning cases in both the JS-only and final builds. No render errors occurred. The optional WPT fuzzy report matched 195/200 static references.
+
 ## 12 December 2026 - Complete the three pinned Test262 selections
 
 Repeated the three frozen selections from commit `6297d11` with the expanded probes and upstream harness. Both columns use revision `c8c798898646638cd0c24879f8e0374e847e7d74` and the same paths in the same order. No entries were skipped. The earlier published probes skipped module goals and unsupported flags. The comparison probe selected 17 explicit module goals on the old engine. The final parser also recognized eight module dependencies without explicit flags. The difference therefore includes both better goal selection and engine changes.

@@ -1,5 +1,9 @@
 # Current Project Status
 
+## Forms and HTTP/3 on 12 December 2026
+
+[Named disclosures and forms](Navigation.md) work in the loopback PHP demo. The [protocol probe](Document-Source-Loading.md) observed HTTP/3 on Cloudflare, Google, YouTube and MDN and HTTP/2 on Habr and Pikabu. The [public site report](../docs/REAL_WEB_BASELINE.md) records incomplete rendering, script failures and a 403 from Reddit. Two HTML builds matched the same 194/200 static and 39/100 positioning references.
+
 ## JavaScript selections on 12 December 2026
 
 The [three pinned selections](Compatibility-Strategy.md) passed 2,000/2,000, 91/91 and 289/289 without skips. The first measures syntax. The other two check execution and expected failures with the original harness. [JavaScript Engine](JavaScript-Engine.md) lists the limits.

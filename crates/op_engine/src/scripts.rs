@@ -235,6 +235,7 @@ fn sync_dom_tree(document: &Document, runtime: &mut JsRuntime) {
 /// op_dom NodeIds. This routine is shared by parser scripts, clicks and timers.
 pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRuntime) -> usize {
     let mut changed = 0;
+    let mut opened = Vec::new();
     for op in runtime.take_dom_operations() {
         match op {
             DomOperation::CreateComment { node, data } => {
@@ -317,6 +318,9 @@ pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRunt
                 if let Some(node) = document.node_id(runtime.resolve_dom_node(node))
                     && let Some(element) = document.element_mut(node)
                 {
+                    if element.tag_name == "details" && (name == "open" || name == "name") {
+                        opened.push(node);
+                    }
                     if let Some(existing) = element.attributes.iter_mut().find(|a| a.name == name) {
                         existing.value = value;
                     } else {
@@ -376,6 +380,20 @@ pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRunt
                     }
                 }
             }
+        }
+    }
+    if !opened.is_empty() {
+        for id in super::details::normalize(document, &opened) {
+            if let Some(el) = document.element(id) {
+                runtime.sync_dom_attributes(
+                    id.index(),
+                    el.attributes
+                        .iter()
+                        .map(|a| (a.name.clone(), a.value.clone()))
+                        .collect(),
+                );
+            }
+            changed += 1;
         }
     }
     if changed > 0 {
@@ -485,6 +503,7 @@ pub(crate) fn parse_and_execute(
             runner.drain_ready(document, &receiver);
         });
         drop(sender);
+        super::details::normalize(&mut document, &[]);
         runner.drain_ready(&mut document, &receiver);
         runner.advance_state(&mut document, "interactive");
 

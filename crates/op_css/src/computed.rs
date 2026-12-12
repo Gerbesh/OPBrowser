@@ -1969,6 +1969,8 @@ fn block_tag(tag: &str) -> bool {
             | "main"
             | "article"
             | "section"
+            | "details"
+            | "summary"
             | "nav"
             | "header"
             | "footer"

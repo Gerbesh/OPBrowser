@@ -285,9 +285,13 @@ fn main() {
                 NavigationEvent::Forward => engine.go_forward(width, height),
                 NavigationEvent::Reload => engine.reload(width, height),
                 NavigationEvent::Resize => Ok(engine.reflow(width, height)),
-                NavigationEvent::Click { x, y } => Ok(engine
-                    .finish_text_drag_at(x, y, width, height)
-                    .or_else(|| engine.click_at(x, y, width, height))),
+                NavigationEvent::Click { x, y } => {
+                    if let Some(page) = engine.finish_text_drag_at(x, y, width, height) {
+                        Ok(Some(page))
+                    } else {
+                        engine.try_click_at(x, y, width, height)
+                    }
+                }
                 NavigationEvent::PointerDown { x, y } => Ok(engine.press_at(x, y, width, height)),
                 NavigationEvent::PointerMove { x, y } => Ok(engine
                     .drag_text_selection_at(x, y, width, height)

@@ -334,6 +334,35 @@ impl Document {
             .unwrap_or_default()
     }
 
+    /// A closed HTML disclosure retains all DOM children, but only its first
+    /// direct summary participates in layout and sequential keyboard focus.
+    pub fn rendered_children(&self, id: NodeId) -> &[NodeId] {
+        let children = self.children(id);
+        if self.element(id).is_some_and(|el| {
+            el.tag_name == "details" && !el.attributes.iter().any(|a| a.name == "open")
+        }) {
+            return self
+                .first_summary_index(id)
+                .map_or(&[], |index| &children[index..=index]);
+        }
+        children
+    }
+
+    fn first_summary_index(&self, id: NodeId) -> Option<usize> {
+        self.children(id).iter().position(|&child| {
+            self.element(child)
+                .is_some_and(|el| el.tag_name == "summary")
+        })
+    }
+
+    pub fn summary_owner(&self, summary: NodeId) -> Option<NodeId> {
+        let parent = self.node(summary)?.parent?;
+        if self.element(parent)?.tag_name != "details" {
+            return None;
+        }
+        (self.children(parent)[self.first_summary_index(parent)?] == summary).then_some(parent)
+    }
+
     pub fn element(&self, id: NodeId) -> Option<&ElementData> {
         match &self.node(id)?.kind {
             NodeKind::Element(element) => Some(element),

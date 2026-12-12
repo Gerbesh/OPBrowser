@@ -2,6 +2,52 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S165",
+      "title": "Open a named disclosure and update visible children",
+      "status": "Native summary activation synchronizes peers and toggle states",
+      "steps": [
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn try_click_at"},
+        {"path": "crates/op_dom/src/lib.rs", "symbol": "fn summary_owner"},
+        {"path": "crates/op_engine/src/details.rs", "symbol": "fn activate"},
+        {"path": "crates/op_engine/src/details.rs", "symbol": "fn normalize"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn dispatch_dom_toggle_path"},
+        {"path": "crates/op_dom/src/lib.rs", "symbol": "fn rendered_children"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "rendered_children"}
+      ],
+      "limitation": "A summary must be present. Native toggle dispatch is synchronous."
+    },
+    {
+      "id": "S164",
+      "title": "Submit a form and commit a response",
+      "status": "Click and Enter honor cancellation and successful controls on same-origin GET and POST",
+      "steps": [
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn activate_focused"},
+        {"path": "crates/op_engine/src/submission.rs", "symbol": "fn dispatch"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn dispatch_dom_submit_path"},
+        {"path": "crates/op_engine/src/submission.rs", "symbol": "fn serialize"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn submit_form"},
+        {"path": "crates/op_net/src/lib.rs", "symbol": "fn submit_form"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn prepare_loaded"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn commit_page"}
+      ],
+      "limitation": "URL-encoded data is capped at 64 KiB. No file uploads, cross-origin targets or POST redirects."
+    },
+    {
+      "id": "S163",
+      "title": "Measure negotiated document transport",
+      "status": "The native probe reports protocol and timing from the completed response",
+      "steps": [
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn prepare_source"},
+        {"path": "crates/op_net/src/lib.rs", "symbol": "fn load_document"},
+        {"path": "crates/op_net/src/http.rs", "symbol": "fn load_request"},
+        {"path": "crates/op_net/src/http.rs", "symbol": "fn pooled_session"},
+        {"path": "crates/op_net/src/http.rs", "symbol": "fn response_protocol"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn active_response_timing"},
+        {"path": "crates/op_browser/src/bin/live_site_probe.rs", "symbol": "active_response_timing"}
+      ],
+      "limitation": "Protocol support depends on Windows, the network route and the server. Missing diagnostics remain unknown."
+    },
+    {
       "id": "S162",
       "title": "Bind parameters and reuse a tail position",
       "status": "Eligible named calls retain one activation and charge every instruction",

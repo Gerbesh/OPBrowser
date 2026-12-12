@@ -12,7 +12,7 @@ enum ResourceKind {
     Text,
 }
 
-pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+pub fn same_origin(a: &str, b: &str) -> bool {
     match (HttpUrl::parse(a), HttpUrl::parse(b)) {
         (Ok(a), Ok(b)) => {
             a.secure == b.secure && a.port == b.port && a.host.eq_ignore_ascii_case(&b.host)
@@ -151,10 +151,35 @@ fn decode_document(
 }
 
 pub(crate) fn load(source: &str) -> Result<LoadedDocument, LoadError> {
+    load_document(source, None)
+}
+
+pub(crate) fn load_document(
+    source: &str,
+    form: Option<&[u8]>,
+) -> Result<LoadedDocument, LoadError> {
     let url = HttpUrl::parse(source)?;
     #[cfg(windows)]
     {
-        let response = windows::load(url, ResourceKind::Document, MAX_DOCUMENT_BYTES)?;
+        let response = if let Some(body) = form {
+            let headers = [(
+                "Content-Type".to_owned(),
+                "application/x-www-form-urlencoded".to_owned(),
+            )];
+            let response = windows::load_request(
+                url,
+                ResourceKind::Document,
+                MAX_DOCUMENT_BYTES,
+                &headers,
+                Some(body),
+            )?;
+            if !(200..300).contains(&response.status) || !same_origin(source, &response.address) {
+                return Err(LoadError::Network("form redirect refused".into()));
+            }
+            response
+        } else {
+            windows::load(url, ResourceKind::Document, MAX_DOCUMENT_BYTES)?
+        };
         let mut document =
             decode_document(response.address, &response.content_type, response.bytes)?;
         document.http_timing = response.document_timing;
@@ -162,7 +187,7 @@ pub(crate) fn load(source: &str) -> Result<LoadedDocument, LoadError> {
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
+        let _ = (url, form);
         Err(LoadError::Network("HTTP transport requires Windows".into()))
     }
 }
@@ -453,6 +478,154 @@ mod windows {
         value.encode_utf16().chain(Some(0)).collect()
     }
 
+    // WinHTTP allows concurrent connections on a shared session. Configure
+    // each deadline once before publication. Keep sessions for the
+    // process lifetime so WinHttpCloseHandle never runs in a TLS destructor.
+    struct Session(Handle);
+    // SAFETY: only session handles are shared. Their configuration is frozen
+    // and each request owns (and closes) its own connection and request.
+    unsafe impl Sync for Session {}
+    unsafe impl Send for Session {}
+    static SESSIONS: [std::sync::OnceLock<Session>; 4] = [const { std::sync::OnceLock::new() }; 4];
+
+    // Do not pay a QUIC handshake timeout on every sheet, image and script
+    // of an origin that just negotiated TCP. No paths or response data survive.
+    #[derive(Default)]
+    struct TcpOrigins(std::collections::VecDeque<(String, u16, Instant)>);
+
+    impl TcpOrigins {
+        fn remember(&mut self, host: &str, port: u16, now: Instant) {
+            if self.0.len() == 32 {
+                self.0.pop_front();
+            }
+            self.0.push_back((host.to_owned(), port, now));
+        }
+
+        fn recent(&mut self, host: &str, port: u16, now: Instant) -> bool {
+            while self
+                .0
+                .front()
+                .is_some_and(|(_, _, stamp)| now.saturating_duration_since(*stamp).as_secs() >= 60)
+            {
+                self.0.pop_front();
+            }
+            self.0.iter().any(|(name, p, _)| name == host && *p == port)
+        }
+    }
+
+    thread_local! {
+        static TCP_ORIGINS:std::cell::RefCell<TcpOrigins>=std::cell::RefCell::default();
+    }
+
+    fn pooled_session(document: bool, quic: bool) -> Result<&'static Handle, LoadError> {
+        let slot = &SESSIONS[usize::from(document) + 2 * usize::from(quic)];
+        if let Some(session) = slot.get() {
+            return Ok(&session.0);
+        }
+        // WinHTTP handles only transport/TLS/proxy/framing, never HTML or rendering.
+        let agent = wide("OPBrowser/0.1");
+        let session = Handle::checked(
+            unsafe {
+                WinHttpOpen(
+                    agent.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                    null(),
+                    null(),
+                    0,
+                )
+            },
+            "open session",
+        )?;
+        check(
+            unsafe {
+                let timeout = if document { 10_000 } else { 2_000 };
+                WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout)
+            },
+            "set timeouts",
+        )?;
+
+        // WinHTTP handles TLS and QUIC negotiation. Older systems may
+        // reject HTTP/3. Keep HTTP/2 and the ordinary HTTP fallback usable.
+        if !quic
+            || session
+                .option(
+                    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+                    WINHTTP_PROTOCOL_FLAG_HTTP3 | WINHTTP_PROTOCOL_FLAG_HTTP2,
+                )
+                .is_err()
+        {
+            let _ = session.option(
+                WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+                WINHTTP_PROTOCOL_FLAG_HTTP2,
+            );
+        } else {
+            // Give QUIC a bounded handshake window before the TCP fallback.
+            // Avoid consuming a document timeout on hosts without HTTP/3.
+            let _ = session.option(WINHTTP_OPTION_HTTP3_HANDSHAKE_TIMEOUT, 600);
+        }
+        Ok(&slot.get_or_init(|| Session(session)).0)
+    }
+
+    fn response_protocol(request: &Handle) -> crate::HttpProtocol {
+        let mut flags = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: the live request owns a completed response. The DWORD
+        // destination and its byte count remain valid throughout the call.
+        if unsafe {
+            WinHttpQueryOption(
+                request.0,
+                WINHTTP_OPTION_HTTP_PROTOCOL_USED,
+                (&mut flags as *mut u32).cast(),
+                &mut size,
+            )
+        } == 0
+            || size != 4
+        {
+            return crate::HttpProtocol::Unknown;
+        }
+        match flags {
+            WINHTTP_PROTOCOL_FLAG_HTTP3 => crate::HttpProtocol::Http3,
+            WINHTTP_PROTOCOL_FLAG_HTTP2 => crate::HttpProtocol::Http2,
+            0 => crate::HttpProtocol::Http1,
+            _ => crate::HttpProtocol::Unknown,
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn tcp_hints_expire_and_do_not_leak_between_origins() {
+        let mut hints = TcpOrigins::default();
+        let now = Instant::now();
+        hints.remember("www.example", 443, now);
+        assert!(hints.recent("www.example", 443, now));
+        assert!(!hints.recent("www.example", 444, now));
+        assert!(!hints.recent("other.example", 443, now));
+        assert!(!hints.recent("www.example", 443, now + std::time::Duration::from_secs(60)));
+        for port in 1..=33 {
+            hints.remember("host", port, now);
+        }
+        assert!(!hints.recent("host", 1, now));
+        assert!(hints.recent("host", 2, now));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn workers_separate_deadlines_and_reuse_sessions() {
+        let sessions = || {
+            let document = pooled_session(true, true).unwrap();
+            let resource = pooled_session(false, true).unwrap();
+            assert_ne!(document.0, resource.0);
+            assert!(std::ptr::eq(document, pooled_session(true, true).unwrap()));
+            assert!(std::ptr::eq(resource, pooled_session(false, true).unwrap()));
+            (document.0 as usize, resource.0 as usize)
+        };
+        let workers = std::array::from_fn::<_, 4, _>(|_| std::thread::spawn(sessions));
+        let expected = sessions();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), expected);
+        }
+    }
+
     pub(super) struct Response {
         pub(super) address: String,
         pub(super) document_timing: Option<crate::HttpResponseTiming>,
@@ -478,37 +651,28 @@ mod windows {
         byte_limit: usize,
         headers: &[(String, String)],
     ) -> Result<Response, LoadError> {
-        // WinHTTP handles only transport/TLS/proxy/framing, never HTML or rendering.
-        let agent = wide("OPBrowser/0.1");
-        let session = Handle::checked(
-            unsafe {
-                WinHttpOpen(
-                    agent.as_ptr(),
-                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                    null(),
-                    null(),
-                    0,
-                )
-            },
-            "open session",
-        )?;
-        check(
-            unsafe {
-                let timeout = if resource == ResourceKind::Document {
-                    10_000
-                } else {
-                    2_000
-                };
-                WinHttpSetTimeouts(session.0, timeout, timeout, timeout, timeout)
-            },
-            "set timeouts",
-        )?;
+        load_request(url, resource, byte_limit, headers, None)
+    }
+    pub(super) fn load_request(
+        url: HttpUrl,
+        resource: ResourceKind,
+        byte_limit: usize,
+        headers: &[(String, String)],
+        form: Option<&[u8]>,
+    ) -> Result<Response, LoadError> {
+        let quic = url.secure
+            && !TCP_ORIGINS.with(|hosts| {
+                hosts
+                    .borrow_mut()
+                    .recent(&url.host, url.port, Instant::now())
+            });
+        let session = pooled_session(resource == ResourceKind::Document, quic)?;
         let host = wide(&url.host);
         let connection = Handle::checked(
             unsafe { WinHttpConnect(session.0, host.as_ptr(), url.port, 0) },
             "connect",
         )?;
-        let verb = wide("GET");
+        let verb = wide(if form.is_some() { "POST" } else { "GET" });
         let target = wide(&url.target);
         let accept = wide(match resource {
             ResourceKind::Document => "text/html",
@@ -551,11 +715,12 @@ mod windows {
                         WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
                     )
                 },
-                "add GET request header",
+                "add request header",
             )?;
         }
         request.option(WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, 5)?;
-        let manual_redirects = matches!(resource, ResourceKind::Text | ResourceKind::Module);
+        let manual_redirects =
+            form.is_some() || matches!(resource, ResourceKind::Text | ResourceKind::Module);
         request.option(
             WINHTTP_OPTION_REDIRECT_POLICY,
             if manual_redirects {
@@ -569,9 +734,15 @@ mod windows {
             WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE,
         )?;
         let started = Instant::now();
+        let (body, len) = form
+            .filter(|data| !data.is_empty())
+            .map_or((null(), 0), |data| {
+                (data.as_ptr().cast(), data.len() as u32)
+            });
         check(
-            unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) },
-            "send GET",
+            // SAFETY: the capped form buffer lives until the synchronous response is read.
+            unsafe { WinHttpSendRequest(request.0, null(), 0, body, len, len, 0) },
+            "send request",
         )?;
         check(
             unsafe { WinHttpReceiveResponse(request.0, null_mut()) },
@@ -603,6 +774,21 @@ mod windows {
         let status_text = query_string(&request, Some(WINHTTP_QUERY_STATUS_TEXT))?;
         let content_type = query_string(&request, Some(WINHTTP_QUERY_CONTENT_TYPE))?;
         let address = query_string(&request, None)?;
+        let protocol = response_protocol(&request);
+        if quic
+            && matches!(
+                protocol,
+                crate::HttpProtocol::Http1 | crate::HttpProtocol::Http2
+            )
+            && let Ok(final_url) = HttpUrl::parse(&address)
+            && final_url.secure
+        {
+            TCP_ORIGINS.with(|hosts| {
+                hosts
+                    .borrow_mut()
+                    .remember(&final_url.host, final_url.port, Instant::now())
+            });
+        }
         let scheme = if url.secure { "https" } else { "http" };
         let original = format!("{scheme}://{}:{}{}", url.host, url.port, url.target);
         let implicit_port = format!("{scheme}://{}{}", url.host, url.target);
@@ -663,6 +849,7 @@ mod windows {
             document_timing: headers_received.map(|headers_received| crate::HttpResponseTiming {
                 headers_received,
                 body_finished: Instant::now(),
+                protocol,
             }),
             content_type,
             bytes,
@@ -712,8 +899,17 @@ mod windows {
             }
         };
         query(null_mut(), &mut length);
-        if length > 64 * 1024 {
-            return Err(LoadError::Network("response header budget exceeded".into()));
+        // WinHTTP reports byte counts for UTF-16. Allow the URL alone to
+        // include a complete ASCII form query in addition to the base URL.
+        const HEADER_BYTES: usize = 64 * 1024;
+        const URL_BYTES: usize = HEADER_BYTES + crate::MAX_FORM_BYTES * size_of::<u16>();
+        let (limit, message) = if header.is_some() {
+            (HEADER_BYTES, "response header budget exceeded")
+        } else {
+            (URL_BYTES, "response URL budget exceeded")
+        };
+        if length as usize > limit {
+            return Err(LoadError::Network(message.into()));
         }
         if length == 0 {
             // Each caller supplies its own missing-header policy.
@@ -739,13 +935,20 @@ mod tests {
 
     #[cfg(windows)]
     fn serve(responses: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::time::{Duration, Instant};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
+        (address, serve_on(listener, responses))
+    }
+
+    #[cfg(windows)]
+    fn serve_on(
+        listener: std::net::TcpListener,
+        responses: Vec<Vec<u8>>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
         listener.set_nonblocking(true).unwrap();
-        let thread = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let mut requests = Vec::new();
             for response in responses {
                 let started = Instant::now();
@@ -770,19 +973,36 @@ mod tests {
                     .set_write_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
                 let mut request = Vec::new();
-                while !request.ends_with(b"\r\n\r\n") {
+                let header_end = loop {
                     let mut buffer = [0u8; 1024];
                     let count = stream.read(&mut buffer).unwrap();
-                    assert!(count > 0 && request.len() < 32 * 1024);
+                    assert!(count > 0 && request.len() < 32 * 1024 + crate::MAX_FORM_BYTES);
+                    let start = request.len().saturating_sub(3);
                     request.extend_from_slice(&buffer[..count]);
+                    if let Some(end) = request[start..].windows(4).position(|w| w == b"\r\n\r\n") {
+                        break start + end + 4;
+                    }
+                };
+                // The first read may already include some or all of a POST body.
+                let len = std::str::from_utf8(&request[..header_end])
+                    .unwrap()
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map_or(0, |(_, value)| value.trim().parse::<usize>().unwrap());
+                assert!(len <= 64 * 1024);
+                let received = request.len();
+                if received < header_end + len {
+                    request.resize(header_end + len, 0);
+                    stream.read_exact(&mut request[received..]).unwrap();
                 }
+                assert_eq!(request.len(), header_end + len);
                 requests.push(String::from_utf8(request).unwrap());
                 // A bounded loader may close early on an oversized document.
                 let _ = stream.write_all(&response);
             }
             requests
-        });
-        (address, thread)
+        })
     }
 
     #[cfg(windows)]
@@ -794,6 +1014,145 @@ mod tests {
         .into_bytes();
         bytes.extend_from_slice(body);
         bytes
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn get_form_at_the_limit_keeps_the_complete_final_url() {
+        let (address, server) = serve(vec![response(
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            b"ok",
+        )]);
+        let query = "q=".to_owned() + &"a".repeat(64 * 1024 - 2);
+        let target = format!("{address}/search?{query}");
+        let page = crate::NetworkContext::default()
+            .load_document(&target)
+            .unwrap();
+        assert_eq!(page.text, "ok");
+        assert!(page.address == target);
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with(&format!("GET /search?{query} HTTP/1.")));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn form_posts_exact_bytes_at_the_limit_and_keeps_later_requests_clean() {
+        let network = crate::NetworkContext::default();
+        let (address, server) = serve(vec![
+            response(
+                "201 Created",
+                "Content-Type: text/html\r\nSet-Cookie: id=private\r\n",
+                b"saved",
+            ),
+            response("200 OK", "Content-Type: text/html\r\n", b"empty"),
+            response("200 OK", "Content-Type: text/html\r\n", b"page"),
+        ]);
+        let mut body = "name=A+B&value=%26%3D&pad=".to_owned();
+        body.push_str(&"x".repeat(64 * 1024 - body.len()));
+        let target = format!("{address}/save?q=keep");
+        let saved = network
+            .submit_form(&address, &format!("{target}#fragment"), &body)
+            .unwrap();
+        assert_eq!(saved.address, target);
+        assert_eq!(saved.text, "saved");
+        assert_eq!(
+            saved.http_timing.unwrap().protocol,
+            crate::HttpProtocol::Http1
+        );
+        assert_eq!(
+            network.submit_form(&address, &target, "").unwrap().text,
+            "empty"
+        );
+        assert_eq!(network.load_document(&address).unwrap().text, "page");
+        let requests = server.join().unwrap();
+        for (request, expected) in requests.iter().zip([body.as_str(), ""]) {
+            let (head, sent) = request.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("POST /save?q=keep HTTP/1."));
+            assert!(head.lines().any(|line| {
+                line.eq_ignore_ascii_case("Content-Type: application/x-www-form-urlencoded")
+            }));
+            assert_eq!(sent, expected);
+        }
+        assert!(requests[2].starts_with("GET / HTTP/1."));
+        assert!(!requests[2].to_ascii_lowercase().contains("content-type:"));
+        assert!(requests[2].ends_with("\r\n\r\n"));
+        for request in &requests {
+            assert!(!request.to_ascii_lowercase().contains("\r\ncookie:"));
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn form_redirects_never_replay_or_contact_the_next_origin() {
+        use std::net::TcpListener;
+        let foreign = TcpListener::bind("127.0.0.1:0").unwrap();
+        foreign.set_nonblocking(true).unwrap();
+        let other = format!("http://{}/private", foreign.local_addr().unwrap());
+        let network = crate::NetworkContext::default();
+        for status in [
+            "301 Moved",
+            "302 Found",
+            "303 See Other",
+            "307 Temp",
+            "308 Perm",
+        ] {
+            for location in ["/same-origin", other.as_str()] {
+                // Keep both listeners open to detect a retry or a rewritten GET,
+                // even if the transport reports an error for that second request.
+                let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+                origin.set_nonblocking(true).unwrap();
+                let page = format!("http://{}", origin.local_addr().unwrap());
+                let server = serve_on(
+                    origin.try_clone().unwrap(),
+                    vec![response(status, &format!("Location: {location}\r\n"), b"")],
+                );
+                let result = network.submit_form(&page, &format!("{page}/submit"), "code=secret");
+                assert!(
+                    matches!(result, Err(LoadError::Network(_))),
+                    "{status}: {result:?}"
+                );
+                let requests = server.join().unwrap();
+                assert!(requests[0].starts_with("POST /submit "));
+                assert!(requests[0].ends_with("\r\n\r\ncode=secret"));
+                for listener in [&origin, &foreign] {
+                    assert_eq!(
+                        listener.accept().unwrap_err().kind(),
+                        std::io::ErrorKind::WouldBlock,
+                        "{status} {location}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn concurrent_document_and_text_workers_keep_responses_separate() {
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let ready = &ready;
+                scope.spawn(move || {
+                    ready.wait();
+                    let body = format!("response-{i}");
+                    let (address, server) = serve(vec![
+                        response("200 OK", "Content-Type: text/html\r\n", body.as_bytes()),
+                        response("200 OK", "Content-Type: text/plain\r\n", body.as_bytes()),
+                    ]);
+                    let document = load(&format!("{address}/doc{i}")).unwrap();
+                    assert_eq!(document.text, body);
+                    let timing = document.http_timing.unwrap();
+                    assert_eq!(timing.protocol, crate::HttpProtocol::Http1);
+                    assert!(timing.headers_received <= timing.body_finished);
+                    let text = load_text(&format!("{address}/text{i}"), 64).unwrap();
+                    assert_eq!(text.text, body);
+                    let requests = server.join().unwrap();
+                    assert!(requests[0].starts_with(&format!("GET /doc{i} ")));
+                    assert!(requests[1].starts_with(&format!("GET /text{i} ")));
+                });
+            }
+        });
     }
 
     #[test]
@@ -1047,6 +1406,7 @@ mod tests {
         let started = std::time::Instant::now();
         let loaded = load(&format!("{address}/page?x=1#fragment")).unwrap();
         let timing = loaded.http_timing.unwrap();
+        assert_eq!(timing.protocol, crate::HttpProtocol::Http1);
         assert!(started <= timing.headers_received);
         assert!(timing.headers_received <= timing.body_finished);
         assert!(timing.body_finished <= std::time::Instant::now());
@@ -1208,8 +1568,10 @@ mod tests {
                 LoadError::DocumentTooLarge,
             ),
         ] {
-            let (address, server) = serve(vec![response(status, headers, &body)]);
+            let (address, server) = serve(vec![response(status, headers, &body); 2]);
             assert_eq!(load(&address).unwrap_err(), expected);
+            let posted = crate::NetworkContext::default().submit_form(&address, &address, "q=a");
+            assert_eq!(posted.unwrap_err(), expected);
             server.join().unwrap();
         }
     }

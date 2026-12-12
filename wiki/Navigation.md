@@ -1,5 +1,24 @@
 # Navigation
 
+## Try a server-rendered page
+
+With PHP CLI installed, start the example server from the repository root.
+
+    php -n -S 127.0.0.1:8765 -t examples/php/routes
+
+Open `http://127.0.0.1:8765/index.php` in OPBrowser. Enter a meeting place and press Enter. The GET result offers a second form. Enter a note and submit it. The POST response shows both values. Reload returns to the first form without sending the note again. The example stores nothing. Stop the local server with Ctrl+C.
+
+To exercise the same workflow automatically, run these Windows commands. The driver starts its own temporary server and shuts it down on exit. Use `--php` with the full path if PHP is outside PATH.
+
+    cargo build -p op_engine --example php_forms
+    python tools/php_smoke.py
+
+The example uses [server-side PHP](../examples/php/routes/index.php). OPBrowser receives HTML and never starts a PHP interpreter for a page. Forms support same-origin HTTP(S) targets in the current window, including submitter overrides, canceled events, UTF-8 URL encoding and repeated names. The encoded data limit is 64 KiB. POST redirects are rejected. File upload, multipart and constraint validation are pending. Checkbox, radio and selection values come from the current DOM attributes.
+
+### Disclosure controls
+
+Click the first summary or focus it and press Enter. Opening one route segment closes the other segment with the same nonempty name. Collapsed content stays in the DOM. Native toggle events report oldState and newState synchronously. Programmatic updates reflect the open attribute without queued toggle events. A missing summary has no synthetic label yet.
+
 ## Page clipboard shortcuts (23 October 2026)
 
 On the document surface, Ctrl+C/X/V operates on the original focused input/textarea selection through native Windows Unicode clipboard APIs and OPBrowser's DOM editor, after cancelable JavaScript keydown. The native address-bar EDIT retains its own Windows clipboard behavior. Cut and paste use original beforeinput/input handling; a page preventing keydown blocks the default. Password copying is disabled; readonly fields can be copied but not edited. ClipboardEvent JavaScript APIs are not implemented.

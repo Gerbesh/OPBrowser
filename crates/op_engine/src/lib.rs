@@ -30,10 +30,12 @@ struct NetworkCompletion {
 
 pub use op_js::NativeKeyboardInput;
 use op_paint::{Color, DisplayList, PaintCommand, build_display_list};
+mod details;
 mod forms;
 mod images;
 mod scripts;
 mod styles;
+mod submission;
 pub use scripts::ScriptReport;
 mod text;
 
@@ -280,6 +282,7 @@ struct TextDrag {
 
 #[derive(Debug)]
 struct PreparedDocument {
+    response_timing: Option<op_net::HttpResponseTiming>,
     address: String,
     mime_type: String,
     document: op_dom::Document,
@@ -745,7 +748,7 @@ impl PreparedDocument {
     ) -> Option<&op_dom::ElementData> {
         let element = self.document.element(node)?;
         let attr = |name: &str| element.attributes.iter().find(|a| a.name == name);
-        if attr("disabled").is_some() || (writing && attr("readonly").is_some()) {
+        if submission::disabled(&self.document, node) || (writing && attr("readonly").is_some()) {
             return None;
         }
         let kind = attr("type").map_or("text", |a| a.value.as_str());
@@ -763,7 +766,16 @@ impl PreparedDocument {
             if !self.has_visible_style(current) {
                 return None;
             }
-            current = self.document.node(current)?.parent?;
+            let parent = self.document.node(current)?.parent?;
+            if self
+                .document
+                .element(parent)
+                .is_some_and(|el| el.tag_name == "details")
+                && !self.document.rendered_children(parent).contains(&current)
+            {
+                return None;
+            }
+            current = parent;
         }
         Some(element)
     }
@@ -841,15 +853,21 @@ impl PreparedDocument {
                     continue;
                 }
                 let attribute = |key: &str| element.attributes.iter().find(|a| a.name == key);
-                let disabled = attribute("disabled").is_some();
+                let disabled = attribute("disabled").is_some()
+                    || (matches!(
+                        element.tag_name.as_str(),
+                        "input" | "button" | "select" | "textarea"
+                    ) && submission::disabled(&self.document, node));
                 let hidden_input = element.tag_name == "input"
                     && attribute("type").is_some_and(|a| a.value.eq_ignore_ascii_case("hidden"));
                 if !disabled && !hidden_input {
                     let natural = matches!(
                         element.tag_name.as_str(),
-                        "button" | "input" | "select" | "textarea" | "summary"
-                    ) || (matches!(element.tag_name.as_str(), "a" | "area")
-                        && attribute("href").is_some());
+                        "button" | "input" | "select" | "textarea"
+                    ) || (element.tag_name == "summary"
+                        && self.document.summary_owner(node).is_some())
+                        || (matches!(element.tag_name.as_str(), "a" | "area")
+                            && attribute("href").is_some());
                     let explicit =
                         attribute("tabindex").and_then(|a| a.value.trim().parse::<i32>().ok());
                     if let Some(tabindex) = explicit.or_else(|| natural.then_some(0))
@@ -859,7 +877,7 @@ impl PreparedDocument {
                     }
                 }
             }
-            stack.extend(self.document.children(node).iter().rev().copied());
+            stack.extend(self.document.rendered_children(node).iter().rev().copied());
         }
         ordered.sort_by_key(|&(tabindex, order, _)| {
             (if tabindex > 0 { 0 } else { 1 }, tabindex, order)
@@ -1677,6 +1695,11 @@ impl Engine {
         self.network.request_filter_mut()
     }
 
+    /// Observed on the final document response, before any resource loads.
+    pub fn active_response_timing(&self) -> Option<op_net::HttpResponseTiming> {
+        self.active_document.as_ref()?.response_timing
+    }
+
     pub fn active_script_report(&self) -> Option<ScriptReport> {
         Some(self.active_document.as_ref()?.scripts)
     }
@@ -1806,6 +1829,7 @@ impl Engine {
         let computed_styles = compute_styles(&document, &style_collection.styles);
         let images = images::load_embedded(&self.network, &document, &computed_styles);
         let mut prepared = PreparedDocument {
+            response_timing: None,
             address: String::new(),
             mime_type: "text/html".into(),
             document,
@@ -2250,16 +2274,43 @@ impl Engine {
         if page.document.element(target).is_none() {
             return Ok(None);
         }
-        let (handled, canceled, mutations, checkpoint) = if let Some(vm) = page.runtime.as_mut() {
-            scripts::dispatch_click(&mut page.document, vm, target)
+        if submission::control(&page.document, target)
+            .is_some_and(|id| submission::disabled(&page.document, id))
+        {
+            return Ok(None);
+        }
+        let implicit = submission::implicit_input(&page.document, target);
+        let summary = details::summary(&page.document, target);
+        let activation = submission::activation(&page.document, target, implicit);
+        if implicit && activation.is_none() {
+            return Ok(None);
+        }
+        let click_target = if implicit {
+            activation.and_then(|a| a.submitter)
         } else {
-            (false, false, 0, None)
+            Some(target)
         };
+        let (handled, canceled, mutations, checkpoint) =
+            if let (Some(vm), Some(clicked)) = (page.runtime.as_mut(), click_target) {
+                scripts::dispatch_click(&mut page.document, vm, clicked)
+            } else {
+                (false, false, 0, None)
+            };
         self.last_click_default_prevented = canceled;
         page.finish_gc_checkpoint(checkpoint);
         page.scripts.mutations += mutations;
         if mutations > 0 {
             page.refresh_styles();
+        }
+        if !canceled && let Some(summary) = summary {
+            details::activate(page, summary);
+            return Ok(Some(page.render(width, height)));
+        }
+        if !canceled && let Some(action) = activation {
+            return match action.dispatch(page)? {
+                Some(submission) => self.submit_form(submission, width, height).map(Some),
+                None => Ok(Some(page.render(width, height))),
+            };
         }
         // Read href from the actual DOM after listeners have run: handlers may
         // change or remove the link before its default action.
@@ -2429,14 +2480,27 @@ impl Engine {
     /// Dispatch a DOM click to the smallest live native block or inline hit region.
     /// Coordinates are document pixels (already adjusted for toolbar/scroll).
     pub fn click_at(&mut self, x: i32, y: i32, width: i32, height: i32) -> Option<RenderedPage> {
+        self.try_click_at(x, y, width, height).ok().flatten()
+    }
+
+    /// The window uses the fallible entrypoint to present submission failures.
+    pub fn try_click_at(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> Result<Option<RenderedPage>, LoadError> {
         self.last_click_default_prevented = false;
-        let prepared = self.active_document.as_mut()?;
+        let Some(prepared) = self.active_document.as_mut() else {
+            return Ok(None);
+        };
         let was_pressed = prepared.interaction.active.take().is_some();
         if was_pressed {
             prepared.refresh_styles();
         }
         if prepared.click_textarea_scrollbar_at(x, y) {
-            return Some(prepared.render(width, height));
+            return Ok(Some(prepared.render(width, height)));
         }
         let layout = layout_document_with_form_scrolling(
             &prepared.document,
@@ -2470,7 +2534,7 @@ impl Engine {
             } else {
                 prepared.scroll_left_offsets.insert(node, left);
             }
-            return Some(prepared.render(width, height));
+            return Ok(Some(prepared.render(width, height)));
         }
         if let Some((node, top)) = layout
             .scroll_containers
@@ -2491,7 +2555,7 @@ impl Engine {
             } else {
                 prepared.scroll_offsets.insert(node, top);
             }
-            return Some(prepared.render(width, height));
+            return Ok(Some(prepared.render(width, height)));
         }
         let target = order_native_hit_regions(&layout, &prepared.document)
             .into_iter()
@@ -2514,16 +2578,24 @@ impl Engine {
             .map(|region| region.node);
         let Some(target) = target else {
             if was_pressed {
-                return Some(prepared.render(width, height));
+                return Ok(Some(prepared.render(width, height)));
             }
-            return None;
+            return Ok(None);
         };
-        let focused = prepared.document.element(target).and_then(|element| {
+        let control = submission::control(&prepared.document, target);
+        if control.is_some_and(|id| submission::disabled(&prepared.document, id)) {
+            self.last_click_default_prevented = true;
+            return Ok(was_pressed.then(|| prepared.render(width, height)));
+        }
+        let summary = details::summary(&prepared.document, target);
+        let focus_target = control.or(summary).unwrap_or(target);
+        let focused = prepared.document.element(focus_target).and_then(|element| {
             let tag = element.tag_name.as_str();
-            (matches!(tag, "input" | "button" | "select" | "textarea")
+            (summary.is_some()
+                || matches!(tag, "input" | "button" | "select" | "textarea")
                 || (tag == "a" && element.attributes.iter().any(|a| a.name == "href"))
                 || element.attributes.iter().any(|a| a.name == "tabindex"))
-            .then_some(target)
+            .then_some(focus_target)
         });
         let focus_changed = prepared.interaction.focused != focused
             || (focused.is_some() && prepared.interaction.focus_visible);
@@ -2572,6 +2644,7 @@ impl Engine {
         if focus_mutations > 0 {
             prepared.refresh_styles();
         }
+        let activation = submission::activation(&prepared.document, target, false);
         let (handled, canceled, changes, checkpoint) =
             if let Some(runtime) = prepared.runtime.as_mut() {
                 scripts::dispatch_click(&mut prepared.document, runtime, target)
@@ -2581,19 +2654,33 @@ impl Engine {
         self.last_click_default_prevented = canceled;
         prepared.finish_gc_checkpoint(checkpoint);
         if !handled
+            && activation.is_none()
+            && summary.is_none()
             && changes == 0
             && focus_mutations == 0
             && !focus_changed
             && !caret_changed
             && !was_pressed
         {
-            return None;
+            return Ok(None);
         }
         prepared.scripts.mutations += changes + focus_mutations;
         if changes > 0 || focus_changed {
             prepared.refresh_styles();
         }
-        Some(prepared.render(width, height))
+        if !canceled && let Some(summary) = summary {
+            details::activate(prepared, summary);
+            return Ok(Some(prepared.render(width, height)));
+        }
+        if !canceled && let Some(action) = activation {
+            // A submit button owns this activation even in malformed markup
+            // with an enclosing link. Never run two navigation defaults.
+            self.last_click_default_prevented = true;
+            if let Some(submission) = action.dispatch(prepared)? {
+                return self.submit_form(submission, width, height).map(Some);
+            }
+        }
+        Ok(Some(prepared.render(width, height)))
     }
 
     /// Wheel-driven nested element scrolling. The caller supplies document
@@ -2879,7 +2966,16 @@ impl Engine {
         width: i32,
         height: i32,
     ) -> Result<RenderedPage, LoadError> {
-        let mut prepared = self.prepare_source(source, width, height)?;
+        let prepared = self.prepare_source(source, width, height)?;
+        Ok(self.activate_prepared(prepared, width, height))
+    }
+
+    fn activate_prepared(
+        &mut self,
+        mut prepared: PreparedDocument,
+        width: i32,
+        height: i32,
+    ) -> RenderedPage {
         let page = prepared.render(width, height);
         self.generation = self.generation.wrapping_add(1);
         self.network_active = 0;
@@ -2888,6 +2984,29 @@ impl Engine {
         self.suppress_text_input = false;
         self.last_keydown_default_prevented = false;
         self.document_address = Some(page.address.clone());
+        page
+    }
+
+    fn submit_form(
+        &mut self,
+        submission: submission::Submission,
+        width: i32,
+        height: i32,
+    ) -> Result<RenderedPage, LoadError> {
+        let Some(body) = submission.body else {
+            return self.navigate(&submission.url, width, height);
+        };
+        let document = self
+            .document_address
+            .as_deref()
+            .ok_or_else(|| LoadError::Network("form without a document".into()))?;
+        let origin = Instant::now();
+        let wall_origin = SystemTime::now();
+        let loaded = self.network.submit_form(document, &submission.url, &body)?;
+        let prepared = self.prepare_loaded(loaded, origin, wall_origin, width, height);
+        let page = self.activate_prepared(prepared, width, height);
+        // History holds only the target. Back, forward and reload cannot replay a POST.
+        self.commit_page(&submission.url, &page);
         Ok(page)
     }
 
@@ -2898,12 +3017,16 @@ impl Engine {
         viewport_height: i32,
     ) -> Result<RenderedPage, LoadError> {
         let page = self.load_active(source, viewport_width, viewport_height)?;
+        self.commit_page(source, &page);
+        Ok(page)
+    }
+
+    fn commit_page(&mut self, source: &str, page: &RenderedPage) {
         self.navigation.commit_navigation(NavigationEntry {
             request: source.to_owned(),
             address: page.address.clone(),
             mime_type: page.mime_type.clone(),
         });
-        Ok(page)
     }
 
     /// Gate a native-painted link rectangle through the authoritative DOM hit
@@ -2944,7 +3067,7 @@ impl Engine {
         });
         // Dispatch the cancelable, bubbling trusted click before its default
         // link activation. Script mutations are retained on both branches.
-        let clicked_page = self.click_at(x, y, width, height);
+        let clicked_page = self.try_click_at(x, y, width, height)?;
         if !is_visible_link || self.last_click_default_prevented {
             Ok(clicked_page)
         } else {
@@ -3015,6 +3138,17 @@ impl Engine {
         let origin = Instant::now();
         let wall_origin = SystemTime::now();
         let loaded: LoadedDocument = self.network.load_document(source)?;
+        Ok(self.prepare_loaded(loaded, origin, wall_origin, viewport_width, viewport_height))
+    }
+
+    fn prepare_loaded(
+        &self,
+        loaded: LoadedDocument,
+        origin: Instant,
+        wall_origin: SystemTime,
+        viewport_width: i32,
+        viewport_height: i32,
+    ) -> PreparedDocument {
         let (document, script_report, runtime, diagnostics) = scripts::parse_and_execute(
             &loaded.text,
             Some(&self.network),
@@ -3052,7 +3186,8 @@ impl Engine {
             &computed_styles,
             &linked_stylesheets.addresses,
         );
-        Ok(PreparedDocument {
+        PreparedDocument {
+            response_timing: loaded.http_timing,
             address: loaded.address,
             mime_type: loaded.mime_type,
             document,
@@ -3074,7 +3209,7 @@ impl Engine {
             gc_checkpoint: HostGcCheckpointTelemetry::default(),
             scroll_offsets: std::collections::HashMap::new(),
             scroll_left_offsets: std::collections::HashMap::new(),
-        })
+        }
     }
 }
 

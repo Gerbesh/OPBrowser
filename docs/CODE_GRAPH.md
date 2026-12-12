@@ -1,5 +1,12 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - HTML forms, disclosure and HTTP negotiation
+
+- `op_engine::submission` resolves a form owner and submitter, reads successful controls and builds a `Submission`. The VM dispatches click and submit before serialization. `Engine::submit_form` routes GET through navigation or a bounded POST through `NetworkContext::submit_form`. Both share page preparation and history commit. The native worker surfaces load errors through `try_click_at`.
+- `op_engine::details` normalizes open groups and dispatches native toggle state. `Document::rendered_children` feeds the flow and grid layout paths. The original DOM still contains collapsed content.
+- `op_net::http` owns WinHTTP session configuration, tracking only recent HTTPS host/port fallback per worker in `TcpOrigins`. The four immutable process sessions separate deadline classes and protocol preferences. Individual handles and request bodies stay request-local. `HttpResponseTiming` adds `HttpProtocol` for the engine and live probe. Existing Windows bindings suffice.
+- The PHP CLI is an optional test server outside the browser. The Python smoke and benchmark drivers use the standard library and local executables.
+
 ## 12 December 2026 - Grammar, execution and harness
 
 - `op_js::parser` distinguishes validation from executable lowering. `ImportPhase`, module attribute parsing, resource declarations and the regular expression scanner feed the grammar. Compiling a page still checks execution limits.

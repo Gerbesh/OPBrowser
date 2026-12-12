@@ -1,5 +1,15 @@
 # Document Source Loading
 
+## Check HTTP/3 and request timing
+
+    cargo run -p op_net --example http_protocol -- https://www.cloudflare.com/
+
+The program loads HTML twice and prints the negotiated protocol, milliseconds to headers, body duration and decoded size. `h3` means WinHTTP reported HTTP/3 over QUIC. The result can also be `h2`, `http/1.x` or `unknown`. A successful enable call alone does not establish a protocol. See Microsoft's [WinHTTP option flags](https://learn.microsoft.com/en-us/windows/win32/winhttp/option-flags).
+
+OPBrowser requests a 600 ms QUIC handshake timeout where supported. Recent HTTPS hosts that answered over TCP can use a TCP-only session for the next minute. Each worker tracks up to 32 host and port pairs in memory. Document and resource deadlines are separate. No cookies or authentication are enabled. The native site probe includes the protocol and timing of a successfully loaded document.
+
+The [HTML forms walkthrough](Navigation.md) covers bounded POST requests to the same origin. Ordinary document GET redirects follow the policy below. POST requests never follow a redirect.
+
 Document loading lives in op_net so the engine does not care whether bytes came from
 a local file, a data URL, HTTP, cache, or eventually another source.
 
@@ -24,7 +34,7 @@ produce typed LoadError values rather than silently replacing bytes.
 ## HTTP and HTTPS
 
 op_net::http parses an initial HTTP URL subset and uses the system WinHTTP API for
-GET transport, proxy settings, certificate-validated TLS, HTTP framing and gzip /
+GET and URL-encoded POST transport, proxy settings, certificate-validated TLS, HTTP framing and gzip /
 deflate decompression. WinHTTP never parses HTML, lays out documents or executes
 scripts. The existing windows-sys package supplies bindings; the engine is original.
 
@@ -33,7 +43,7 @@ scripts. The existing windows-sys package supplies bindings; the engine is origi
   encoded, existing escapes retained, and fragments omitted from the GET target.
 - Credentials, whitespace/control characters, backslashes, malformed escapes and
   non-ASCII hostnames are rejected. Full WHATWG URL/IDNA processing is later.
-- At most five redirects are followed; HTTPS-to-HTTP redirects are disallowed. The
+- GET follows up to five redirects. HTTPS-to-HTTP redirects are disallowed. The
   final response URL is returned as LoadedDocument.address and shown in the UI.
 - Non-2xx statuses become typed errors. Only text/html is accepted (missing
   Content-Type defaults to text/html at this milestone).

@@ -17,12 +17,11 @@ when its observable behavior exists.
 
 The latest recorded results are listed by suite.
 
-- **WPT Static v1 exact**: 200 pinned reftests, **197/200 (98.50%)**.
-  A separate opt-in report applying only original WPT-authored
-  `meta[name=fuzzy]` tolerances gives **198/200 (99%)**.
-- **WPT Positioning v1**: 100 pinned position/layout reftests,
-  **53/100 (53.00%)**. Vertical writing, sticky, multicol and
-  complete positioning remain substantially incomplete.
+- **WPT Static v1** matched 194/200 references on 12 December 2026. A separate
+  run accepting upstream fuzzy tolerances matched 195/200. Three exact
+  failures involve flex margin trimming and three involve color.
+- **WPT Positioning v1** matched 39/100. Both WPT suites gave the same exact
+  counts before and after the form and disclosure changes.
 - **Test262 Parser v1** matched 2,000/2,000 syntax expectations including
   25 module inputs on 12 December 2026.
 - **Test262 Runtime v1 and v2** passed 91/91 and 289/289. All three samples

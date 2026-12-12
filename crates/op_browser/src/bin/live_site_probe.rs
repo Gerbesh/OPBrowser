@@ -180,6 +180,23 @@ fn run() -> Result<(), String> {
         }
     };
     report("load_ms", started.elapsed().as_millis());
+    if let Some(timing) = engine.active_response_timing() {
+        report("http_protocol", timing.protocol.label());
+        report(
+            "headers_ms",
+            timing
+                .headers_received
+                .saturating_duration_since(started)
+                .as_millis(),
+        );
+        report(
+            "body_ms",
+            timing
+                .body_finished
+                .saturating_duration_since(timing.headers_received)
+                .as_millis(),
+        );
+    }
     report("resolved_url", &page.address);
     report("mime_type", &page.mime_type);
     report("phase", "settling");

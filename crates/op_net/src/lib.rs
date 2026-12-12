@@ -4,6 +4,7 @@
 
 mod encoding;
 mod http;
+pub use http::same_origin;
 mod images;
 mod links;
 mod request_filter;
@@ -21,6 +22,9 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// Byte budget for application/x-www-form-urlencoded data after encoding.
+pub const MAX_FORM_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
@@ -42,8 +46,29 @@ pub struct LoadedDocument {
 /// Header availability is later than the arrival of the first wire byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpResponseTiming {
+    /// Negotiated version on the final response, independent of offered flags.
+    pub protocol: HttpProtocol,
     pub headers_received: Instant,
     pub body_finished: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpProtocol {
+    Unknown,
+    Http1,
+    Http2,
+    Http3,
+}
+
+impl HttpProtocol {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Http1 => "http/1.x",
+            Self::Http2 => "h2",
+            Self::Http3 => "h3",
+        }
+    }
 }
 
 /// Bounded basic HTTP response for the first fetch() implementation.
@@ -82,6 +107,7 @@ pub enum LoadError {
     UnsupportedContentType(String),
     UnsupportedCharset(String),
     DocumentTooLarge,
+    FormTooLarge,
     ImageTooLarge,
     StylesheetTooLarge,
     ScriptTooLarge,
@@ -120,6 +146,7 @@ impl fmt::Display for LoadError {
                 write!(formatter, "unsupported charset: {charset}")
             }
             Self::DocumentTooLarge => write!(formatter, "document exceeds the 2 MiB limit"),
+            Self::FormTooLarge => write!(formatter, "encoded form exceeds the 64 KiB limit"),
             Self::ImageTooLarge => write!(formatter, "image exceeds the byte budget"),
             Self::StylesheetTooLarge => write!(formatter, "stylesheet exceeds the byte budget"),
             Self::ScriptTooLarge => write!(formatter, "script exceeds the byte budget"),
@@ -272,6 +299,25 @@ impl NetworkContext {
                 redirected: false,
             })
         }
+    }
+
+    /// One explicit same-origin URL-encoded POST. Never forward a form on redirect.
+    pub fn submit_form(
+        &self,
+        document: &str,
+        source: &str,
+        body: &str,
+    ) -> Result<LoadedDocument, LoadError> {
+        if !same_origin(document, source) {
+            return Err(LoadError::Network(
+                "form requires the original HTTP origin".into(),
+            ));
+        }
+        if body.len() > MAX_FORM_BYTES {
+            return Err(LoadError::FormTooLarge);
+        }
+        self.enforce_filter(source, ResourceType::Document, Some(document))?;
+        http::load_document(source, Some(body.as_bytes()))
     }
 
     pub fn load_document(&self, source: &str) -> Result<LoadedDocument, LoadError> {
@@ -679,6 +725,49 @@ mod tests {
             !has_uri_scheme(r"C:\pages\test.html")
                 || looks_like_windows_path(r"C:\pages\test.html")
         );
+    }
+
+    #[test]
+    fn form_rejects_origin_changes_and_oversized_bodies_before_filter_or_io() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let page = format!("http://{}/page", listener.local_addr().unwrap());
+        let foreign = format!("http://{}/page", other.local_addr().unwrap());
+        let action = format!("http://{}/submit", listener.local_addr().unwrap());
+        let mut network = NetworkContext::default();
+        network
+            .request_filter_mut()
+            .import_adblock_rules("*submit*$document");
+        for source in [&foreign, &page.replace("http:", "https:")] {
+            assert!(matches!(
+                network.submit_form(source, &action, "a=b"),
+                Err(LoadError::Network(_))
+            ));
+        }
+        let oversized = "x".repeat(64 * 1024 - 1) + "é";
+        assert_eq!(
+            network.submit_form(&page, &action, &oversized),
+            Err(LoadError::FormTooLarge)
+        );
+        assert_eq!(network.request_filter().stats().checked, 0);
+        assert!(matches!(
+            network.submit_form(&page, &action, "a=b"),
+            Err(LoadError::BlockedRequest { url, .. }) if url == action
+        ));
+        assert_eq!(network.request_filter().stats().blocked, 1);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn protocol_labels_distinguish_negotiation_from_an_unknown_protocol() {
+        assert_eq!(HttpProtocol::Unknown.label(), "unknown");
+        assert_eq!(HttpProtocol::Http1.label(), "http/1.x");
+        assert_eq!(HttpProtocol::Http2.label(), "h2");
+        assert_eq!(HttpProtocol::Http3.label(), "h3");
     }
 
     #[test]

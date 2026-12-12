@@ -1,5 +1,17 @@
 # OPBrowser Code Slices
 
+## S165 - Open one disclosure in a named group
+
+A click or Enter on the first summary goes through the cancelable activation path. Opening a details element closes its named peers. Sync the open attributes and dispatch old/new states before the next layout. The renderer visits only the first summary of a closed details element. The [tests](../crates/op_engine/src/details.rs) cover direct text, nested elements, different parents and cancellation.
+
+## S164 - Submit a form to a server and paint its response
+
+Resolve explicit or implicit submission, dispatch click and submit and honor cancellation. Serialize the resulting controls in tree order. Check the target origin, encoding and limit. Prepare a page from the response, then update history with the URL only. [PHP smoke](../tools/php_smoke.py) verifies the place and note in the display list and a GET reload.
+
+## S163 - Observe HTTP negotiation on a loaded document
+
+Load a document on the matching deadline and protocol session. WinHTTP negotiates the available protocol. Query the actual response handle and carry protocol and timestamps through preparation to [live_site_probe](../crates/op_browser/src/bin/live_site_probe.rs). The example [http_protocol](../crates/op_net/examples/http_protocol.rs) requests the same address twice.
+
 ## S162 - Bind a call and reuse a tail position
 
 The compiler emits deferred parameter initialization before hoisting the body. A call receives its own environment, uninitialized later parameters and constructor target. A safe recursive return reuses its frame while continuing to charge instructions. [Regression tests](../crates/op_js/tests/compatibility.rs) cover 100,000 calls, captured parameters and runaway recursion.

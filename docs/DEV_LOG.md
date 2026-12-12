@@ -4278,3 +4278,10 @@ This file is append-only project history.
 - Preserved every path and its order. Counts with the expanded probes rose from 1665 to 2000 parse matches and from 227 to 289 runtime-v2 matches. Runtime-v1 retained 91. No entries were skipped.
 
 - The isolated JavaScript commit passed formatting, strict workspace Clippy, 1,432 workspace tests, startup and the code graph checks. The expanded compatibility script was verified locally.
+
+## 12 December 2026 - Form navigation, disclosure and negotiated HTTP transport
+
+- Implemented trusted form submission, submitter overrides, cancelable handlers and current-window GET and POST. Applied the request filter and a shared 64 KiB form limit. Kept POST data out of history and disabled replay on redirect. Added the PHP example, native display-list verifier and loopback driver.
+- Added first-summary activation, named disclosure groups, hidden collapsed content and native toggle states. Recorded S163 through S165 and the new architecture and walkthroughs.
+- Reused WinHTTP sessions by deadline and protocol preference. A worker-local handle destructor stalled process exit in an early experiment. Immutable process sessions avoid closing handles during thread teardown. The shorter QUIC handshake and short-lived TCP hints reduced repeated delay on the public retest. Document metrics come from the completed response.
+- Passed formatting, strict Clippy, 1,448 tests, startup, PHP, all three JavaScript selections and the Release departures smoke. Local median navigation was 57 ms versus 23 ms. Exact WPT counts matched the JS-only build. The [public site report](REAL_WEB_BASELINE.md) records remaining failures. Screenshots, external checkouts, PHP binaries and response data remain local.

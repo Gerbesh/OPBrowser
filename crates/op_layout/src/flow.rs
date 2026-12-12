@@ -1714,7 +1714,7 @@ impl<'a> Context<'a, '_> {
                     );
                     self.collect_children(
                         id,
-                        self.document.children(id),
+                        self.document.rendered_children(id),
                         href,
                         style,
                         (content_x, content_width),
@@ -2613,7 +2613,7 @@ impl<'a> Context<'a, '_> {
             height: height.definite,
             column_align: (column && !wrap && !intrinsic).then_some(style.align_items),
         };
-        let children = self.document.children(id).to_vec();
+        let children = self.document.rendered_children(id).to_vec();
         let mut pending = Vec::new();
         let mut children_out = Vec::new();
         let mut positioned = Vec::new();
@@ -6189,7 +6189,7 @@ impl<'a> Context<'a, '_> {
                     );
                     self.collect_children(
                         id,
-                        &node.children,
+                        self.document.rendered_children(id),
                         href,
                         current,
                         (containing_x, containing_width),

@@ -307,7 +307,7 @@ impl<'a> Context<'a, '_> {
     fn inline_image_widths(&self, parent: NodeId, inherited: Style) -> Option<(i32, i32)> {
         let mut widest = 0;
         let mut total = 0i32;
-        for &id in self.document.children(parent) {
+        for &id in self.document.rendered_children(parent) {
             let Some(element) = self.document.element(id) else {
                 continue;
             };
