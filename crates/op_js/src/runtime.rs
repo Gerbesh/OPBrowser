@@ -15,6 +15,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+mod bigint;
+mod dynamic;
+mod json_methods;
 pub(crate) mod modules;
 
 const DEFAULT_INSTRUCTION_BUDGET: usize = 1_000_000;
@@ -38,7 +41,22 @@ const MAX_HTTP_HEADER_BYTES: usize = 8192;
 
 #[cfg(test)]
 mod browser_api_tests;
+mod buffers;
+mod classes;
+mod collections;
+mod fragment;
+mod generator;
+mod inert;
+mod lists;
 mod mouse;
+mod node;
+mod observer;
+mod pattern;
+mod proxy;
+mod selectors;
+mod standard;
+mod url;
+mod walker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EnvironmentId(usize);
@@ -80,7 +98,7 @@ struct Binding {
 struct Environment {
     parent: Option<EnvironmentId>,
     kind: EnvironmentKind,
-    module_code: bool,
+    strict: bool,
     bindings: HashMap<String, Binding>,
     alive: bool,
     generation: usize,
@@ -88,14 +106,26 @@ struct Environment {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ObjectKind {
+    Generator,
+    Proxy(Option<(ObjectId, ObjectId)>),
+    Revoker(Option<ObjectId>),
     Ordinary,
+    ArrayBuffer,
+    TypedArray,
+    Url,
+    Arguments,
+    ModuleNamespace(EnvironmentId),
     AccessorDescriptor,
     Array,
     RegExp,
     Date,
     Function,
     DomElement(usize),
-    DomText(usize),
+    DomCharacterData(usize),
+    DomFragment(usize),
+    DomImplementation,
+    InertNode,
+    DomTreeWalker(bool),
     DomClassList(usize),
     DomNodeList(usize),
     DomHtmlCollection(usize),
@@ -135,10 +165,20 @@ enum MathBuiltin {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinFunction {
+    Generator(generator::Op),
+    Proxy(proxy::Op),
+    Standard(standard::Standard),
+    Collection(collections::Op),
+    Url(url::Op),
+    Buffer(buffers::Op),
+    Observer(observer::Method),
+    Walker(walker::Method),
     Error,
     TypeError,
     ReferenceError,
     SyntaxError,
+    RangeError,
+    BigInt,
     StringCharAt,
     StringIndexOf,
     StringIncludes,
@@ -167,6 +207,9 @@ enum BuiltinFunction {
     ArrayPop,
     ArrayShift,
     ArrayUnshift,
+    Eval,
+    FunctionConstructor,
+    FunctionPrototype,
     FunctionCall,
     FunctionApply,
     FunctionBind,
@@ -182,6 +225,7 @@ enum BuiltinFunction {
     DomCreateElementNS,
     ImageConstructor,
     DomCreateTextNode,
+    DomCreateComment,
     DomAppendChild,
     DomAppend,
     DomInsertBefore,
@@ -205,6 +249,14 @@ enum BuiltinFunction {
     CanvasClearRect,
     DomEventConstructor,
     DomElementConstructor,
+    DomNodeConstructor,
+    DomTextConstructor,
+    DomCommentConstructor,
+    DomFragmentConstructor,
+    DomCreateFragment,
+    DomCreateHtmlDocument,
+    DomGetRootNode,
+    DomCharacterData(node::CharacterMethod),
     DomCustomEventConstructor,
     DomMouseEventConstructor,
     DomCreateEvent,
@@ -253,6 +305,8 @@ enum BuiltinFunction {
     ObjectConstructor,
     ObjectCreate,
     ObjectGetOwnPropertyDescriptor,
+    ObjectHasOwn,
+    ObjectHasOwnProperty,
     ObjectDefineProperty,
     ArrayConstructor,
     BooleanConstructor,
@@ -269,7 +323,10 @@ enum BuiltinFunction {
     DateToISOString,
     DateToUTCString,
     DateUtcField(usize),
-    DateSetMilliseconds,
+    DateWeekday,
+    DateTimezoneOffset,
+    DateSetTime,
+    DateSetField(usize),
     PerformanceNow,
     Console(usize),
     ArrayIsArray,
@@ -279,12 +336,16 @@ enum BuiltinFunction {
     ObjectIs,
     ObjectPrototypeValueOf,
     ObjectPrototypeToString,
-    BoxedPrimitiveValueOf,
-    BoxedPrimitiveToString,
+    BoxedPrimitiveValueOf(&'static str),
+    BoxedPrimitiveToString(&'static str),
 }
 
 #[derive(Debug, Clone)]
 enum FunctionImplementation {
+    Class {
+        template: Arc<crate::bytecode::classes::ClassTemplate>,
+        closure: EnvironmentId,
+    },
     User {
         template: Arc<FunctionTemplate>,
         closure: EnvironmentId,
@@ -327,6 +388,7 @@ impl Default for PropertyAttributes {
 
 #[derive(Debug, Clone)]
 struct JsObject {
+    extensible: bool,
     properties: HashMap<String, JsValue>,
     // Sparse metadata: normal properties carry no extra allocation.
     #[allow(clippy::box_collection)]
@@ -542,6 +604,10 @@ pub enum DomOperation {
         node: usize,
         text: String,
     },
+    CreateComment {
+        node: usize,
+        data: String,
+    },
     AppendChild {
         parent: usize,
         child: usize,
@@ -697,12 +763,15 @@ pub struct JsGcTelemetry {
 #[derive(Debug, Clone, Copy)]
 enum TraceWork {
     Object(ObjectId),
+    Symbol(u64),
     Environment(EnvironmentId),
 }
 
 fn trace_js_value(work: &mut Vec<TraceWork>, value: &JsValue) {
-    if let JsValue::Object(id) = value {
-        work.push(TraceWork::Object(*id));
+    match value {
+        JsValue::Object(id) => work.push(TraceWork::Object(*id)),
+        JsValue::Symbol(symbol) => work.push(TraceWork::Symbol(symbol.id)),
+        _ => {}
     }
 }
 
@@ -760,7 +829,10 @@ pub struct JsRuntime {
     gc_pauses_over_50ms: usize,
     gc_pause_histogram: JsGcPauseHistogram,
     global_env: EnvironmentId,
+    key_order: HashMap<ObjectId, HashMap<String, usize>>,
+    key_serial: usize,
     modules: HashMap<EnvironmentId, modules::ModuleBindings>,
+    imports: modules::ImportQueue,
     object_prototype: ObjectId,
     function_prototype: ObjectId,
     event_target_prototype: ObjectId,
@@ -769,6 +841,7 @@ pub struct JsRuntime {
     type_error_prototype: ObjectId,
     reference_error_prototype: ObjectId,
     syntax_error_prototype: ObjectId,
+    range_error_prototype: ObjectId,
     global_object: ObjectId,
     performance_origin: Instant,
     performance_time_origin_ms: f64,
@@ -779,6 +852,7 @@ pub struct JsRuntime {
     environment_budget: usize,
     call_depth_budget: usize,
     active_execution_depth: Arc<AtomicUsize>,
+    active_json_depth: usize,
     dom_ids: HashMap<String, usize>,
     dom_text: HashMap<usize, String>,
     dom_mutations: Vec<DomTextMutation>,
@@ -806,6 +880,7 @@ pub struct JsRuntime {
     scroll_dirty: bool,
     dom_children: HashMap<usize, Vec<usize>>,
     dom_text_nodes: std::collections::HashSet<usize>,
+    dom_comment_nodes: std::collections::HashSet<usize>,
     dom_tags: HashMap<usize, String>,
     dom_namespaces: HashMap<usize, Option<String>>,
     dom_attached: std::collections::HashSet<usize>,
@@ -834,12 +909,20 @@ pub struct JsRuntime {
     timers: Vec<PendingTimer>,
     next_timer_id: u32,
     microtasks: VecDeque<JsValue>,
+    observers: Vec<observer::Observer>,
+    inert: inert::State,
     microtasks_scheduled: u32,
     text_requests: VecDeque<TextRequest>,
     text_callbacks: HashMap<u32, JsValue>,
     text_request_signals: HashMap<u32, ObjectId>,
     header_values: HashMap<ObjectId, HashMap<String, String>>,
+    template_sites: HashMap<usize, (Arc<crate::TemplateStrings>, ObjectId)>,
     boxed_values: HashMap<ObjectId, JsValue>,
+    url_params: HashMap<ObjectId, url::Params>,
+    buffers: buffers::State,
+    generators: HashMap<ObjectId, Option<generator::State>>,
+    async_generator_factory: JsValue,
+    collections: collections::State,
     symbol_registry: HashMap<String, JsValue>,
     next_symbol_id: u64,
     next_text_request_id: u32,
@@ -863,8 +946,10 @@ impl Default for JsRuntime {
         let syntax_error_prototype = ObjectId(6);
         let event_target_prototype = ObjectId(7);
         let function_prototype = ObjectId(8);
+        let range_error_prototype = ObjectId(9);
 
         let ordinary = |prototype, properties| JsObject {
+            extensible: true,
             properties,
             attributes: None,
             symbol_properties: None,
@@ -903,13 +988,20 @@ impl Default for JsRuntime {
             ),
             ordinary(Some(object_prototype), HashMap::new()),
             ordinary(Some(object_prototype), HashMap::new()),
+            ordinary(
+                Some(error_prototype),
+                HashMap::from([
+                    ("name".into(), JsValue::String("RangeError".into())),
+                    ("message".into(), JsValue::String(String::new())),
+                ]),
+            ),
         ];
 
         let global_env = EnvironmentId(0);
         let environments = vec![Environment {
             parent: None,
             kind: EnvironmentKind::Global,
-            module_code: false,
+            strict: false,
             bindings: HashMap::new(),
             alive: true,
             generation: 0,
@@ -932,7 +1024,10 @@ impl Default for JsRuntime {
             gc_pauses_over_50ms: 0,
             gc_pause_histogram: JsGcPauseHistogram::default(),
             global_env,
+            key_order: HashMap::new(),
+            key_serial: 0,
             modules: HashMap::new(),
+            imports: Default::default(),
             object_prototype,
             function_prototype,
             event_target_prototype,
@@ -941,6 +1036,7 @@ impl Default for JsRuntime {
             type_error_prototype,
             reference_error_prototype,
             syntax_error_prototype,
+            range_error_prototype,
             global_object,
             performance_origin,
             performance_time_origin_ms,
@@ -951,6 +1047,7 @@ impl Default for JsRuntime {
             environment_budget: DEFAULT_ENVIRONMENT_BUDGET,
             call_depth_budget: DEFAULT_CALL_DEPTH_BUDGET,
             active_execution_depth: Arc::new(AtomicUsize::new(0)),
+            active_json_depth: 0,
             dom_ids: HashMap::new(),
             dom_text: HashMap::new(),
             dom_mutations: Vec::new(),
@@ -977,6 +1074,7 @@ impl Default for JsRuntime {
             scroll_dirty: false,
             dom_children: HashMap::new(),
             dom_text_nodes: std::collections::HashSet::new(),
+            dom_comment_nodes: std::collections::HashSet::new(),
             dom_tags: HashMap::new(),
             dom_namespaces: HashMap::new(),
             dom_attached: std::collections::HashSet::new(),
@@ -1005,12 +1103,20 @@ impl Default for JsRuntime {
             timers: Vec::new(),
             next_timer_id: 1,
             microtasks: VecDeque::new(),
+            observers: Vec::new(),
+            inert: inert::State::default(),
             microtasks_scheduled: 0,
             text_requests: VecDeque::new(),
             text_callbacks: HashMap::new(),
             text_request_signals: HashMap::new(),
             header_values: HashMap::new(),
+            template_sites: HashMap::new(),
             boxed_values: HashMap::new(),
+            url_params: HashMap::new(),
+            buffers: buffers::State::default(),
+            generators: HashMap::new(),
+            async_generator_factory: JsValue::Undefined,
+            collections: collections::State::default(),
             symbol_registry: HashMap::new(),
             next_symbol_id: 16,
             next_text_request_id: 1,
@@ -1148,39 +1254,21 @@ impl Default for JsRuntime {
                 ("removeEventListener".into(), JsValue::Object(target_remove)),
                 ("dispatchEvent".into(), JsValue::Object(target_dispatch)),
             ]);
-        runtime
-            .object_mut(global_object)
-            .expect("global Window object is valid")
-            .prototype = Some(event_target_prototype);
         runtime.install_global_binding(
             "EventTarget",
             JsValue::Object(target_constructor),
             false,
             VariableKind::Const,
         );
-        // Element is an interface constructor: scripts may examine and extend
-        // its prototype, but creating a native DOM Element requires document.
-        let element_ctor = runtime
-            .allocate_lifecycle_method("Element", BuiltinFunction::DomElementConstructor)
-            .expect("Element constructor fits initial VM budget");
-        let element_prototype = runtime
-            .allocate_object(
-                ObjectKind::Ordinary,
-                Some(event_target_prototype),
-                HashMap::from([("constructor".into(), JsValue::Object(element_ctor))]),
-            )
-            .expect("Element.prototype fits VM budget");
         runtime
-            .object_mut(element_ctor)
-            .expect("Element constructor exists")
-            .properties
-            .insert("prototype".into(), JsValue::Object(element_prototype));
-        runtime.install_global_binding(
-            "Element",
-            JsValue::Object(element_ctor),
-            false,
-            VariableKind::Const,
-        );
+            .install_node_interfaces()
+            .expect("DOM node interfaces fit the initial VM budget");
+        runtime
+            .install_observer()
+            .expect("MutationObserver fits the initial VM budget");
+        runtime
+            .install_tree_walker()
+            .expect("TreeWalker fits the initial VM budget");
         let custom_event_ctor = runtime
             .allocate_lifecycle_method("CustomEvent", BuiltinFunction::DomCustomEventConstructor)
             .expect("CustomEvent constructor fits VM budget");
@@ -1219,6 +1307,13 @@ impl Default for JsRuntime {
                 syntax_error_prototype,
             )
             .expect("built-in SyntaxError constructor must fit VM budgets");
+        runtime
+            .install_error_constructor(
+                "RangeError",
+                BuiltinFunction::RangeError,
+                range_error_prototype,
+            )
+            .expect("built-in RangeError constructor must fit VM budgets");
         let abort_ctor = runtime
             .allocate_lifecycle_method(
                 "AbortController",
@@ -1283,6 +1378,11 @@ impl Default for JsRuntime {
         runtime
             .install_standard_primitives()
             .expect("standard primitive builtins must fit initial VM budgets");
+        runtime.install_library().expect("bounded standard library");
+        runtime.install_proxy().expect("proxy constructor");
+        runtime
+            .install_dynamic_builtins()
+            .expect("dynamic builtins must fit initial VM budgets");
         // Keep console output in a bounded page-local diagnostic queue.
         // Web content is not printed to the application process or the network.
         let mut console_methods = HashMap::new();
@@ -1319,11 +1419,24 @@ impl Default for JsRuntime {
             VariableKind::Const,
         );
         runtime
+            .install_collections()
+            .expect("native collections fit the initial VM budget");
+        runtime
+            .install_urls()
+            .expect("URL methods fit the initial VM budget");
+        runtime
+            .install_buffers()
+            .expect("buffer methods fit the initial VM budget");
+        runtime
             .install_json_methods()
             .expect("built-in JSON methods must fit runtime budgets");
         runtime
             .eval_script(include_str!("async_promise.js"))
             .expect("bundled Promise bootstrap must compile and run");
+        runtime.async_generator_factory = runtime
+            .eval_script(include_str!("async_generator.js"))
+            .expect("async generator wrapper");
+        runtime.imports.factory=Some(runtime.eval_script("(function(P){return function(){let pair={};pair.promise=new P(function(resolve,reject){pair.resolve=resolve;pair.reject=reject});return pair}})(Promise)").expect("module promise capability"));
 
         runtime
     }
@@ -1508,6 +1621,7 @@ impl JsRuntime {
         self.canvas_dirty = false;
         self.dom_children.clear();
         self.dom_text_nodes.clear();
+        self.dom_comment_nodes.clear();
         self.dom_tags.clear();
         self.dom_namespaces.clear();
         self.dom_attached.clear();
@@ -1535,6 +1649,7 @@ impl JsRuntime {
         self.timers.clear();
         self.next_timer_id = 1;
         self.microtasks.clear();
+        self.observers.clear();
         self.microtasks_scheduled = 0;
         self.text_requests.clear();
         self.text_callbacks.clear();
@@ -1597,8 +1712,13 @@ impl JsRuntime {
             .allocate_lifecycle_method("dispatchEvent", BuiltinFunction::LifecycleDispatchEvent)?;
         let document = self.allocate_object(
             ObjectKind::Ordinary,
-            Some(self.event_target_prototype),
+            Some(self.node_interface_prototype("Document")?),
             HashMap::from([
+                ("nodeType".into(), JsValue::Number(9.0)),
+                ("nodeName".into(), JsValue::String("#document".into())),
+                ("ownerDocument".into(), JsValue::Null),
+                ("parentNode".into(), JsValue::Null),
+                ("isConnected".into(), JsValue::Boolean(true)),
                 ("getElementById".into(), JsValue::Object(function)),
                 ("getElementsByTagName".into(), JsValue::Object(get_by_tag)),
                 ("querySelector".into(), JsValue::Object(query)),
@@ -1623,6 +1743,7 @@ impl JsRuntime {
             ]),
         )?;
         self.dom_document = Some(document);
+        self.install_document_implementation(document)?;
         // Share one original Location object between window and document.
         // Navigation setters reject until the host can perform real navigation.
         let location = self.allocate_object(
@@ -1889,13 +2010,35 @@ impl JsRuntime {
             ("getUTCMinutes", BuiltinFunction::DateUtcField(4), 0.0),
             ("getUTCSeconds", BuiltinFunction::DateUtcField(5), 0.0),
             ("getUTCMilliseconds", BuiltinFunction::DateUtcField(6), 0.0),
+            ("getFullYear", BuiltinFunction::DateUtcField(0), 0.0),
+            ("getMonth", BuiltinFunction::DateUtcField(1), 0.0),
+            ("getDate", BuiltinFunction::DateUtcField(2), 0.0),
+            ("getHours", BuiltinFunction::DateUtcField(3), 0.0),
+            ("getMinutes", BuiltinFunction::DateUtcField(4), 0.0),
+            ("getSeconds", BuiltinFunction::DateUtcField(5), 0.0),
             ("getMilliseconds", BuiltinFunction::DateUtcField(6), 0.0),
-            ("setMilliseconds", BuiltinFunction::DateSetMilliseconds, 1.0),
+            ("getDay", BuiltinFunction::DateWeekday, 0.0),
+            ("getUTCDay", BuiltinFunction::DateWeekday, 0.0),
             (
-                "setUTCMilliseconds",
-                BuiltinFunction::DateSetMilliseconds,
-                1.0,
+                "getTimezoneOffset",
+                BuiltinFunction::DateTimezoneOffset,
+                0.0,
             ),
+            ("setTime", BuiltinFunction::DateSetTime, 1.0),
+            ("setFullYear", BuiltinFunction::DateSetField(0), 3.0),
+            ("setUTCFullYear", BuiltinFunction::DateSetField(0), 3.0),
+            ("setMonth", BuiltinFunction::DateSetField(1), 2.0),
+            ("setUTCMonth", BuiltinFunction::DateSetField(1), 2.0),
+            ("setDate", BuiltinFunction::DateSetField(2), 1.0),
+            ("setUTCDate", BuiltinFunction::DateSetField(2), 1.0),
+            ("setHours", BuiltinFunction::DateSetField(3), 4.0),
+            ("setUTCHours", BuiltinFunction::DateSetField(3), 4.0),
+            ("setMinutes", BuiltinFunction::DateSetField(4), 3.0),
+            ("setUTCMinutes", BuiltinFunction::DateSetField(4), 3.0),
+            ("setSeconds", BuiltinFunction::DateSetField(5), 2.0),
+            ("setUTCSeconds", BuiltinFunction::DateSetField(5), 2.0),
+            ("setMilliseconds", BuiltinFunction::DateSetField(6), 1.0),
+            ("setUTCMilliseconds", BuiltinFunction::DateSetField(6), 1.0),
         ] {
             let method = self.allocate_lifecycle_method(name, builtin)?;
             self.object_mut(method)?
@@ -1978,10 +2121,24 @@ impl JsRuntime {
             self.allocate_lifecycle_method("valueOf", BuiltinFunction::ObjectPrototypeValueOf)?;
         let to_string =
             self.allocate_lifecycle_method("toString", BuiltinFunction::ObjectPrototypeToString)?;
+        let has_own = self
+            .allocate_lifecycle_method("hasOwnProperty", BuiltinFunction::ObjectHasOwnProperty)?;
+        self.object_mut(has_own)?
+            .properties
+            .insert("length".into(), JsValue::Number(1.0));
         self.object_mut(self.object_prototype)?.properties.extend([
+            ("hasOwnProperty".into(), JsValue::Object(has_own)),
             ("valueOf".into(), JsValue::Object(value_of)),
             ("toString".into(), JsValue::Object(to_string)),
         ]);
+        self.set_property_attributes(
+            self.object_prototype,
+            PropertyKey::Name("hasOwnProperty".into()),
+            PropertyAttributes {
+                enumerable: false,
+                ..Default::default()
+            },
+        )?;
         for (name, builtin, length) in [
             ("includes", BuiltinFunction::ArrayIncludes, 1.0),
             ("indexOf", BuiltinFunction::ArrayIndexOf, 1.0),
@@ -2010,6 +2167,7 @@ impl JsRuntime {
             ("Array", BuiltinFunction::ArrayConstructor),
             ("Boolean", BuiltinFunction::BooleanConstructor),
             ("Number", BuiltinFunction::NumberConstructor),
+            ("BigInt", BuiltinFunction::BigInt),
             ("String", BuiltinFunction::StringConstructor),
             ("isNaN", BuiltinFunction::IsNaN),
             ("isFinite", BuiltinFunction::IsFinite),
@@ -2028,12 +2186,14 @@ impl JsRuntime {
                 self.object_mut(id)?
                     .properties
                     .insert("prototype".into(), JsValue::Object(prototype));
-            } else if matches!(name, "Boolean" | "Number" | "String") {
-                let primitive_value = self
-                    .allocate_lifecycle_method("valueOf", BuiltinFunction::BoxedPrimitiveValueOf)?;
+            } else if matches!(name, "Boolean" | "Number" | "String" | "BigInt") {
+                let primitive_value = self.allocate_lifecycle_method(
+                    "valueOf",
+                    BuiltinFunction::BoxedPrimitiveValueOf(name),
+                )?;
                 let primitive_string = self.allocate_lifecycle_method(
                     "toString",
-                    BuiltinFunction::BoxedPrimitiveToString,
+                    BuiltinFunction::BoxedPrimitiveToString(name),
                 )?;
                 let proto = self.allocate_object(
                     ObjectKind::Ordinary,
@@ -2047,13 +2207,15 @@ impl JsRuntime {
                 self.object_mut(id)?
                     .properties
                     .insert("prototype".into(), JsValue::Object(proto));
-                let intrinsic = match name {
-                    "String" => JsValue::String(String::new()),
-                    "Number" => JsValue::Number(0.0),
-                    "Boolean" => JsValue::Boolean(false),
-                    _ => unreachable!("primitive constructor"),
-                };
-                self.boxed_values.insert(proto, intrinsic);
+                if name != "BigInt" {
+                    let intrinsic = match name {
+                        "String" => JsValue::String(String::new()),
+                        "Number" => JsValue::Number(0.0),
+                        "Boolean" => JsValue::Boolean(false),
+                        _ => unreachable!("primitive constructor"),
+                    };
+                    self.boxed_values.insert(proto, intrinsic);
+                }
                 if name == "String" {
                     let char_at =
                         self.allocate_lifecycle_method("charAt", BuiltinFunction::StringCharAt)?;
@@ -2115,6 +2277,7 @@ impl JsRuntime {
             ("Number", "isNaN", BuiltinFunction::NumberIsNaN, 1.0),
             ("Number", "isFinite", BuiltinFunction::NumberIsFinite, 1.0),
             ("Object", "is", BuiltinFunction::ObjectIs, 2.0),
+            ("Object", "hasOwn", BuiltinFunction::ObjectHasOwn, 2.0),
             (
                 "Object",
                 "defineProperty",
@@ -2286,7 +2449,7 @@ impl JsRuntime {
     fn allocate_regexp_object(&mut self, pattern: &str, flags: &str) -> Result<ObjectId, JsError> {
         let mut seen = std::collections::HashSet::new();
         for flag in flags.chars() {
-            if !matches!(flag, 'g' | 'i' | 'm' | 's' | 'u') || !seen.insert(flag) {
+            if !matches!(flag, 'g' | 'i' | 'm' | 's' | 'u' | 'y') || !seen.insert(flag) {
                 return Err(JsError::syntax(0, "invalid regular expression flags"));
             }
         }
@@ -2308,7 +2471,14 @@ impl JsRuntime {
             Some(prototype),
             HashMap::from([
                 ("source".into(), JsValue::String(source.into())),
-                ("flags".into(), JsValue::String(flags.into())),
+                (
+                    "flags".into(),
+                    JsValue::String("gimsuy".chars().filter(|c| flags.contains(*c)).collect()),
+                ),
+                ("sticky".into(), JsValue::Boolean(flags.contains('y'))),
+                ("multiline".into(), JsValue::Boolean(flags.contains('m'))),
+                ("dotAll".into(), JsValue::Boolean(flags.contains('s'))),
+                ("unicode".into(), JsValue::Boolean(flags.contains('u'))),
                 ("global".into(), JsValue::Boolean(flags.contains('g'))),
                 ("ignoreCase".into(), JsValue::Boolean(flags.contains('i'))),
                 ("lastIndex".into(), JsValue::Number(0.0)),
@@ -2343,13 +2513,22 @@ impl JsRuntime {
         steps: &mut usize,
         call_depth: usize,
     ) -> Result<CallOutcome, JsError> {
+        self.coerce_with_methods(value, ["valueOf", "toString"], steps, call_depth)
+    }
+
+    fn coerce_with_methods(
+        &mut self,
+        value: JsValue,
+        methods: [&str; 2],
+        steps: &mut usize,
+        call_depth: usize,
+    ) -> Result<CallOutcome, JsError> {
         let JsValue::Object(id) = value.clone() else {
             return Ok(CallOutcome::Value(value));
         };
-        // Ordinary ToPrimitive with default hint. Date's preferred hint is
-        // not supported yet. Call user functions with the actual receiver;
+        // Call user functions with the actual receiver;
         // throwing valueOf/toString must propagate to try/catch unchanged.
-        for method in ["valueOf", "toString"] {
+        for method in methods {
             let candidate = self.get_object_property(id, method)?;
             let JsValue::Object(method_id) = candidate.clone() else {
                 continue;
@@ -2376,7 +2555,8 @@ impl JsRuntime {
             JsValue::Null => "object",
             JsValue::Boolean(_) => "boolean",
             JsValue::Number(_) => "number",
-            JsValue::String(_) => "string",
+            JsValue::BigInt(_) => "bigint",
+            JsValue::String(_) | JsValue::Utf16(_) => "string",
             JsValue::Symbol(_) => "symbol",
             JsValue::Object(id) if self.object(*id)?.function.is_some() => "function",
             JsValue::Object(_) => "object",
@@ -2387,6 +2567,11 @@ impl JsRuntime {
     /// Bounded HasProperty for the initial original JS in operator.
     /// Includes original DOM live accessors not stored as own properties.
     fn has_property(&self, start: ObjectId, key: &str) -> Result<bool, JsError> {
+        if self.object(start)?.kind == ObjectKind::TypedArray
+            && let Some(i) = buffers::element(key)
+        {
+            return Ok(!matches!(self.buffers.get(start, i), JsValue::Undefined));
+        }
         let mut current = Some(start);
         let mut remaining = self.heap.len().saturating_add(1);
         while let Some(id) = current {
@@ -2424,7 +2609,7 @@ impl JsRuntime {
                 {
                     return Ok(true);
                 }
-                ObjectKind::DomText(_)
+                ObjectKind::DomCharacterData(_)
                     if matches!(
                         key,
                         "parentNode"
@@ -2518,6 +2703,9 @@ impl JsRuntime {
             let JsValue::Object(rhs) = right else {
                 return Err(JsError::type_error("right operand of in must be an object"));
             };
+            if matches!(self.object(rhs)?.kind, ObjectKind::Proxy(_)) {
+                return self.proxy_op(rhs, "has", &[left], steps, call_depth);
+            }
             // Symbol keys are stored separately, not converted to string names.
             let exists = if let JsValue::Symbol(symbol) = &left {
                 self.has_symbol_property(rhs, symbol)?
@@ -2537,14 +2725,27 @@ impl JsRuntime {
                     "instanceof right operand is not callable",
                 ));
             }
-            let prototype = self.get_object_property(function_id, "prototype")?;
+            let JsValue::Object(object) = left else {
+                return Ok(CallOutcome::Value(JsValue::Boolean(false)));
+            };
+            let prototype = match self.accessor_at(function_id, "prototype", "get")? {
+                Some(Some(getter)) => match self.call_value(
+                    getter,
+                    JsValue::Object(function_id),
+                    Vec::new(),
+                    steps,
+                    call_depth + 1,
+                )? {
+                    CallOutcome::Value(value) => value,
+                    CallOutcome::Thrown(value) => return Ok(CallOutcome::Thrown(value)),
+                },
+                Some(None) => JsValue::Undefined,
+                None => self.get_object_property(function_id, "prototype")?,
+            };
             let JsValue::Object(prototype) = prototype else {
                 return Err(JsError::type_error(
                     "instanceof constructor has invalid prototype",
                 ));
-            };
-            let JsValue::Object(object) = left else {
-                return Ok(CallOutcome::Value(JsValue::Boolean(false)));
             };
             let parent = self.object(object)?.prototype;
             let matches = if let Some(parent) = parent {
@@ -2581,8 +2782,17 @@ impl JsRuntime {
             }
             _ => (needs_left, needs_right),
         };
+        let convert = |vm: &mut Self, value: JsValue, steps: &mut usize| {
+            if matches!(op, BinaryOp::Add | BinaryOp::Equal | BinaryOp::NotEqual)
+                && matches!(value,JsValue::Object(id) if vm.object(id)?.kind==ObjectKind::Date)
+            {
+                vm.coerce_with_methods(value, ["toString", "valueOf"], steps, call_depth)
+            } else {
+                vm.coerce_to_primitive(value, steps, call_depth)
+            }
+        };
         let left = if coerce.0 {
-            match self.coerce_to_primitive(left, steps, call_depth)? {
+            match convert(self, left, steps)? {
                 CallOutcome::Value(v) => v,
                 CallOutcome::Thrown(v) => return Ok(CallOutcome::Thrown(v)),
             }
@@ -2590,14 +2800,81 @@ impl JsRuntime {
             left
         };
         let right = if coerce.1 {
-            match self.coerce_to_primitive(right, steps, call_depth)? {
+            match convert(self, right, steps)? {
                 CallOutcome::Value(v) => v,
                 CallOutcome::Thrown(v) => return Ok(CallOutcome::Thrown(v)),
             }
         } else {
             right
         };
+        if matches!(left, JsValue::BigInt(_)) || matches!(right, JsValue::BigInt(_)) {
+            return self.bigint_binary(op, left, right);
+        }
         Ok(CallOutcome::Value(apply_binary(op, left, right)))
+    }
+
+    fn iterable_snapshot(&mut self, iterable: &JsValue) -> Result<Vec<JsValue>, JsError> {
+        if let JsValue::Object(id) = iterable
+            && self.object(*id)?.kind == ObjectKind::TypedArray
+        {
+            return self.buffers.values(*id);
+        }
+        if let JsValue::Object(id) = iterable
+            && self.url_params.contains_key(id)
+        {
+            return self.params_entries(*id);
+        }
+        Ok(match iterable {
+            JsValue::Utf16(units) => {
+                let mut values = Vec::new();
+                for item in char::decode_utf16(units.iter().copied()) {
+                    if values.len() == 4096 {
+                        return Err(JsError::execution_limit("for-of iteration budget exceeded"));
+                    }
+                    values.push(match item {
+                        Ok(c) => JsValue::String(c.to_string()),
+                        Err(e) => JsValue::Utf16(vec![e.unpaired_surrogate()]),
+                    });
+                }
+                values
+            }
+            JsValue::String(text) => {
+                let values = text
+                    .chars()
+                    .take(4097)
+                    .map(|character| JsValue::String(character.to_string()))
+                    .collect::<Vec<_>>();
+                if values.len() > 4096 {
+                    return Err(JsError::execution_limit("for-of iteration budget exceeded"));
+                }
+                values
+            }
+            JsValue::Object(id)
+                if matches!(
+                    self.object(*id)?.kind,
+                    ObjectKind::Array
+                        | ObjectKind::Arguments
+                        | ObjectKind::DomNodeList(_)
+                        | ObjectKind::DomHtmlCollection(_)
+                        | ObjectKind::DomTagCollection
+                        | ObjectKind::DomQueryNodeList
+                ) =>
+            {
+                let length = self.get_property(iterable, "length")?.to_number();
+                if !length.is_finite() || length < 0.0 || length > 4096.0 {
+                    return Err(JsError::execution_limit("for-of iteration budget exceeded"));
+                }
+                let mut values = Vec::with_capacity(length as usize);
+                for index in 0..(length as usize) {
+                    values.push(self.get_property(iterable, &index.to_string())?);
+                }
+                values
+            }
+            JsValue::Object(id) => self
+                .collection_values(*id)?
+                .ok_or_else(|| JsError::type_error("value is not iterable"))?,
+            _ => return Err(JsError::type_error("value is not iterable")),
+        })
     }
 
     fn array_length(&self, id: ObjectId) -> Result<usize, JsError> {
@@ -2704,7 +2981,7 @@ impl JsRuntime {
         value: crate::json::JsonValue,
         depth: usize,
     ) -> Result<JsValue, JsError> {
-        if depth > 64 {
+        if depth > crate::json::MAX_DEPTH {
             return Err(JsError::execution_limit("JSON nesting budget exceeded"));
         }
         use crate::json::JsonValue;
@@ -2724,96 +3001,21 @@ impl JsRuntime {
                 JsValue::Object(object)
             }
             JsonValue::Object(fields) => {
-                let mut props = HashMap::new();
+                let object = self.allocate_object(
+                    ObjectKind::Ordinary,
+                    Some(self.object_prototype),
+                    HashMap::new(),
+                )?;
                 for (key, entry) in fields {
                     // Always write JSON keys as own data properties, including
                     // "__proto__", never through JS's prototype setter.
-                    props.insert(key, self.json_to_value(entry, depth + 1)?);
+                    let value = self.json_to_value(entry, depth + 1)?;
+                    self.note_key(object, &key);
+                    self.object_mut(object)?.properties.insert(key, value);
                 }
-                let object =
-                    self.allocate_object(ObjectKind::Ordinary, Some(self.object_prototype), props)?;
                 JsValue::Object(object)
             }
         })
-    }
-
-    fn json_from_value(
-        &self,
-        value: &JsValue,
-        seen: &mut Vec<ObjectId>,
-        depth: usize,
-    ) -> Result<Option<String>, String> {
-        if depth > 64 {
-            return Err("JSON nesting budget exceeded".into());
-        }
-        let result = match value {
-            JsValue::Undefined | JsValue::Symbol(_) => return Ok(None),
-            JsValue::Null => "null".into(),
-            JsValue::Boolean(flag) => flag.to_string(),
-            JsValue::Number(number) if !number.is_finite() => "null".into(),
-            JsValue::Number(number) if *number == 0.0 => "0".into(),
-            JsValue::Number(number) => number.to_string(),
-            JsValue::String(text) => crate::json::quote(text),
-            JsValue::Object(id) => {
-                if seen.contains(id) {
-                    return Err("Converting circular structure to JSON".into());
-                }
-                let object = self.object(*id).map_err(|error| error.to_string())?;
-                if object.function.is_some() {
-                    return Ok(None);
-                }
-                seen.push(*id);
-                let mut items = Vec::new();
-                if object.kind == ObjectKind::Array {
-                    let length = match object.properties.get("length") {
-                        Some(JsValue::Number(n)) if n.is_finite() && *n >= 0.0 && *n <= 4096.0 => {
-                            *n as usize
-                        }
-                        _ => return Err("invalid JSON array length".into()),
-                    };
-                    for i in 0..length {
-                        let value = object
-                            .properties
-                            .get(&i.to_string())
-                            .unwrap_or(&JsValue::Undefined);
-                        let part = self.json_from_value(value, seen, depth + 1)?;
-                        items.push(part.unwrap_or_else(|| "null".into()));
-                    }
-                    seen.pop();
-                    format!("[{}]", items.join(","))
-                } else {
-                    // Deterministic key order for now. Insertion-order
-                    // enumeration and toJSON hooks need dedicated VM support.
-                    let mut keys: Vec<_> = object
-                        .properties
-                        .keys()
-                        .filter(|key| {
-                            object
-                                .attributes
-                                .as_ref()
-                                .and_then(|attributes| {
-                                    attributes.get(&PropertyKey::Name((*key).clone()))
-                                })
-                                .is_none_or(|flags| flags.enumerable)
-                        })
-                        .collect();
-                    keys.sort();
-                    for key in keys {
-                        let part =
-                            self.json_from_value(&object.properties[key], seen, depth + 1)?;
-                        if let Some(part) = part {
-                            items.push(format!("{}:{}", crate::json::quote(key), part));
-                        }
-                    }
-                    seen.pop();
-                    format!("{{{}}}", items.join(","))
-                }
-            }
-        };
-        if result.len() > 64 * 1024 {
-            return Err("JSON output exceeds 64 KiB".into());
-        }
-        Ok(Some(result))
     }
 
     fn header_name(value: &JsValue) -> Result<String, JsError> {
@@ -3071,6 +3273,10 @@ impl JsRuntime {
             let Some(callback) = self.microtasks.pop_front() else {
                 break;
             };
+            if let Some(success) = self.deliver_observer(&callback) {
+                failed += usize::from(!success);
+                continue;
+            }
             let mut steps = 0;
             match self.call_value(
                 callback,
@@ -3960,6 +4166,15 @@ impl JsRuntime {
         self.detach_dom_subtree(node)
     }
 
+    pub fn sync_dom_comment(&mut self, node: usize, parent: Option<usize>, value: String) {
+        self.dom_comment_nodes.insert(node);
+        self.dom_text.insert(node, value);
+        self.dom_attached.insert(node);
+        if let Some(parent) = parent {
+            self.dom_pending_parents.insert(node, parent);
+        }
+    }
+
     pub fn sync_dom_text_node(&mut self, node: usize, parent: Option<usize>, value: String) {
         self.dom_text_nodes.insert(node);
         self.dom_text.insert(node, value);
@@ -3982,7 +4197,7 @@ impl JsRuntime {
             self.dom_node_objects.insert(physical_node, object);
             self.heap[object.slot()].kind = match self.heap[object.slot()].kind {
                 ObjectKind::DomElement(_) => ObjectKind::DomElement(physical_node),
-                ObjectKind::DomText(_) => ObjectKind::DomText(physical_node),
+                ObjectKind::DomCharacterData(_) => ObjectKind::DomCharacterData(physical_node),
                 kind => kind,
             };
         }
@@ -4043,6 +4258,9 @@ impl JsRuntime {
         }
         if self.dom_text_nodes.remove(&virtual_node) {
             self.dom_text_nodes.insert(physical_node);
+        }
+        if self.dom_comment_nodes.remove(&virtual_node) {
+            self.dom_comment_nodes.insert(physical_node);
         }
         if attached {
             self.dom_attached.insert(physical_node);
@@ -4296,6 +4514,8 @@ impl JsRuntime {
             self.dom_namespaces
                 .retain(|node, _| !forgotten_nodes.contains(node));
             self.dom_text_nodes
+                .retain(|node| !forgotten_nodes.contains(node));
+            self.dom_comment_nodes
                 .retain(|node| !forgotten_nodes.contains(node));
             self.dom_attached
                 .retain(|node| !forgotten_nodes.contains(node));
@@ -4757,16 +4977,20 @@ impl JsRuntime {
         if let Some(&existing) = self.dom_node_objects.get(&node) {
             return Ok(existing);
         }
-        if self.dom_text_nodes.contains(&node) {
+        let comment = self.dom_comment_nodes.contains(&node);
+        if comment || self.dom_text_nodes.contains(&node) {
             let text = self.dom_text.get(&node).cloned().unwrap_or_default();
             let object = self.allocate_object(
-                ObjectKind::DomText(node),
-                Some(self.object_prototype),
+                ObjectKind::DomCharacterData(node),
+                Some(self.node_interface_prototype(if comment { "Comment" } else { "Text" })?),
                 HashMap::from([
                     ("data".into(), JsValue::String(text.clone())),
                     ("nodeValue".into(), JsValue::String(text.clone())),
                     ("textContent".into(), JsValue::String(text)),
-                    ("nodeType".into(), JsValue::Number(3.0)),
+                    (
+                        "nodeType".into(),
+                        JsValue::Number(if comment { 8.0 } else { 3.0 }),
+                    ),
                 ]),
             )?;
             self.dom_node_objects.insert(node, object);
@@ -5000,149 +5224,23 @@ impl JsRuntime {
         Ok(object)
     }
 
-    /// Deliberately bounded ASCII subset of compound selectors; this is
-    /// separate from the layout CSS parser and is not full Selectors Level 4.
-    fn simple_selector_matches(&self, node: usize, compound: &str) -> bool {
-        let Some(tag) = self.dom_tags.get(&node) else {
-            return false;
-        };
-        let bytes = compound.as_bytes();
-        let mut pos = 0usize;
-        if pos < bytes.len() && bytes[pos] != b'#' && bytes[pos] != b'.' {
-            while pos < bytes.len() && bytes[pos] != b'#' && bytes[pos] != b'.' {
-                pos += 1;
-            }
-            let expected = &compound[..pos];
-            if expected != "*" && !tag.eq_ignore_ascii_case(expected) {
-                return false;
-            }
-        }
-        if pos == 0 && bytes.first().is_none_or(|b| *b != b'#' && *b != b'.') {
-            return false;
-        }
-        while pos < bytes.len() {
-            let marker = bytes[pos];
-            pos += 1;
-            let start = pos;
-            while pos < bytes.len() && bytes[pos] != b'#' && bytes[pos] != b'.' {
-                pos += 1;
-            }
-            let value = &compound[start..pos];
-            if value.is_empty() {
-                return false;
-            }
-            let matches = match marker {
-                b'#' => self
-                    .dom_attributes
-                    .get(&node)
-                    .and_then(|attrs| attrs.get("id"))
-                    .is_some_and(|id| id == value),
-                b'.' => self
-                    .dom_attributes
-                    .get(&node)
-                    .and_then(|attrs| attrs.get("class"))
-                    .is_some_and(|class| {
-                        class.split_ascii_whitespace().any(|token| token == value)
-                    }),
-                _ => false,
-            };
-            if !matches {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Parse tag.class#id, descendant and direct-child combinators plus comma
-    /// lists. Fail closed on pseudo classes, attribute selectors and escapes.
-    fn selector_groups(selector: &str) -> Result<Vec<Vec<(String, bool)>>, JsError> {
-        if selector.len() > 256 || !selector.is_ascii() {
-            return Err(JsError::type_error("unsupported CSS selector"));
-        }
-        let mut groups = Vec::new();
-        for group in selector.split(',') {
-            if groups.len() >= 8 {
-                return Err(JsError::execution_limit("selector groups exceeded"));
-            }
-            let spaced = group.replace('>', " > ");
-            let mut sequence: Vec<(String, bool)> = Vec::new();
-            let mut direct = false;
-            for word in spaced.split_ascii_whitespace() {
-                if word == ">" {
-                    if sequence.is_empty() || direct {
-                        return Err(JsError::type_error("invalid child combinator"));
-                    }
-                    direct = true;
-                    continue;
-                }
-                let bytes = word.as_bytes();
-                if bytes.is_empty()
-                    || !bytes.iter().all(|b| {
-                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'#' | b'.' | b'*')
-                    })
-                    || word[1..].contains('*')
-                    || (word.contains('*') && word != "*")
-                    || bytes.last().is_some_and(|b| *b == b'#' || *b == b'.')
-                    || bytes.windows(2).any(|pair| {
-                        matches!(
-                            pair,
-                            [b'#', b'#'] | [b'#', b'.'] | [b'.', b'#'] | [b'.', b'.']
-                        )
-                    })
-                    || sequence.len() >= 16
-                {
-                    return Err(JsError::type_error("unsupported compound CSS selector"));
-                }
-                sequence.push((word.into(), direct));
-                direct = false;
-            }
-            if sequence.is_empty() || direct {
-                return Err(JsError::type_error("empty or unfinished CSS selector"));
-            }
-            groups.push(sequence);
-        }
-        Ok(groups)
-    }
-
     fn selector_chain_matches(
         &self,
         node: usize,
         root: usize,
-        sequence: &[(String, bool)],
+        sequence: &[(selectors::Compound<'_>, bool)],
     ) -> bool {
-        let Some((last, _)) = sequence.last() else {
-            return false;
-        };
-        if !self.simple_selector_matches(node, last) {
-            return false;
-        }
-        let mut current = node;
-        for part in (1..sequence.len()).rev() {
-            let (wanted, _) = &sequence[part - 1];
-            let direct = sequence[part].1;
-            let mut ancestor = self.dom_pending_parents.get(&current).copied();
-            let mut found = None;
-            let mut checked = 0usize;
-            while let Some(candidate) = ancestor {
-                checked += 1;
-                if checked > 256 {
-                    return false;
-                }
-                if self.simple_selector_matches(candidate, wanted) {
-                    found = Some(candidate);
-                    break;
-                }
-                if candidate == root || direct {
-                    break;
-                }
-                ancestor = self.dom_pending_parents.get(&candidate).copied();
-            }
-            let Some(match_node) = found else {
-                return false;
-            };
-            current = match_node;
-        }
-        true
+        selectors::matches_chain(
+            node,
+            root,
+            sequence,
+            |id| self.dom_pending_parents.get(&id).copied(),
+            |id, selector| {
+                self.dom_tags
+                    .get(&id)
+                    .is_some_and(|tag| selector.matches(tag, self.dom_attributes.get(&id)))
+            },
+        )
     }
 
     fn query_descendants(&self, root: usize, selector: &str) -> Result<Vec<usize>, JsError> {
@@ -5261,6 +5359,7 @@ impl JsRuntime {
                 "DOM attribute mutation budget exceeded",
             ));
         }
+        self.observe_attribute(node, name)?;
         self.dom_attributes
             .entry(node)
             .or_default()
@@ -5289,18 +5388,10 @@ impl JsRuntime {
             "removeEventListener",
             BuiltinFunction::DomRemoveEventListener,
         )?;
-        let append =
-            self.allocate_lifecycle_method("appendChild", BuiltinFunction::DomAppendChild)?;
         let append_many = self.allocate_lifecycle_method("append", BuiltinFunction::DomAppend)?;
         self.object_mut(append_many)?
             .properties
             .insert("length".into(), JsValue::Number(0.0));
-        let insert =
-            self.allocate_lifecycle_method("insertBefore", BuiltinFunction::DomInsertBefore)?;
-        let remove =
-            self.allocate_lifecycle_method("removeChild", BuiltinFunction::DomRemoveChild)?;
-        let replace =
-            self.allocate_lifecycle_method("replaceChild", BuiltinFunction::DomReplaceChild)?;
         let remove_self =
             self.allocate_lifecycle_method("remove", BuiltinFunction::DomRemoveSelf)?;
         let dispatch =
@@ -5308,20 +5399,10 @@ impl JsRuntime {
         self.object_mut(dispatch)?
             .properties
             .insert("length".into(), JsValue::Number(1.0));
-        let focus = self.allocate_lifecycle_method("focus", BuiltinFunction::DomFocus)?;
-        let blur = self.allocate_lifecycle_method("blur", BuiltinFunction::DomBlur)?;
         let set_selection = self.allocate_lifecycle_method(
             "setSelectionRange",
             BuiltinFunction::DomSetSelectionRange,
         )?;
-        let click = self.allocate_lifecycle_method("click", BuiltinFunction::DomClick)?;
-        self.object_mut(click)?
-            .properties
-            .insert("length".into(), JsValue::Number(0.0));
-        let contains = self.allocate_lifecycle_method("contains", BuiltinFunction::DomContains)?;
-        self.object_mut(contains)?
-            .properties
-            .insert("length".into(), JsValue::Number(1.0));
         let set_attr =
             self.allocate_lifecycle_method("setAttribute", BuiltinFunction::DomSetAttribute)?;
         let get_attr =
@@ -5370,15 +5451,7 @@ impl JsRuntime {
         };
         let element = self.allocate_object(
             ObjectKind::DomElement(node),
-            match self.global("Element").cloned() {
-                Some(JsValue::Object(constructor)) => {
-                    match self.get_object_property(constructor, "prototype")? {
-                        JsValue::Object(prototype) => Some(prototype),
-                        _ => Some(self.event_target_prototype),
-                    }
-                }
-                _ => Some(self.event_target_prototype),
-            },
+            Some(self.element_interface_prototype(node)?),
             HashMap::from([
                 ("id".into(), JsValue::String(id)),
                 (
@@ -5390,16 +5463,8 @@ impl JsRuntime {
                     "removeEventListener".into(),
                     JsValue::Object(remove_listener),
                 ),
-                ("appendChild".into(), JsValue::Object(append)),
                 ("append".into(), JsValue::Object(append_many)),
-                ("insertBefore".into(), JsValue::Object(insert)),
-                ("removeChild".into(), JsValue::Object(remove)),
-                ("replaceChild".into(), JsValue::Object(replace)),
                 ("remove".into(), JsValue::Object(remove_self)),
-                ("contains".into(), JsValue::Object(contains)),
-                ("click".into(), JsValue::Object(click)),
-                ("focus".into(), JsValue::Object(focus)),
-                ("blur".into(), JsValue::Object(blur)),
                 ("setSelectionRange".into(), JsValue::Object(set_selection)),
                 ("dispatchEvent".into(), JsValue::Object(dispatch)),
                 ("setAttribute".into(), JsValue::Object(set_attr)),
@@ -5815,7 +5880,8 @@ impl JsRuntime {
         &self,
         host_roots: &[JsValue],
     ) -> Result<JsHeapReachability, JsError> {
-        let (object_marks, environment_marks) = self.trace_heap_marks(host_roots)?;
+        let (object_marks, environment_marks) =
+            self.trace_heap_marks(host_roots, &mut collections::WeakTrace::default())?;
         let reachable_objects = object_marks.iter().filter(|&&marked| marked).count();
         let reachable_environments = environment_marks.iter().filter(|&&marked| marked).count();
         Ok(JsHeapReachability {
@@ -5830,7 +5896,11 @@ impl JsRuntime {
     }
 
     /// Validates every retained reference before permitting a sweep.
-    fn trace_heap_marks(&self, host_roots: &[JsValue]) -> Result<(Vec<bool>, Vec<bool>), JsError> {
+    fn trace_heap_marks(
+        &self,
+        host_roots: &[JsValue],
+        weak: &mut collections::WeakTrace,
+    ) -> Result<(Vec<bool>, Vec<bool>), JsError> {
         if self.dom_dispatch_depth != 0
             || self.dom_programmatic_click_depth != 0
             || self.active_execution_depth.load(Ordering::Relaxed) != 0
@@ -5840,6 +5910,11 @@ impl JsRuntime {
             ));
         }
         let mut pending = Vec::new();
+        pending.extend(
+            self.template_sites
+                .values()
+                .map(|(_, id)| TraceWork::Object(*id)),
+        );
         for root in host_roots {
             trace_js_value(&mut pending, root);
         }
@@ -5852,13 +5927,19 @@ impl JsRuntime {
             self.type_error_prototype,
             self.reference_error_prototype,
             self.syntax_error_prototype,
+            self.range_error_prototype,
             self.global_object,
         ] {
             pending.push(TraceWork::Object(id));
         }
         pending.push(TraceWork::Environment(self.global_env));
+        trace_js_value(&mut pending, &self.async_generator_factory);
+        if let Some(proto) = self.collections.iterator_prototype {
+            pending.push(TraceWork::Object(proto));
+        }
         // The page can import an already evaluated module again after idle GC.
         pending.extend(self.modules.keys().copied().map(TraceWork::Environment));
+        self.trace_module_objects(&mut pending);
         if let Some(document) = self.dom_document {
             pending.push(TraceWork::Object(document));
         }
@@ -5875,6 +5956,7 @@ impl JsRuntime {
         // Cache and handler edges belong to a reachable node, not the
         // native side table containing its ID.
         let mut dom_edges: HashMap<ObjectId, Vec<TraceWork>> = HashMap::new();
+        self.trace_observers(&mut dom_edges);
         for (&node, &owner) in &self.dom_node_objects {
             let edges = dom_edges.entry(owner).or_default();
             let mut ancestor = self.dom_pending_parents.get(&node).copied();
@@ -6028,6 +6110,7 @@ impl JsRuntime {
         let mut environment_marks = vec![false; self.environments.len()];
         while let Some(work) = pending.pop() {
             match work {
+                TraceWork::Symbol(id) => weak.mark_symbol(id, &mut pending),
                 TraceWork::Object(id) => {
                     let object = self.heap.get(id.slot()).ok_or_else(|| {
                         JsError::type_error("heap trace detected a dangling object handle")
@@ -6041,6 +6124,20 @@ impl JsRuntime {
                         continue;
                     }
                     object_marks[id.slot()] = true;
+                    if let Some(Some(state)) = self.generators.get(&id) {
+                        state.trace(&mut pending);
+                    }
+                    match object.kind {
+                        ObjectKind::Proxy(Some((target, handler))) => {
+                            pending.extend([TraceWork::Object(target), TraceWork::Object(handler)])
+                        }
+                        ObjectKind::Revoker(Some(proxy)) => pending.push(TraceWork::Object(proxy)),
+                        _ => (),
+                    }
+                    weak.mark_owner(self, id, &object_marks, &mut pending)?;
+                    if object.kind == ObjectKind::InertNode {
+                        self.inert.trace(id, &mut pending);
+                    }
                     if let Some(edges) = dom_edges.get(&id) {
                         pending.extend(edges.iter().copied());
                     }
@@ -6101,17 +6198,22 @@ impl JsRuntime {
                     if let Some(boxed) = self.boxed_values.get(&id) {
                         trace_js_value(&mut pending, boxed);
                     }
+                    if let Some(owner) = self.url_params.get(&id).and_then(|params| params.owner) {
+                        pending.push(TraceWork::Object(owner));
+                    }
                     for value in object.properties.values() {
                         trace_js_value(&mut pending, value);
                     }
                     if let Some(symbols) = &object.symbol_properties {
-                        for value in symbols.values() {
+                        for (&symbol, value) in symbols.iter() {
+                            weak.mark_symbol(symbol, &mut pending);
                             trace_js_value(&mut pending, value);
                         }
                     }
                     if let Some(FunctionObject { implementation }) = &object.function {
                         match implementation {
-                            FunctionImplementation::User { closure, .. } => {
+                            FunctionImplementation::User { closure, .. }
+                            | FunctionImplementation::Class { closure, .. } => {
                                 pending.push(TraceWork::Environment(*closure))
                             }
                             FunctionImplementation::Bound {
@@ -6163,7 +6265,8 @@ impl JsRuntime {
         host_roots: &[JsValue],
     ) -> Result<JsGcReport, JsError> {
         let mark_started = Instant::now();
-        let (object_marks, environment_marks) = self.trace_heap_marks(host_roots)?;
+        let mut weak = collections::WeakTrace::default();
+        let (object_marks, environment_marks) = self.trace_heap_marks(host_roots, &mut weak)?;
         let mark = mark_started.elapsed();
         let metadata_started = Instant::now();
         // These maps are weak-keyed metadata, not separate ownership roots.
@@ -6178,7 +6281,14 @@ impl JsRuntime {
         self.dom_tag_collections.retain(|id, _| marked_owner(id));
         self.dom_query_lists.retain(|id, _| marked_owner(id));
         self.header_values.retain(|id, _| marked_owner(id));
+        self.generators.retain(|id, _| marked_owner(id));
+        self.key_order.retain(|id, _| marked_owner(id));
         self.boxed_values.retain(|id, _| marked_owner(id));
+        self.url_params.retain(|id, _| marked_owner(id));
+        self.buffers.sweep(marked_owner);
+        self.collections.sweep(marked_owner, &weak);
+        self.inert.sweep(marked_owner);
+        Self::sweep_observers(&mut self.observers, marked_owner);
         // Owner-indexed native maps must not outlive an unreachable detached
         // node or silently resolve to a recycled generational object ID.
         let live_dom_nodes = self
@@ -6473,17 +6583,29 @@ impl JsRuntime {
         steps: &mut usize,
         call_depth: usize,
     ) -> Result<RunOutcome, JsError> {
+        self.run_frame(code, start_env, steps, call_depth, &mut None)
+    }
+
+    fn run_frame(
+        &mut self,
+        code: &[Instruction],
+        start_env: EnvironmentId,
+        steps: &mut usize,
+        call_depth: usize,
+        frame: &mut Option<generator::Frame>,
+    ) -> Result<RunOutcome, JsError> {
         let _execution = ActiveExecutionGuard::enter(Arc::clone(&self.active_execution_depth));
-        let mut stack = Vec::new();
+        let resumable = frame.is_some();
+        let (mut stack, mut completion, mut env, mut ip) = match frame.take() {
+            Some(state) => (state.stack, state.completion, state.env, state.ip),
+            None => (Vec::new(), JsValue::Undefined, start_env, 0usize),
+        };
         // Explicit, bounded call-site diagnostics for native page probes.
         // Never retain script bodies or record property values in public logs.
         let trace_calls = std::env::var_os("OPBROWSER_JS_ERROR_CONTEXT").as_deref()
             == Some(std::ffi::OsStr::new("1"));
         let mut recent_property_reads: Vec<(usize, JsValue, JsValue, String)> = Vec::new();
         let mut recent_nullish_reads: Vec<String> = Vec::new();
-        let mut completion = JsValue::Undefined;
-        let mut env = start_env;
-        let mut ip = 0usize;
 
         while let Some(instruction) = code.get(ip) {
             *steps = steps.saturating_add(1);
@@ -6495,17 +6617,66 @@ impl JsRuntime {
             }
 
             match instruction {
-                Instruction::Push(value) => stack.push(value.clone()),
-                Instruction::Load(name) => {
-                    stack.push(self.load_binding(env, name)?.clone());
+                Instruction::Yield | Instruction::YieldStar | Instruction::GeneratorAwait => {
+                    if !resumable {
+                        return Err(JsError::type_error("suspension outside generator frame"));
+                    }
+                    let mut value = stack.pop().expect("compiler must push suspended value");
+                    let mut delegated = None;
+                    if matches!(instruction, Instruction::YieldStar) {
+                        let mut delegate = if let JsValue::Object(id) = value
+                            && self.object(id)?.kind == ObjectKind::Generator
+                        {
+                            generator::Delegate::Iterator(id)
+                        } else {
+                            generator::Delegate::Snapshot(self.iterable_snapshot(&value)?.into())
+                        };
+                        match delegate.advance(self, JsValue::Undefined, steps, call_depth)? {
+                            generator::Step::Throw(e) => return Ok(RunOutcome::Thrown(e)),
+                            generator::Step::Return(v) => {
+                                stack.push(v);
+                                ip += 1;
+                                continue;
+                            }
+                            generator::Step::Yield(v) => value = v,
+                            generator::Step::Await(_) => {
+                                return Err(JsError::type_error("unsupported async delegate"));
+                            }
+                        }
+                        delegated = Some(delegate);
+                    }
+                    *frame = Some(generator::Frame {
+                        env,
+                        stack,
+                        ip: ip + 1,
+                        completion,
+                        delegated,
+                        awaiting: matches!(instruction, Instruction::GeneratorAwait),
+                    });
+                    return Ok(RunOutcome::Complete(value));
                 }
-                Instruction::TypeofBinding(name) => {
-                    let value = match self.load_binding(env, name) {
-                        Ok(value) => value.clone(),
-                        Err(error) if error.kind == JsErrorKind::Reference => JsValue::Undefined,
-                        Err(error) => return Err(error),
+                Instruction::Push(value) => stack.push(value.clone()),
+                Instruction::Load(name) if name == "\0super-object" => {
+                    let JsValue::Object(home) = self.load_binding(env, "\0home")? else {
+                        return Err(JsError::type_error("missing method home object"));
                     };
-                    stack.push(self.typeof_value(&value)?);
+                    stack.push(
+                        self.object(*home)?
+                            .prototype
+                            .map_or(JsValue::Null, JsValue::Object),
+                    );
+                }
+                Instruction::Load(name) | Instruction::TypeofBinding(name) => {
+                    let type_query = matches!(instruction, Instruction::TypeofBinding(_));
+                    let value = match self.read_binding(env, name, type_query, steps, call_depth)? {
+                        CallOutcome::Value(value) => value,
+                        CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
+                    };
+                    stack.push(if type_query {
+                        self.typeof_value(&value)?
+                    } else {
+                        value
+                    });
                 }
                 Instruction::Declare {
                     name,
@@ -6517,48 +6688,60 @@ impl JsRuntime {
                         .expect("compiler must push declaration initializer");
                     self.declare_binding(env, name, *kind, *has_initializer, value)?;
                 }
-                Instruction::DeclareArray { names, kind } => {
-                    let source = stack.pop().expect("compiled array initializer must exist");
-                    let mut values = Vec::with_capacity(names.len());
-                    match &source {
-                        JsValue::Object(id) if self.object(*id)?.kind == ObjectKind::Array => {
-                            for (index, name) in names.iter().enumerate() {
-                                if name.is_some() {
-                                    values.push(self.get_property(&source, &index.to_string())?);
-                                }
-                            }
-                        }
-                        _ => {
-                            return Err(JsError::type_error(
-                                "array destructuring requires an array",
-                            ));
-                        }
+                Instruction::CheckObjectBinding => {
+                    if matches!(stack.last(), Some(JsValue::Null | JsValue::Undefined)) {
+                        return Err(JsError::type_error("cannot destructure null or undefined"));
                     }
-                    let mut values = values.into_iter();
-                    for name in names.iter().flatten() {
-                        self.declare_binding(
-                            env,
-                            name,
-                            *kind,
-                            true,
-                            values.next().expect("value for binding"),
-                        )?;
-                    }
+                }
+                Instruction::ObjectRest(excluded) => {
+                    let source = stack.pop().expect("compiler must push the binding source");
+                    let target = self.allocate_object(
+                        ObjectKind::Ordinary,
+                        Some(self.object_prototype),
+                        HashMap::new(),
+                    )?;
+                    self.copy_data_properties(target, source, excluded)?;
+                    stack.push(JsValue::Object(target));
+                }
+                Instruction::ArrayTail(start) => {
+                    let source = stack.pop().expect("array binding source");
+                    let values = match self.snapshot_or_generator(&source, steps, call_depth)? {
+                        Ok(values) => values,
+                        Err(e) => return Ok(RunOutcome::Thrown(e)),
+                    };
+                    stack.push(
+                        self.js_array_from_values(values.into_iter().skip(*start).collect())?,
+                    );
                 }
                 Instruction::Assign(name) => {
                     let value = stack
                         .last()
                         .expect("compiler must leave assignment value on stack")
                         .clone();
-                    self.assign_binding(env, name, value)?;
+                    if let CallOutcome::Thrown(value) =
+                        self.write_binding(env, name, value, steps, call_depth)?
+                    {
+                        return Ok(RunOutcome::Thrown(value));
+                    }
                 }
                 Instruction::UpdateBinding { name, op, prefix } => {
-                    let previous = self.load_binding(env, name)?.clone();
+                    let previous = match self.read_binding(env, name, false, steps, call_depth)? {
+                        CallOutcome::Value(value) => value,
+                        CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
+                    };
                     if matches!(previous, JsValue::Symbol(_)) {
                         return Err(JsError::type_error("cannot convert Symbol to number"));
                     }
-                    let updated = apply_update(*op, &previous);
-                    self.assign_binding(env, name, updated.clone())?;
+                    let previous = self
+                        .bigint_value(&previous)
+                        .map(JsValue::BigInt)
+                        .unwrap_or(previous);
+                    let updated = apply_update(*op, &previous)?;
+                    if let CallOutcome::Thrown(value) =
+                        self.write_binding(env, name, updated.clone(), steps, call_depth)?
+                    {
+                        return Ok(RunOutcome::Thrown(value));
+                    }
                     stack.push(if *prefix { updated } else { previous });
                 }
                 Instruction::UpdateProperty { op, prefix } => {
@@ -6574,7 +6757,11 @@ impl JsRuntime {
                     if matches!(previous, JsValue::Symbol(_)) {
                         return Err(JsError::type_error("cannot convert Symbol to number"));
                     }
-                    let updated = apply_update(*op, &previous);
+                    let previous = self
+                        .bigint_value(&previous)
+                        .map(JsValue::BigInt)
+                        .unwrap_or(previous);
+                    let updated = apply_update(*op, &previous)?;
                     if let JsValue::Symbol(symbol) = key {
                         self.set_symbol_property(&target, &symbol, updated.clone())?;
                     } else {
@@ -6582,126 +6769,61 @@ impl JsRuntime {
                     }
                     stack.push(if *prefix { updated } else { previous });
                 }
-                Instruction::CreateObject(property_kinds) => {
-                    let mut entries = Vec::with_capacity(property_kinds.len());
-                    for property_kind in property_kinds.iter().rev().copied() {
-                        let value = stack
-                            .pop()
-                            .expect("compiler must push object property value");
-                        let key = stack.pop().expect("compiler must push object property key");
-                        entries.push((to_property_key(key), value, property_kind));
-                    }
-                    entries.reverse();
-
-                    let mut properties = HashMap::new();
-                    let mut symbols = HashMap::new();
-                    let mut prototype = Some(self.object_prototype);
-                    for (key, value, (prototype_setter, kind)) in entries {
-                        if kind == ObjectPropertyKind::Spread {
-                            match value {
-                                JsValue::Object(source) => {
-                                    let donor = self.object(source)?.clone();
-                                    if donor.properties.len() > 4096 {
-                                        return Err(JsError::execution_limit(
-                                            "object spread property budget exceeded",
-                                        ));
-                                    }
-                                    for name in donor.properties.keys() {
-                                        if donor.kind == ObjectKind::Array && name == "length" {
-                                            continue;
-                                        }
-                                        if self
-                                            .own_property_attributes(
-                                                source,
-                                                &PropertyKey::Name(name.clone()),
-                                            )?
-                                            .enumerable
-                                        {
-                                            let item =
-                                                self.get_property(&JsValue::Object(source), name)?;
-                                            properties.insert(name.clone(), item);
-                                        }
-                                    }
-                                    if let Some(source_symbols) = donor.symbol_properties {
-                                        for (symbol, item) in *source_symbols {
-                                            if self
-                                                .own_property_attributes(
-                                                    source,
-                                                    &PropertyKey::Symbol(symbol),
-                                                )?
-                                                .enumerable
-                                            {
-                                                symbols.insert(symbol, item);
-                                            }
-                                        }
-                                    }
-                                }
-                                JsValue::String(text) => {
-                                    if text.chars().count() > 4096 {
-                                        return Err(JsError::execution_limit(
-                                            "string spread property budget exceeded",
-                                        ));
-                                    }
-                                    for (index, ch) in text.chars().enumerate() {
-                                        properties.insert(
-                                            index.to_string(),
-                                            JsValue::String(ch.to_string()),
-                                        );
-                                    }
-                                }
-                                _ => {}
-                            }
-                        } else if prototype_setter {
-                            match value {
-                                JsValue::Object(id) => prototype = Some(id),
-                                JsValue::Null => prototype = None,
-                                _ => {}
-                            }
-                        } else if kind == ObjectPropertyKind::Data {
-                            properties.insert(key, value);
-                        } else {
-                            let previous = properties.get(&key).and_then(|value| match value {
-                                JsValue::Object(id) => Some(*id),
-                                _ => None,
-                            });
-                            let descriptor = if let Some(id) = previous {
-                                if self.object(id)?.kind == ObjectKind::AccessorDescriptor {
-                                    id
-                                } else {
-                                    self.allocate_object(
-                                        ObjectKind::AccessorDescriptor,
-                                        None,
-                                        HashMap::new(),
-                                    )?
-                                }
-                            } else {
-                                self.allocate_object(
-                                    ObjectKind::AccessorDescriptor,
-                                    None,
-                                    HashMap::new(),
-                                )?
-                            };
-                            let slot = if kind == ObjectPropertyKind::Getter {
-                                "get"
-                            } else {
-                                "set"
-                            };
-                            self.object_mut(descriptor)?
-                                .properties
-                                .insert(slot.into(), value);
-                            properties.insert(key, JsValue::Object(descriptor));
-                        }
-                    }
-
-                    let id = self.allocate_object(ObjectKind::Ordinary, prototype, properties)?;
-                    if !symbols.is_empty() {
-                        self.object_mut(id)?.symbol_properties = Some(Box::new(symbols));
-                    }
+                Instruction::CreateObject => {
+                    let id = self.allocate_object(
+                        ObjectKind::Ordinary,
+                        Some(self.object_prototype),
+                        HashMap::new(),
+                    )?;
                     stack.push(JsValue::Object(id));
+                }
+                Instruction::DefineObjectProperty {
+                    prototype_setter,
+                    kind,
+                } => {
+                    let value = stack.pop().expect("compiler must push property value");
+                    let key = stack.pop().expect("compiler must push property key");
+                    let Some(JsValue::Object(target)) = stack.last() else {
+                        unreachable!("compiler must leave an object for property initialization");
+                    };
+                    if *kind == ObjectPropertyKind::Spread {
+                        self.copy_data_properties(*target, value, &[])?;
+                    } else if *prototype_setter {
+                        match value {
+                            JsValue::Object(id) => self.object_mut(*target)?.prototype = Some(id),
+                            JsValue::Null => self.object_mut(*target)?.prototype = None,
+                            _ => {}
+                        }
+                    } else {
+                        let key = match key {
+                            JsValue::Symbol(symbol) => PropertyKey::Symbol(symbol.id),
+                            key => PropertyKey::Name(to_property_key(key)),
+                        };
+                        self.define_literal_property(*target, key, value, *kind)?;
+                    }
                 }
                 Instruction::CreateRegExp { pattern, flags } => {
                     let value = self.allocate_regexp_object(pattern, flags)?;
                     stack.push(JsValue::Object(value));
+                }
+                Instruction::DynamicImport => {
+                    let specifier = stack.pop().expect("dynamic import operand");
+                    stack.push(self.queue_import(env, specifier, steps, call_depth)?);
+                }
+                Instruction::ImportMeta => stack.push(self.import_meta(env)?),
+                Instruction::TemplateStrings(site) => stack.push(self.template_strings(site)?),
+                Instruction::CreateSpreadArray(present, spread) => {
+                    let values = stack.split_off(stack.len() - present.len());
+                    let mut props = HashMap::new();
+                    let length = self.expand_items(values, spread, |index, source, value| {
+                        if present[source] {
+                            props.insert(index.to_string(), value);
+                        }
+                    })?;
+                    props.insert("length".into(), JsValue::Number(length as f64));
+                    let id =
+                        self.allocate_object(ObjectKind::Array, Some(self.array_prototype), props)?;
+                    stack.push(JsValue::Object(id));
                 }
                 Instruction::CreateArray(present) => {
                     let mut values = Vec::with_capacity(present.len());
@@ -6732,43 +6854,9 @@ impl JsRuntime {
                 }
                 Instruction::ToForOfValues => {
                     let iterable = stack.pop().expect("compiler must push iterable");
-                    let values = match &iterable {
-                        JsValue::String(text) => {
-                            let values = text
-                                .chars()
-                                .take(4097)
-                                .map(|character| JsValue::String(character.to_string()))
-                                .collect::<Vec<_>>();
-                            if values.len() > 4096 {
-                                return Err(JsError::execution_limit(
-                                    "for-of iteration budget exceeded",
-                                ));
-                            }
-                            values
-                        }
-                        JsValue::Object(id)
-                            if matches!(
-                                self.object(*id)?.kind,
-                                ObjectKind::Array
-                                    | ObjectKind::DomNodeList(_)
-                                    | ObjectKind::DomHtmlCollection(_)
-                                    | ObjectKind::DomTagCollection
-                                    | ObjectKind::DomQueryNodeList
-                            ) =>
-                        {
-                            let length = self.get_property(&iterable, "length")?.to_number();
-                            if !length.is_finite() || length < 0.0 || length > 4096.0 {
-                                return Err(JsError::execution_limit(
-                                    "for-of iteration budget exceeded",
-                                ));
-                            }
-                            let mut values = Vec::with_capacity(length as usize);
-                            for index in 0..(length as usize) {
-                                values.push(self.get_property(&iterable, &index.to_string())?);
-                            }
-                            values
-                        }
-                        _ => return Err(JsError::type_error("value is not iterable")),
+                    let values = match self.snapshot_or_generator(&iterable, steps, call_depth)? {
+                        Ok(values) => values,
+                        Err(e) => return Ok(RunOutcome::Thrown(e)),
                     };
                     let mut properties = HashMap::new();
                     for (index, value) in values.iter().enumerate() {
@@ -6836,14 +6924,51 @@ impl JsRuntime {
                     stack.push(JsValue::Object(snapshot));
                 }
                 Instruction::CreateFunction(template) => {
-                    let id = self.allocate_function(template.clone(), env)?;
+                    // For a concise method, capture the literal object itself.
+                    // Reflecting its prototype at each access permits later
+                    // prototype replacement and preserves a borrowed receiver.
+                    let closure = if template.is_method {
+                        let home = stack[stack.len() - 2].clone();
+                        let scope = self.allocate_environment(Some(env), EnvironmentKind::Block)?;
+                        self.declare_binding(scope, "\0home", VariableKind::Const, true, home)?;
+                        scope
+                    } else {
+                        env
+                    };
+                    let id = self.allocate_function(template.clone(), closure)?;
                     stack.push(JsValue::Object(id));
+                }
+                Instruction::CreateClass(template) => {
+                    match self.create_class(template, env, &mut stack, steps, call_depth)? {
+                        CallOutcome::Value(value) => stack.push(value),
+                        CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
+                    }
+                }
+                Instruction::ConstructSuper(count, spread) => {
+                    let arguments = self.call_arguments(&mut stack, *count, spread)?;
+                    match self.call_super(env, arguments, steps, call_depth)? {
+                        CallOutcome::Value(value) => stack.push(value),
+                        CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
+                    }
+                }
+                Instruction::GetSuper | Instruction::SetSuper | Instruction::UpdateSuper { .. } => {
+                    self.super_property(instruction, env, &mut stack)?;
                 }
                 Instruction::GetProperty => {
                     let key = stack
                         .pop()
                         .expect("compiler must push computed property key");
                     let target = stack.pop().expect("compiler must push property target");
+                    if let JsValue::Object(id) = target
+                        && matches!(self.object(id)?.kind, ObjectKind::Proxy(_))
+                    {
+                        match self.proxy_op(id, "get", &[key, target], steps, call_depth)? {
+                            CallOutcome::Value(v) => stack.push(v),
+                            CallOutcome::Thrown(e) => return Ok(RunOutcome::Thrown(e)),
+                        }
+                        ip += 1;
+                        continue;
+                    }
                     let name = if trace_calls {
                         let raw = to_property_key(key.clone());
                         Some(
@@ -6898,6 +7023,22 @@ impl JsRuntime {
                     let target = stack
                         .pop()
                         .expect("compiler must push property assignment target");
+                    if let JsValue::Object(id) = target
+                        && matches!(self.object(id)?.kind, ObjectKind::Proxy(_))
+                    {
+                        match self.proxy_op(
+                            id,
+                            "set",
+                            &[key, value.clone(), target],
+                            steps,
+                            call_depth,
+                        )? {
+                            CallOutcome::Value(_) => stack.push(value),
+                            CallOutcome::Thrown(e) => return Ok(RunOutcome::Thrown(e)),
+                        }
+                        ip += 1;
+                        continue;
+                    }
                     if let JsValue::Symbol(symbol) = key {
                         self.set_symbol_property(&target, &symbol, value.clone())?;
                     } else {
@@ -6908,23 +7049,17 @@ impl JsRuntime {
                 Instruction::Call {
                     argument_count,
                     has_receiver,
+                    spread,
+                    direct_eval,
                 } => {
-                    let mut arguments = Vec::with_capacity(*argument_count);
-                    for _ in 0..*argument_count {
-                        arguments.push(
-                            stack
-                                .pop()
-                                .expect("compiler must push every function argument"),
-                        );
-                    }
-                    arguments.reverse();
+                    let arguments = self.call_arguments(&mut stack, *argument_count, spread)?;
                     let callee_slot = stack.len().saturating_sub(1);
                     let callee = stack.pop().expect("compiler must push function callee");
                     let this_value = if *has_receiver {
                         stack
                             .pop()
                             .expect("compiler must preserve method receiver before callee")
-                    } else if self.is_module_function(&callee) {
+                    } else if self.is_strict_function(&callee) {
                         JsValue::Undefined
                     } else {
                         JsValue::Object(self.global_object)
@@ -6959,7 +7094,12 @@ impl JsRuntime {
                     } else {
                         None
                     };
-                    match self.call_value(callee, this_value, arguments, steps, call_depth + 1)? {
+                    let result = if *direct_eval && self.is_intrinsic_eval(&callee)? {
+                        self.dynamic_eval(arguments, env, steps, call_depth + 1)?
+                    } else {
+                        self.call_value(callee, this_value, arguments, steps, call_depth + 1)?
+                    };
+                    match result {
                         CallOutcome::Value(value) => {
                             if matches!(value, JsValue::Null | JsValue::Undefined)
                                 && let Some(name) = call_name
@@ -6974,16 +7114,8 @@ impl JsRuntime {
                         CallOutcome::Thrown(value) => return Ok(RunOutcome::Thrown(value)),
                     }
                 }
-                Instruction::Construct(argument_count) => {
-                    let mut arguments = Vec::with_capacity(*argument_count);
-                    for _ in 0..*argument_count {
-                        arguments.push(
-                            stack
-                                .pop()
-                                .expect("compiler must push every constructor argument"),
-                        );
-                    }
-                    arguments.reverse();
+                Instruction::Construct(argument_count, spread) => {
+                    let arguments = self.call_arguments(&mut stack, *argument_count, spread)?;
                     let callee = stack.pop().expect("compiler must push constructor callee");
                     match self.construct_value(callee, arguments, steps, call_depth + 1)? {
                         CallOutcome::Value(value) => stack.push(value),
@@ -6999,6 +7131,19 @@ impl JsRuntime {
                     }
                     let result = if *op == UnaryOp::Typeof {
                         self.typeof_value(&value)?
+                    } else if let Some(n) = self.bigint_value(&value) {
+                        match op {
+                            UnaryOp::Plus => {
+                                return Err(JsError::type_error(
+                                    "unary plus cannot convert BigInt",
+                                ));
+                            }
+                            UnaryOp::Minus => {
+                                JsValue::BigInt(n.checked_neg().ok_or_else(bigint::overflow)?)
+                            }
+                            UnaryOp::BitwiseNot => JsValue::BigInt(!n),
+                            _ => apply_unary(*op, value),
+                        }
                     } else {
                         apply_unary(*op, value)
                     };
@@ -7013,6 +7158,16 @@ impl JsRuntime {
                 Instruction::DeleteProperty => {
                     let key = stack.pop().expect("compiler must push delete key");
                     let target = stack.pop().expect("compiler must push delete target");
+                    if let JsValue::Object(id) = target
+                        && matches!(self.object(id)?.kind, ObjectKind::Proxy(_))
+                    {
+                        match self.proxy_op(id, "deleteProperty", &[key], steps, call_depth)? {
+                            CallOutcome::Value(v) => stack.push(v),
+                            CallOutcome::Thrown(e) => return Ok(RunOutcome::Thrown(e)),
+                        }
+                        ip += 1;
+                        continue;
+                    }
                     if let JsValue::Symbol(symbol) = key {
                         let deleted = match target {
                             JsValue::Null | JsValue::Undefined => {
@@ -7091,6 +7246,9 @@ impl JsRuntime {
                                 {
                                     false
                                 } else {
+                                    if let Some(keys) = self.key_order.get_mut(&id) {
+                                        keys.remove(&key);
+                                    }
                                     let object = self.object_mut(id)?;
                                     object.properties.remove(&key);
                                     if let Some(attributes) = &mut object.attributes {
@@ -7345,6 +7503,58 @@ impl JsRuntime {
             .ok_or_else(|| JsError::type_error("value is not callable"))?;
 
         match function.implementation {
+            FunctionImplementation::Builtin(
+                op @ (BuiltinFunction::JsonParse | BuiltinFunction::JsonStringify),
+            ) => self.call_json(op, arguments, steps, call_depth),
+            FunctionImplementation::Builtin(BuiltinFunction::BigInt) => {
+                self.bigint_constructor(arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Eval) => {
+                self.dynamic_eval(arguments, self.global_env, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::FunctionConstructor) => {
+                self.dynamic_function(arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::FunctionPrototype) => {
+                Ok(CallOutcome::Value(JsValue::Undefined))
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::ArrayOf)
+                if self.is_custom_array_constructor(&this_value)? =>
+            {
+                self.array_of_constructor(this_value, arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::StringCharAt)
+                if matches!(arguments.first(), Some(JsValue::Object(_)))
+                    && !matches!(this_value, JsValue::Null | JsValue::Undefined) =>
+            {
+                match self.coerce_to_primitive(arguments[0].clone(), steps, call_depth)? {
+                    CallOutcome::Value(v) => {
+                        self.call_builtin(BuiltinFunction::StringCharAt, this_value, vec![v])
+                    }
+                    thrown => Ok(thrown),
+                }
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Generator(op)) => {
+                self.call_generator(op, this_value, arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Proxy(op)) => {
+                self.call_proxy(id, op, this_value, arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Standard(op)) => {
+                self.call_library(op, this_value, arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Walker(method)) => {
+                self.call_walker(method, this_value, &arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Collection(op)) => {
+                self.call_collection(op, this_value, arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Url(op)) => {
+                self.call_url(op, this_value, arguments, steps, call_depth)
+            }
+            FunctionImplementation::Builtin(BuiltinFunction::Buffer(op)) => {
+                self.call_buffer(op, this_value, &arguments, steps)
+            }
             FunctionImplementation::Builtin(BuiltinFunction::FunctionCall) => {
                 let receiver = arguments.first().cloned().unwrap_or(JsValue::Undefined);
                 self.call_value(
@@ -7683,6 +7893,9 @@ impl JsRuntime {
             FunctionImplementation::Builtin(builtin) => {
                 self.call_builtin(builtin, this_value, arguments)
             }
+            FunctionImplementation::Class { .. } => {
+                Err(JsError::type_error("class constructor requires new"))
+            }
             FunctionImplementation::User { template, closure } => self.call_user_function(
                 id, template, closure, this_value, arguments, steps, call_depth,
             ),
@@ -7703,14 +7916,17 @@ impl JsRuntime {
         // Sloppy user functions substitute the global object for null/undefined
         // this. Builtins are strict: they must receive the original receiver.
         let this_value = if !template.is_arrow
+            && !template.is_method
             && matches!(this_value, JsValue::Null | JsValue::Undefined)
-            && !self.environments[closure.slot()].module_code
+            && !template.strict
+            && !self.environments[closure.slot()].strict
         {
             JsValue::Object(self.global_object)
         } else {
             this_value
         };
         let function_env = self.allocate_environment(Some(closure), EnvironmentKind::Function)?;
+        self.environments[function_env.slot()].strict |= template.strict || template.is_method;
 
         if !template.is_arrow {
             self.environments[function_env.slot()].bindings.insert(
@@ -7732,7 +7948,9 @@ impl JsRuntime {
             );
         }
 
-        if let Some(name) = &template.name {
+        if !template.is_method
+            && let Some(name) = &template.name
+        {
             self.environments[function_env.slot()].bindings.insert(
                 name.clone(),
                 Binding {
@@ -7755,7 +7973,32 @@ impl JsRuntime {
             );
         }
 
+        if let Some(name) = &template.rest {
+            let rest = arguments.get(template.params.len()..).unwrap_or_default();
+            let value = self.js_array_from_values(rest.to_vec())?;
+            self.environments[function_env.slot()].bindings.insert(
+                name.clone(),
+                Binding {
+                    value,
+                    mutable: true,
+                    declaration_kind: VariableKind::Var,
+                },
+            );
+        }
+        if template.is_generator {
+            return self.start_generator(function_id, template, function_env, steps, call_depth);
+        }
         let outcome = self.run_code(&template.code, function_env, steps, call_depth);
+        if template.is_method
+            && template.name.as_deref() == Some("constructor")
+            && let Some(FunctionImplementation::Class { template, .. }) = self
+                .object(function_id)?
+                .function
+                .as_ref()
+                .map(|f| &f.implementation)
+        {
+            return self.class_constructor_result(outcome?, function_env, template.derived);
+        }
         if template.is_async {
             let (method, value) = match outcome {
                 Ok(RunOutcome::Returned(value)) => ("resolve", value),
@@ -7808,6 +8051,15 @@ impl JsRuntime {
         this_value: JsValue,
         arguments: Vec<JsValue>,
     ) -> Result<CallOutcome, JsError> {
+        if builtin == BuiltinFunction::DomCreateHtmlDocument {
+            return self.create_html_document(this_value, &arguments);
+        }
+        if let JsValue::Object(id) = this_value
+            && self.object(id)?.kind == ObjectKind::InertNode
+            && let Some(result) = self.call_inert(id, builtin, &arguments)?
+        {
+            return Ok(result);
+        }
         match builtin {
             BuiltinFunction::CanvasGetContext => {
                 return self.canvas_get_context(this_value, arguments);
@@ -7819,6 +8071,10 @@ impl JsRuntime {
                 return self.canvas_rect(this_value, arguments, true);
             }
             BuiltinFunction::DomElementConstructor
+            | BuiltinFunction::DomNodeConstructor
+            | BuiltinFunction::DomTextConstructor
+            | BuiltinFunction::DomCommentConstructor
+            | BuiltinFunction::DomFragmentConstructor
             | BuiltinFunction::DomCustomEventConstructor
             | BuiltinFunction::DomMouseEventConstructor => {
                 return Err(JsError::type_error(
@@ -7962,16 +8218,42 @@ impl JsRuntime {
                     crate::date::fields(ms).map_or(f64::NAN, |fields| fields[index] as f64),
                 )));
             }
-            BuiltinFunction::DateSetMilliseconds => {
+            BuiltinFunction::DateWeekday => {
                 let current = self.date_milliseconds(&this_value)?;
-                let input = arguments.first().unwrap_or(&JsValue::Undefined).to_number();
-                let updated = if let Some(mut fields) = crate::date::fields(current) {
-                    fields[6] = 0;
-                    crate::date::clip(
-                        crate::date::from_fields(fields.map(|v| v as f64), false) + input.trunc(),
+                return Ok(CallOutcome::Value(JsValue::Number(crate::date::weekday(
+                    current,
+                ))));
+            }
+            BuiltinFunction::DateTimezoneOffset => {
+                let current = self.date_milliseconds(&this_value)?;
+                return Ok(CallOutcome::Value(JsValue::Number(if current.is_nan() {
+                    f64::NAN
+                } else {
+                    0.0
+                })));
+            }
+            BuiltinFunction::DateSetField(_) | BuiltinFunction::DateSetTime => {
+                let current = self.date_milliseconds(&this_value)?;
+                let count = match builtin {
+                    BuiltinFunction::DateSetField(i) if i < 3 => 3 - i,
+                    BuiltinFunction::DateSetField(i) => 7 - i,
+                    _ => 1,
+                };
+                let mut input = [f64::NAN; 4];
+                for (i, argument) in arguments.iter().take(count).enumerate() {
+                    if matches!(argument, JsValue::Symbol(_)) {
+                        return Err(JsError::type_error("cannot convert Symbol to number"));
+                    }
+                    input[i] = argument.to_number();
+                }
+                let updated = if let BuiltinFunction::DateSetField(index) = builtin {
+                    crate::date::replace_fields(
+                        current,
+                        index,
+                        &input[..arguments.len().clamp(1, count)],
                     )
                 } else {
-                    f64::NAN
+                    crate::date::clip(input[0])
                 };
                 let JsValue::Object(id) = this_value else {
                     unreachable!("validated Date receiver")
@@ -8040,11 +8322,12 @@ impl JsRuntime {
                 return Ok(CallOutcome::Value(this_value));
             }
             BuiltinFunction::Math(method) => {
-                if arguments
-                    .iter()
-                    .any(|value| matches!(value, JsValue::Symbol(_)))
-                {
-                    return Err(JsError::type_error("cannot convert Symbol to number"));
+                if arguments.iter().any(|value| {
+                    matches!(value, JsValue::Symbol(_)) || self.bigint_value(value).is_some()
+                }) {
+                    return Err(JsError::type_error(
+                        "cannot convert Symbol or BigInt to number",
+                    ));
                 }
                 return Ok(CallOutcome::Value(apply_math_builtin(method, &arguments)));
             }
@@ -8094,7 +8377,11 @@ impl JsRuntime {
                 return Ok(CallOutcome::Value(this_value));
             }
             BuiltinFunction::ObjectPrototypeToString => {
-                let tag = if let JsValue::Object(id) = this_value {
+                let tag = if matches!(this_value, JsValue::BigInt(_))
+                    || matches!(this_value, JsValue::Object(id) if matches!(self.boxed_values.get(&id), Some(JsValue::BigInt(_))))
+                {
+                    "BigInt"
+                } else if let JsValue::Object(id) = this_value {
                     if self.object(id)?.kind == ObjectKind::Array {
                         "Array"
                     } else {
@@ -8107,27 +8394,33 @@ impl JsRuntime {
                     "[object {tag}]"
                 ))));
             }
-            BuiltinFunction::BoxedPrimitiveValueOf => {
-                let JsValue::Object(id) = this_value else {
-                    return Err(JsError::type_error("valueOf called on non-boxed value"));
-                };
-                return Ok(CallOutcome::Value(
-                    self.boxed_values
+            BuiltinFunction::BoxedPrimitiveValueOf(class)
+            | BuiltinFunction::BoxedPrimitiveToString(class) => {
+                let primitive = match this_value {
+                    JsValue::Object(id) => self
+                        .boxed_values
                         .get(&id)
-                        .ok_or_else(|| JsError::type_error("incompatible valueOf receiver"))?
-                        .clone(),
-                ));
-            }
-            BuiltinFunction::BoxedPrimitiveToString => {
-                let JsValue::Object(id) = this_value else {
-                    return Err(JsError::type_error("toString called on non-boxed value"));
+                        .cloned()
+                        .unwrap_or(JsValue::Undefined),
+                    v => v,
                 };
-                return Ok(CallOutcome::Value(JsValue::String(
-                    self.boxed_values
-                        .get(&id)
-                        .ok_or_else(|| JsError::type_error("incompatible toString receiver"))?
-                        .to_js_string(),
-                )));
+                if !matches!(
+                    (class, &primitive),
+                    ("String", JsValue::String(_) | JsValue::Utf16(_))
+                        | ("Number", JsValue::Number(_))
+                        | ("BigInt", JsValue::BigInt(_))
+                        | ("Boolean", JsValue::Boolean(_))
+                ) {
+                    return Err(JsError::type_error("incompatible primitive receiver"));
+                }
+                let value = if matches!(builtin, BuiltinFunction::BoxedPrimitiveValueOf(_)) {
+                    primitive
+                } else if let JsValue::BigInt(value) = primitive {
+                    return self.bigint_string(value, arguments.first());
+                } else {
+                    JsValue::String(primitive.to_js_string())
+                };
+                return Ok(CallOutcome::Value(value));
             }
             BuiltinFunction::RegExpConstructor => {
                 let previous = if let Some(JsValue::Object(id)) = arguments.first() {
@@ -8175,8 +8468,9 @@ impl JsRuntime {
                 if input.len() > 65536 {
                     return Err(JsError::execution_limit("RegExp input budget exceeded"));
                 }
-                let global = flags.contains('g');
-                let start = if global {
+                let sticky = flags.contains('y');
+                let stateful = flags.contains('g') || sticky;
+                let start = if stateful {
                     js_utf16_to_byte(
                         &input,
                         self.get_object_property(id, "lastIndex")?
@@ -8188,15 +8482,16 @@ impl JsRuntime {
                     0
                 };
                 let found = if start <= input.len() && input.is_char_boundary(start) {
-                    regex.captures_at(&input, start)
+                    regex
+                        .at(&input, start)
+                        .filter(|caps| !sticky || caps.start == start)
                 } else {
                     None
                 };
-                if global {
+                if stateful {
                     let next = found
                         .as_ref()
-                        .and_then(|caps| caps.get(0))
-                        .map_or(0, |m| js_byte_to_utf16(&input, m.end()));
+                        .map_or(0, |m| js_byte_to_utf16(&input, m.end));
                     self.object_mut(id)?
                         .properties
                         .insert("lastIndex".into(), JsValue::Number(next as f64));
@@ -8207,17 +8502,9 @@ impl JsRuntime {
                 let Some(caps) = found else {
                     return Ok(CallOutcome::Value(JsValue::Null));
                 };
-                let values = caps
-                    .iter()
-                    .take(32)
-                    .map(|part| {
-                        part.map_or(JsValue::Undefined, |m| JsValue::String(m.as_str().into()))
-                    })
-                    .collect::<Vec<_>>();
-                let result = self.js_array_from_values(values)?;
+                let result = self.js_array_from_values(caps.values())?;
                 if let JsValue::Object(array) = result {
-                    let index =
-                        js_byte_to_utf16(&input, caps.get(0).expect("full regex capture").start());
+                    let index = js_byte_to_utf16(&input, caps.start);
                     self.object_mut(array)?
                         .properties
                         .insert("index".into(), JsValue::Number(index as f64));
@@ -8290,49 +8577,18 @@ impl JsRuntime {
                     )?));
                 }
                 let regex = build_js_regex(&pattern_text, &flags)?;
-                if builtin == BuiltinFunction::StringReplace {
-                    let replacement = arguments
+                let replacement = if builtin == BuiltinFunction::StringReplace {
+                    arguments
                         .get(1)
-                        .map_or_else(|| "undefined".to_owned(), JsValue::to_js_string);
-                    // Rust's $0 corresponds to the JS replacement token $&.
-                    let replacement = replacement.replace("$&", "$0");
-                    let replaced = if flags.contains('g') {
-                        regex.replace_all(&input, replacement.as_str()).into_owned()
-                    } else {
-                        regex.replace(&input, replacement.as_str()).into_owned()
-                    };
-                    return Ok(CallOutcome::Value(JsValue::String(replaced)));
-                }
-                let values = if builtin == BuiltinFunction::StringSplit {
-                    regex
-                        .split(&input)
-                        .take(257)
-                        .map(|part| JsValue::String(part.into()))
-                        .collect::<Vec<_>>()
-                } else if flags.contains('g') {
-                    regex
-                        .find_iter(&input)
-                        .take(257)
-                        .map(|part| JsValue::String(part.as_str().into()))
-                        .collect::<Vec<_>>()
+                        .map_or_else(|| "undefined".to_owned(), JsValue::to_js_string)
                 } else {
-                    regex
-                        .captures(&input)
-                        .map(|caps| {
-                            caps.iter()
-                                .take(32)
-                                .map(|part| {
-                                    part.map_or(JsValue::Undefined, |m| {
-                                        JsValue::String(m.as_str().into())
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
+                    String::new()
                 };
-                if values.len() > 256 {
-                    return Err(JsError::execution_limit(
-                        "String RegExp result budget exceeded",
+                let mut values =
+                    regex.strings(builtin, &input, flags.contains('g'), &replacement)?;
+                if builtin == BuiltinFunction::StringReplace {
+                    return Ok(CallOutcome::Value(
+                        values.pop().expect("replacement generated"),
                     ));
                 }
                 if builtin == BuiltinFunction::StringMatch && values.is_empty() {
@@ -8404,25 +8660,15 @@ impl JsRuntime {
                     }
                     _ => this_value.clone(),
                 };
-                let text = primitive.to_js_string();
+                let units = primitive.units();
                 let index = arguments.first().map(JsValue::to_number).unwrap_or(0.0);
                 let index = if index.is_nan() { 0.0 } else { index.trunc() };
-                if index < 0.0 || index >= text.encode_utf16().count() as f64 {
+                if index < 0.0 || index >= units.len() as f64 {
                     return Ok(CallOutcome::Value(JsValue::String(String::new())));
                 }
-                let units: Vec<u16> = text.encode_utf16().collect();
-                let unit = units[index as usize];
-                // VM strings currently use valid Unicode scalar strings rather
-                // than arbitrary UTF-16 code units. A lone surrogate cannot
-                // be represented exactly; reject instead of corrupting UTF-8.
-                if (0xd800..=0xdfff).contains(&unit) {
-                    return Err(JsError::type_error(
-                        "charAt lone UTF-16 surrogate is not yet supported",
-                    ));
-                }
-                let value = String::from_utf16(&[unit])
-                    .map_err(|_| JsError::type_error("invalid charAt code unit"))?;
-                return Ok(CallOutcome::Value(JsValue::String(value)));
+                return Ok(CallOutcome::Value(JsValue::from_units(vec![
+                    units[index as usize],
+                ])));
             }
             BuiltinFunction::ArrayShift | BuiltinFunction::ArrayUnshift => {
                 let JsValue::Object(id) = this_value else {
@@ -8627,6 +8873,9 @@ impl JsRuntime {
                 )));
             }
             BuiltinFunction::NumberConstructor => {
+                if let Some(n) = arguments.first().and_then(|value| self.bigint_value(value)) {
+                    return Ok(CallOutcome::Value(JsValue::Number(n as f64)));
+                }
                 if arguments
                     .first()
                     .is_some_and(|value| matches!(value, JsValue::Symbol(_)))
@@ -8638,12 +8887,29 @@ impl JsRuntime {
                 )));
             }
             BuiltinFunction::StringConstructor => {
+                if let Some(n) = arguments.first().and_then(|value| self.bigint_value(value)) {
+                    return Ok(CallOutcome::Value(JsValue::String(n.to_string())));
+                }
+                if let Some(value @ JsValue::Object(id)) = arguments.first()
+                    && (self.object(*id)?.kind == ObjectKind::Url
+                        || self.url_params.contains_key(id))
+                {
+                    return Ok(CallOutcome::Value(JsValue::String(self.url_text(value)?)));
+                }
                 return Ok(CallOutcome::Value(JsValue::String(
                     arguments
                         .first()
                         .map(JsValue::to_js_string)
                         .unwrap_or_default(),
                 )));
+            }
+            BuiltinFunction::IsNaN | BuiltinFunction::IsFinite
+                if arguments
+                    .first()
+                    .and_then(|value| self.bigint_value(value))
+                    .is_some() =>
+            {
+                return Err(JsError::type_error("cannot convert BigInt to number"));
             }
             BuiltinFunction::IsNaN => {
                 return Ok(CallOutcome::Value(JsValue::Boolean(
@@ -8665,7 +8931,7 @@ impl JsRuntime {
             }
             BuiltinFunction::ArrayIsArray => {
                 let is_array = match arguments.first() {
-                    Some(JsValue::Object(id)) => self.object(*id)?.kind == ObjectKind::Array,
+                    Some(JsValue::Object(id)) => self.array_target(*id)?.is_some(),
                     _ => false,
                 };
                 return Ok(CallOutcome::Value(JsValue::Boolean(is_array)));
@@ -8721,6 +8987,17 @@ impl JsRuntime {
                 return self
                     .define_property_builtin(&arguments)
                     .map(CallOutcome::Value);
+            }
+            BuiltinFunction::ObjectHasOwn | BuiltinFunction::ObjectHasOwnProperty => {
+                let mut args = arguments.into_iter();
+                let receiver = if builtin == BuiltinFunction::ObjectHasOwn {
+                    args.next().unwrap_or(JsValue::Undefined)
+                } else {
+                    this_value
+                };
+                let property = args.next().unwrap_or(JsValue::Undefined);
+                let present = self.has_own_property(&receiver, property)?;
+                return Ok(CallOutcome::Value(JsValue::Boolean(present)));
             }
             BuiltinFunction::ObjectGetOwnPropertyDescriptor => {
                 let Some(JsValue::Object(id)) = arguments.first() else {
@@ -8800,12 +9077,17 @@ impl JsRuntime {
                     return Ok(CallOutcome::Value(JsValue::Object(*id)));
                 }
                 if let Some(
-                    value @ (JsValue::Boolean(_) | JsValue::Number(_) | JsValue::String(_)),
+                    value @ (JsValue::Boolean(_)
+                    | JsValue::Number(_)
+                    | JsValue::String(_)
+                    | JsValue::Utf16(_)
+                    | JsValue::BigInt(_)),
                 ) = arguments.first()
                 {
                     let class = match value {
                         JsValue::Boolean(_) => "Boolean",
                         JsValue::Number(_) => "Number",
+                        JsValue::BigInt(_) => "BigInt",
                         _ => "String",
                     };
                     return Ok(CallOutcome::Value(
@@ -8854,57 +9136,6 @@ impl JsRuntime {
                 return Ok(CallOutcome::Value(JsValue::Object(id)));
             }
             _ => {}
-        }
-        if builtin == BuiltinFunction::JsonParse {
-            if arguments
-                .get(1)
-                .is_some_and(|v| !matches!(v, JsValue::Undefined))
-            {
-                return Err(JsError::type_error(
-                    "JSON.parse reviver is not supported yet",
-                ));
-            }
-            let source = arguments
-                .first()
-                .map(JsValue::to_js_string)
-                .unwrap_or_else(|| "undefined".into());
-            let value = match crate::json::parse(&source) {
-                Ok(value) => value,
-                Err(message) => {
-                    let error = self.allocate_error_object(
-                        "SyntaxError",
-                        &message,
-                        self.syntax_error_prototype,
-                    )?;
-                    return Ok(CallOutcome::Thrown(JsValue::Object(error)));
-                }
-            };
-            return Ok(CallOutcome::Value(self.json_to_value(value, 0)?));
-        }
-        if builtin == BuiltinFunction::JsonStringify {
-            if arguments
-                .iter()
-                .skip(1)
-                .any(|v| !matches!(v, JsValue::Undefined))
-            {
-                return Err(JsError::type_error(
-                    "JSON.stringify replacer/space not supported yet",
-                ));
-            }
-            let value = arguments.first().unwrap_or(&JsValue::Undefined);
-            let output = self.json_from_value(value, &mut Vec::new(), 0);
-            return match output {
-                Ok(Some(text)) => Ok(CallOutcome::Value(JsValue::String(text))),
-                Ok(None) => Ok(CallOutcome::Value(JsValue::Undefined)),
-                Err(message) => {
-                    let error = self.allocate_error_object(
-                        "TypeError",
-                        &message,
-                        self.type_error_prototype,
-                    )?;
-                    Ok(CallOutcome::Thrown(JsValue::Object(error)))
-                }
-            };
         }
         if builtin == BuiltinFunction::OpFetchText {
             let url = arguments
@@ -9497,10 +9728,55 @@ impl JsRuntime {
             }
             return Ok(CallOutcome::Value(JsValue::Undefined));
         }
+        if let BuiltinFunction::Observer(method) = builtin {
+            return self.call_observer(method, this_value, &arguments);
+        }
+        if builtin == BuiltinFunction::DomCreateFragment {
+            if !matches!(this_value, JsValue::Object(id) if Some(id) == self.dom_document) {
+                return Err(JsError::type_error(
+                    "createDocumentFragment requires a document",
+                ));
+            }
+            return self.create_fragment();
+        }
+        if matches!(
+            builtin,
+            BuiltinFunction::DomAppendChild
+                | BuiltinFunction::DomInsertBefore
+                | BuiltinFunction::DomRemoveChild
+                | BuiltinFunction::DomReplaceChild
+        ) && (self.fragment_node(&this_value)?.is_some()
+            || self
+                .fragment_node(arguments.first().unwrap_or(&JsValue::Undefined))?
+                .is_some())
+        {
+            return self.mutate_fragment(builtin, &this_value, &arguments);
+        }
         if matches!(builtin, BuiltinFunction::DomGetElementById) {
             let Some(id) = arguments.first().map(JsValue::to_js_string) else {
                 return Ok(CallOutcome::Value(JsValue::Null));
             };
+            if let Some(root) = self.fragment_node(&this_value)? {
+                let found = self.query_descendants(root, "*")?.into_iter().find(|node| {
+                    !id.is_empty()
+                        && (self.dom_pending_ids.get(node) == Some(&id)
+                            || self
+                                .dom_attributes
+                                .get(node)
+                                .and_then(|attrs| attrs.get("id"))
+                                == Some(&id))
+                });
+                let value = match found {
+                    Some(node) => JsValue::Object(self.dom_element_object(node)?),
+                    None => JsValue::Null,
+                };
+                return Ok(CallOutcome::Value(value));
+            }
+            if !matches!(this_value, JsValue::Object(object) if Some(object) == self.dom_document) {
+                return Err(JsError::type_error(
+                    "getElementById needs a document or fragment",
+                ));
+            }
             let Some(node) = self.dom_ids.get(&id).copied() else {
                 return Ok(CallOutcome::Value(JsValue::Null));
             };
@@ -9513,52 +9789,7 @@ impl JsRuntime {
                     "createElementNS requires document receiver",
                 ));
             }
-            let namespace = match arguments.first() {
-                None | Some(JsValue::Undefined | JsValue::Null) => None,
-                Some(value) => {
-                    let text = value.to_js_string();
-                    if text.is_empty() { None } else { Some(text) }
-                }
-            };
-            if namespace.as_ref().is_some_and(|ns| ns.len() > 512) {
-                return Err(JsError::execution_limit("DOM namespace length exceeded"));
-            }
-            let Some(name) = arguments.get(1) else {
-                return Err(JsError::type_error(
-                    "createElementNS requires qualified name",
-                ));
-            };
-            let qualified_name = name.to_js_string();
-            if qualified_name.is_empty() || qualified_name.len() > 128 {
-                return Err(JsError::type_error("invalid qualified DOM name"));
-            }
-            let parts = qualified_name.split(':').collect::<Vec<_>>();
-            let valid = (parts.len() == 1 || parts.len() == 2)
-                && parts.iter().all(|part| {
-                    let mut chars = part.chars();
-                    chars
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-                        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                });
-            if !valid {
-                return Err(JsError::type_error("invalid qualified DOM name"));
-            }
-            let prefix = (parts.len() == 2).then_some(parts[0]);
-            let xml_uri = "http://www.w3.org/XML/1998/namespace";
-            let xmlns_uri = "http://www.w3.org/2000/xmlns/";
-            if prefix.is_some() && namespace.is_none()
-                || prefix == Some("xml") && namespace.as_deref() != Some(xml_uri)
-                || (prefix == Some("xmlns") || qualified_name == "xmlns")
-                    && namespace.as_deref() != Some(xmlns_uri)
-                || namespace.as_deref() == Some(xmlns_uri)
-                    && prefix != Some("xmlns")
-                    && qualified_name != "xmlns"
-            {
-                return Err(JsError::type_error(
-                    "invalid DOM namespace/prefix combination",
-                ));
-            }
+            let (qualified_name, namespace) = Self::checked_dom_namespace(&arguments)?;
             let node = self.allocate_virtual_dom_node()?;
             self.dom_tags.insert(node, qualified_name.clone());
             self.dom_namespaces.insert(node, namespace.clone());
@@ -9576,17 +9807,7 @@ impl JsRuntime {
                     "createElement requires document receiver",
                 ));
             }
-            let Some(value) = arguments.first() else {
-                return Err(JsError::type_error("createElement requires tag name"));
-            };
-            let tag = value.to_js_string().to_ascii_lowercase();
-            if tag.is_empty()
-                || tag.len() > 64
-                || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || !tag.as_bytes()[0].is_ascii_alphabetic()
-            {
-                return Err(JsError::type_error("invalid DOM tag name"));
-            }
+            let tag = Self::checked_html_tag(&arguments)?;
             let virtual_node = self.allocate_virtual_dom_node()?;
             self.dom_tags.insert(virtual_node, tag.clone());
             self.dom_namespaces
@@ -9598,10 +9819,13 @@ impl JsRuntime {
             let object = self.dom_element_object(virtual_node)?;
             return Ok(CallOutcome::Value(JsValue::Object(object)));
         }
-        if builtin == BuiltinFunction::DomCreateTextNode {
+        if matches!(
+            builtin,
+            BuiltinFunction::DomCreateTextNode | BuiltinFunction::DomCreateComment
+        ) {
             if !matches!(this_value,JsValue::Object(object) if Some(object)==self.dom_document) {
                 return Err(JsError::type_error(
-                    "createTextNode requires document receiver",
+                    "character data creation requires document receiver",
                 ));
             }
             let text = arguments
@@ -9609,26 +9833,20 @@ impl JsRuntime {
                 .unwrap_or(&JsValue::Undefined)
                 .to_js_string();
             if text.len() > 64 * 1024 {
-                return Err(JsError::execution_limit("createTextNode budget exceeded"));
+                return Err(JsError::execution_limit("character data budget exceeded"));
             }
             let node = self.allocate_virtual_dom_node()?;
             self.dom_text.insert(node, text.clone());
-            self.dom_text_nodes.insert(node);
-            self.dom_operations.push(DomOperation::CreateText {
-                node,
-                text: text.clone(),
-            });
-            let object = self.allocate_object(
-                ObjectKind::DomText(node),
-                Some(self.object_prototype),
-                HashMap::from([
-                    ("textContent".into(), JsValue::String(text.clone())),
-                    ("nodeValue".into(), JsValue::String(text.clone())),
-                    ("data".into(), JsValue::String(text)),
-                    ("nodeType".into(), JsValue::Number(3.0)),
-                ]),
-            )?;
-            self.dom_node_objects.insert(node, object);
+            if builtin == BuiltinFunction::DomCreateComment {
+                self.dom_comment_nodes.insert(node);
+                self.dom_operations
+                    .push(DomOperation::CreateComment { node, data: text });
+            } else {
+                self.dom_text_nodes.insert(node);
+                self.dom_operations
+                    .push(DomOperation::CreateText { node, text });
+            }
+            let object = self.dom_any_node_object(node)?;
             return Ok(CallOutcome::Value(JsValue::Object(object)));
         }
         if matches!(
@@ -9942,19 +10160,49 @@ impl JsRuntime {
             dispatched?;
             return Ok(CallOutcome::Value(JsValue::Undefined));
         }
+        if let BuiltinFunction::DomCharacterData(operation) = builtin {
+            return self.character_data(operation, this_value, &arguments);
+        }
+        if builtin == BuiltinFunction::DomGetRootNode {
+            let JsValue::Object(receiver) = this_value else {
+                return Err(JsError::type_error("getRootNode requires a DOM node"));
+            };
+            return Ok(CallOutcome::Value(JsValue::Object(
+                self.node_root(receiver)?,
+            )));
+        }
         if builtin == BuiltinFunction::DomContains {
             let JsValue::Object(receiver) = this_value else {
                 return Err(JsError::type_error("contains requires DOM node receiver"));
             };
+            if self.dom_document == Some(receiver) {
+                let contained = match arguments.first() {
+                    Some(JsValue::Object(id)) if *id == receiver => true,
+                    Some(JsValue::Object(id))
+                        if matches!(
+                            self.object(*id)?.kind,
+                            ObjectKind::DomElement(_) | ObjectKind::DomCharacterData(_)
+                        ) =>
+                    {
+                        self.node_root(*id)? == receiver
+                    }
+                    _ => false,
+                };
+                return Ok(CallOutcome::Value(JsValue::Boolean(contained)));
+            }
             let root = match self.object(receiver)?.kind {
-                ObjectKind::DomElement(node) | ObjectKind::DomText(node) => node,
+                ObjectKind::DomElement(node)
+                | ObjectKind::DomCharacterData(node)
+                | ObjectKind::DomFragment(node) => node,
                 _ => return Err(JsError::type_error("contains requires DOM node receiver")),
             };
             let Some(JsValue::Object(argument)) = arguments.first() else {
                 return Ok(CallOutcome::Value(JsValue::Boolean(false)));
             };
             let current = match self.object(*argument)?.kind {
-                ObjectKind::DomElement(node) | ObjectKind::DomText(node) => Some(node),
+                ObjectKind::DomElement(node)
+                | ObjectKind::DomCharacterData(node)
+                | ObjectKind::DomFragment(node) => Some(node),
                 _ => None,
             };
             let mut cursor = current;
@@ -10139,11 +10387,14 @@ impl JsRuntime {
                 if self.dom_operations.len() >= 256 {
                     return Err(JsError::execution_limit("DOM mutation budget exceeded"));
                 }
+                self.observe_children(parent, &[], &[node], None)?;
                 self.dom_pending_parents.remove(&node);
-                self.dom_operations.push(DomOperation::RemoveChild {
-                    parent,
-                    child: node,
-                });
+                if !self.is_fragment_parent(parent) {
+                    self.dom_operations.push(DomOperation::RemoveChild {
+                        parent,
+                        child: node,
+                    });
+                }
                 self.detach_dom_subtree(node)?;
             }
             return Ok(CallOutcome::Value(JsValue::Undefined));
@@ -10160,7 +10411,7 @@ impl JsRuntime {
                     return Err(JsError::type_error("replaceChild expects two nodes"));
                 };
                 let node = match self.object(*id)?.kind {
-                    ObjectKind::DomElement(n) | ObjectKind::DomText(n) => n,
+                    ObjectKind::DomElement(n) | ObjectKind::DomCharacterData(n) => n,
                     _ => return Err(JsError::type_error("replaceChild expects DOM nodes")),
                 };
                 Ok((node, *id))
@@ -10184,6 +10435,7 @@ impl JsRuntime {
                 return Err(JsError::execution_limit("DOM replace budget exceeded"));
             }
             if new_child != old_child {
+                self.observe_move(parent, new_child, Some(old_child), &[old_child])?;
                 self.dom_operations.push(DomOperation::ReplaceChild {
                     parent,
                     new_child,
@@ -10248,8 +10500,8 @@ impl JsRuntime {
             let root = match this_value {
                 JsValue::Object(id) if Some(id) == self.dom_document => 0,
                 JsValue::Object(id) => match self.object(id)?.kind {
-                    ObjectKind::DomElement(node) => node,
-                    _ => return Err(JsError::type_error("selector requires Document or Element")),
+                    ObjectKind::DomElement(node) | ObjectKind::DomFragment(node) => node,
+                    _ => return Err(JsError::type_error("invalid selector root")),
                 },
                 _ => return Err(JsError::type_error("selector requires DOM receiver")),
             };
@@ -10361,6 +10613,13 @@ impl JsRuntime {
                 ));
             }
             if builtin == BuiltinFunction::DomRemoveAttribute {
+                if self
+                    .dom_attributes
+                    .get(&node)
+                    .is_some_and(|attrs| attrs.contains_key(&name))
+                {
+                    self.observe_attribute(node, &name)?;
+                }
                 self.dom_attributes.entry(node).or_default().remove(&name);
                 if name == "id" {
                     self.dom_ids.retain(|_, value| *value != node);
@@ -10382,6 +10641,7 @@ impl JsRuntime {
                     "DOM attribute value length budget exceeded",
                 ));
             }
+            self.observe_attribute(node, &name)?;
             if name == "id" {
                 self.dom_ids.retain(|_, old| *old != node);
                 self.dom_pending_ids.insert(node, value.clone());
@@ -10414,7 +10674,7 @@ impl JsRuntime {
                 return Err(JsError::type_error("DOM child argument required"));
             };
             let child = match self.object(*child_object)?.kind {
-                ObjectKind::DomElement(node) | ObjectKind::DomText(node) => node,
+                ObjectKind::DomElement(node) | ObjectKind::DomCharacterData(node) => node,
                 _ => return Err(JsError::type_error("DOM child argument must be a node")),
             };
             if builtin == BuiltinFunction::DomRemoveChild {
@@ -10426,6 +10686,7 @@ impl JsRuntime {
                 if self.dom_operations.len() >= 256 {
                     return Err(JsError::execution_limit("DOM operation budget exceeded"));
                 }
+                self.observe_children(parent, &[], &[child], None)?;
                 self.dom_pending_parents.remove(&child);
                 self.dom_operations
                     .push(DomOperation::RemoveChild { parent, child });
@@ -10435,7 +10696,7 @@ impl JsRuntime {
             let reference = match arguments.get(1) {
                 Some(JsValue::Object(ref_object)) => {
                     let reference = match self.object(*ref_object)?.kind {
-                        ObjectKind::DomElement(node) | ObjectKind::DomText(node) => node,
+                        ObjectKind::DomElement(node) | ObjectKind::DomCharacterData(node) => node,
                         _ => return Err(JsError::type_error("invalid insertBefore reference")),
                     };
                     Some(reference)
@@ -10471,6 +10732,7 @@ impl JsRuntime {
             if self.dom_operations.len() >= 256 {
                 return Err(JsError::execution_limit("DOM operation budget exceeded"));
             }
+            self.observe_move(parent, child, reference, &[])?;
             self.stage_dom_move(parent, child, reference);
             self.dom_operations.push(DomOperation::InsertBefore {
                 parent,
@@ -10486,18 +10748,31 @@ impl JsRuntime {
             let JsValue::Object(parent_id) = this_value.clone() else {
                 return Err(JsError::type_error("append requires element receiver"));
             };
-            if !matches!(self.object(parent_id)?.kind, ObjectKind::DomElement(_)) {
+            if !matches!(
+                self.object(parent_id)?.kind,
+                ObjectKind::DomElement(_) | ObjectKind::DomFragment(_)
+            ) {
                 return Err(JsError::type_error("append requires element receiver"));
             }
             if arguments.len() > 256 {
                 return Err(JsError::execution_limit("append argument budget exceeded"));
+            }
+            if arguments.iter().any(|arg| {
+                matches!(arg, JsValue::Object(id)
+                if self.object(*id).is_ok_and(|o| o.kind == ObjectKind::InertNode))
+            }) {
+                return Err(JsError::type_error(
+                    "cross-document insertion is not supported",
+                ));
             }
             for value in arguments {
                 let node = match value {
                     JsValue::Object(id)
                         if matches!(
                             self.object(id)?.kind,
-                            ObjectKind::DomElement(_) | ObjectKind::DomText(_)
+                            ObjectKind::DomElement(_)
+                                | ObjectKind::DomCharacterData(_)
+                                | ObjectKind::DomFragment(_)
                         ) =>
                     {
                         JsValue::Object(id)
@@ -10538,7 +10813,7 @@ impl JsRuntime {
                 return Err(JsError::type_error("appendChild requires a DOM element"));
             };
             let child = match self.object(*child_id)?.kind {
-                ObjectKind::DomElement(node) | ObjectKind::DomText(node) => node,
+                ObjectKind::DomElement(node) | ObjectKind::DomCharacterData(node) => node,
                 _ => return Err(JsError::type_error("appendChild requires a DOM node")),
             };
             if parent == child {
@@ -10562,6 +10837,7 @@ impl JsRuntime {
                     "dynamic DOM mutation budget exceeded",
                 ));
             }
+            self.observe_move(parent, child, None, &[])?;
             self.stage_dom_move(parent, child, None);
             self.dom_operations
                 .push(DomOperation::AppendChild { parent, child });
@@ -10717,6 +10993,7 @@ impl JsRuntime {
             BuiltinFunction::TypeError => ("TypeError", self.type_error_prototype),
             BuiltinFunction::ReferenceError => ("ReferenceError", self.reference_error_prototype),
             BuiltinFunction::SyntaxError => ("SyntaxError", self.syntax_error_prototype),
+            BuiltinFunction::RangeError => ("RangeError", self.range_error_prototype),
             BuiltinFunction::DomGetElementById
             | BuiltinFunction::DomGetElementsByTagName
             | BuiltinFunction::DomQuerySelector
@@ -10728,6 +11005,7 @@ impl JsRuntime {
             | BuiltinFunction::DomCreateElement
             | BuiltinFunction::DomCreateElementNS
             | BuiltinFunction::DomCreateTextNode
+            | BuiltinFunction::DomCreateComment
             | BuiltinFunction::DomAppendChild
             | BuiltinFunction::DomAppend
             | BuiltinFunction::DomInsertBefore
@@ -10751,8 +11029,24 @@ impl JsRuntime {
             | BuiltinFunction::CanvasFillRect
             | BuiltinFunction::CanvasClearRect
             | BuiltinFunction::DomElementConstructor
+            | BuiltinFunction::DomNodeConstructor
+            | BuiltinFunction::DomTextConstructor
+            | BuiltinFunction::DomCommentConstructor
+            | BuiltinFunction::DomGetRootNode
+            | BuiltinFunction::DomCharacterData(_)
+            | BuiltinFunction::DomFragmentConstructor
+            | BuiltinFunction::DomCreateFragment
+            | BuiltinFunction::DomCreateHtmlDocument
             | BuiltinFunction::DomCustomEventConstructor
             | BuiltinFunction::DomMouseEventConstructor
+            | BuiltinFunction::Generator(_)
+            | BuiltinFunction::Proxy(_)
+            | BuiltinFunction::Standard(_)
+            | BuiltinFunction::Collection(_)
+            | BuiltinFunction::Url(_)
+            | BuiltinFunction::Buffer(_)
+            | BuiltinFunction::Observer(_)
+            | BuiltinFunction::Walker(_)
             | BuiltinFunction::DomCreateEvent
             | BuiltinFunction::DomInitEvent
             | BuiltinFunction::DomStyleSetProperty
@@ -10769,6 +11063,10 @@ impl JsRuntime {
             | BuiltinFunction::EventComposedPath
             | BuiltinFunction::LifecycleAddEventListener
             | BuiltinFunction::LifecycleRemoveEventListener
+            | BuiltinFunction::Eval
+            | BuiltinFunction::BigInt
+            | BuiltinFunction::FunctionConstructor
+            | BuiltinFunction::FunctionPrototype
             | BuiltinFunction::FunctionCall
             | BuiltinFunction::FunctionApply
             | BuiltinFunction::FunctionBind
@@ -10830,6 +11128,8 @@ impl JsRuntime {
             | BuiltinFunction::ArrayUnshift
             | BuiltinFunction::ObjectCreate
             | BuiltinFunction::ObjectGetOwnPropertyDescriptor
+            | BuiltinFunction::ObjectHasOwn
+            | BuiltinFunction::ObjectHasOwnProperty
             | BuiltinFunction::ObjectDefineProperty
             | BuiltinFunction::ObjectConstructor
             | BuiltinFunction::ArrayConstructor
@@ -10847,7 +11147,10 @@ impl JsRuntime {
             | BuiltinFunction::DateToISOString
             | BuiltinFunction::DateToUTCString
             | BuiltinFunction::DateUtcField(_)
-            | BuiltinFunction::DateSetMilliseconds
+            | BuiltinFunction::DateSetField(_)
+            | BuiltinFunction::DateSetTime
+            | BuiltinFunction::DateWeekday
+            | BuiltinFunction::DateTimezoneOffset
             | BuiltinFunction::PerformanceNow
             | BuiltinFunction::Console(_)
             | BuiltinFunction::ArrayIsArray
@@ -10857,8 +11160,8 @@ impl JsRuntime {
             | BuiltinFunction::ObjectIs
             | BuiltinFunction::ObjectPrototypeValueOf
             | BuiltinFunction::ObjectPrototypeToString
-            | BuiltinFunction::BoxedPrimitiveValueOf
-            | BuiltinFunction::BoxedPrimitiveToString => {
+            | BuiltinFunction::BoxedPrimitiveValueOf(_)
+            | BuiltinFunction::BoxedPrimitiveToString(_) => {
                 unreachable!("handled above")
             }
         };
@@ -10899,16 +11202,104 @@ impl JsRuntime {
             return self.construct_value(target.clone(), merged, steps, call_depth + 1);
         }
 
+        if let FunctionImplementation::Class { template, closure } = &function.implementation {
+            return self.construct_class(
+                function_id,
+                function_id,
+                template,
+                *closure,
+                arguments,
+                steps,
+                call_depth,
+            );
+        }
         if let FunctionImplementation::User { template, .. } = &function.implementation
-            && (template.is_arrow || template.is_async)
+            && (template.is_arrow
+                || template.is_async
+                || template.is_method
+                || template.is_generator)
         {
             return Err(JsError::type_error(
                 "arrow and async functions are not constructors",
             ));
         }
         if let FunctionImplementation::Builtin(builtin) = function.implementation {
-            if builtin == BuiltinFunction::DomElementConstructor {
-                return Err(JsError::type_error("Illegal constructor: Element"));
+            if matches!(builtin, BuiltinFunction::Generator(_)) {
+                return Err(JsError::type_error("generator method is not a constructor"));
+            }
+            if let BuiltinFunction::Proxy(op) = builtin {
+                return match op {
+                    proxy::Op::Construct => self.make_proxy(&arguments, false),
+                    proxy::Op::Invoke => {
+                        let list = self.js_array_from_values(arguments)?;
+                        self.proxy_op(function_id, "construct", &[list, callee], steps, call_depth)
+                    }
+                    _ => Err(JsError::type_error("not a constructor")),
+                };
+            }
+            if matches!(builtin, BuiltinFunction::Standard(_)) {
+                return Err(JsError::type_error("not a constructor"));
+            }
+            if matches!(builtin, BuiltinFunction::Walker(_)) {
+                return Err(JsError::type_error("illegal TreeWalker constructor"));
+            }
+            if let BuiltinFunction::Observer(method) = builtin {
+                return self.new_observer(function_id, method, &arguments);
+            }
+            if let BuiltinFunction::Buffer(op) = builtin {
+                return self.construct_buffer(op, &arguments);
+            }
+            if let BuiltinFunction::Url(op) = builtin {
+                return self.construct_url(op, &arguments);
+            }
+            if let BuiltinFunction::Collection(op) = builtin {
+                return self.construct_collection(function_id, op, arguments);
+            }
+            if matches!(
+                builtin,
+                BuiltinFunction::DomNodeConstructor | BuiltinFunction::DomElementConstructor
+            ) {
+                return Err(JsError::type_error("illegal DOM interface constructor"));
+            }
+            if matches!(
+                builtin,
+                BuiltinFunction::DomCharacterData(_)
+                    | BuiltinFunction::DomCreateFragment
+                    | BuiltinFunction::DomGetRootNode
+            ) {
+                return Err(JsError::type_error("DOM method is not a constructor"));
+            }
+            if builtin == BuiltinFunction::DomCreateHtmlDocument {
+                return Err(JsError::type_error(
+                    "createHTMLDocument is not a constructor",
+                ));
+            }
+            if builtin == BuiltinFunction::DomFragmentConstructor {
+                return self.create_fragment();
+            }
+            if builtin == BuiltinFunction::DomCreateComment {
+                return Err(JsError::type_error("createComment is not a constructor"));
+            }
+            if matches!(
+                builtin,
+                BuiltinFunction::DomTextConstructor | BuiltinFunction::DomCommentConstructor
+            ) {
+                let document = self
+                    .dom_document
+                    .ok_or_else(|| JsError::type_error("character data requires a document"))?;
+                let text = match arguments.into_iter().next() {
+                    None | Some(JsValue::Undefined) => JsValue::String(String::new()),
+                    Some(value) => value,
+                };
+                return self.call_builtin(
+                    if builtin == BuiltinFunction::DomCommentConstructor {
+                        BuiltinFunction::DomCreateComment
+                    } else {
+                        BuiltinFunction::DomCreateTextNode
+                    },
+                    JsValue::Object(document),
+                    vec![text],
+                );
             }
             if builtin == BuiltinFunction::DomMouseEventConstructor {
                 return self.construct_mouse_event(function_id, arguments);
@@ -10964,7 +11355,10 @@ impl JsRuntime {
                     | BuiltinFunction::DateToISOString
                     | BuiltinFunction::DateToUTCString
                     | BuiltinFunction::DateUtcField(_)
-                    | BuiltinFunction::DateSetMilliseconds
+                    | BuiltinFunction::DateSetField(_)
+                    | BuiltinFunction::DateSetTime
+                    | BuiltinFunction::DateWeekday
+                    | BuiltinFunction::DateTimezoneOffset
                     | BuiltinFunction::PerformanceNow
                     | BuiltinFunction::RequestAnimationFrame
                     | BuiltinFunction::CancelAnimationFrame
@@ -10974,6 +11368,12 @@ impl JsRuntime {
                     | BuiltinFunction::StringIndexOf
                     | BuiltinFunction::StringIncludes
                     | BuiltinFunction::StringConcat
+                    | BuiltinFunction::Eval
+                    | BuiltinFunction::BigInt
+                    | BuiltinFunction::JsonParse
+                    | BuiltinFunction::JsonStringify
+                    | BuiltinFunction::FunctionPrototype
+                    | BuiltinFunction::FunctionCall
                     | BuiltinFunction::FunctionApply
                     | BuiltinFunction::FunctionBind
                     | BuiltinFunction::ArrayIncludes
@@ -10991,6 +11391,8 @@ impl JsRuntime {
                     | BuiltinFunction::ArrayUnshift
                     | BuiltinFunction::ObjectCreate
                     | BuiltinFunction::ObjectGetOwnPropertyDescriptor
+                    | BuiltinFunction::ObjectHasOwn
+                    | BuiltinFunction::ObjectHasOwnProperty
                     | BuiltinFunction::ObjectDefineProperty
                     | BuiltinFunction::NumberIsNaN
                     | BuiltinFunction::NumberIsFinite
@@ -11054,6 +11456,74 @@ impl JsRuntime {
         Some(&binding.value)
     }
 
+    fn read_binding(
+        &mut self,
+        start: EnvironmentId,
+        name: &str,
+        type_query: bool,
+        steps: &mut usize,
+        call_depth: usize,
+    ) -> Result<CallOutcome, JsError> {
+        let value = match self.load_binding(start, name) {
+            Ok(value) => value.clone(),
+            Err(error) if type_query && error.kind == JsErrorKind::Reference => JsValue::Undefined,
+            Err(error) => return Err(error),
+        };
+        // The global object record can hold an internal accessor descriptor.
+        // Only an unresolved name is safe under typeof, never a throwing getter.
+        if let JsValue::Object(id) = value
+            && self.object(id)?.kind == ObjectKind::AccessorDescriptor
+        {
+            let Some(getter) = self.object(id)?.properties.get("get").cloned() else {
+                return Ok(CallOutcome::Value(JsValue::Undefined));
+            };
+            return self.call_value(
+                getter,
+                JsValue::Object(self.global_object),
+                Vec::new(),
+                steps,
+                call_depth + 1,
+            );
+        }
+        Ok(CallOutcome::Value(value))
+    }
+
+    fn write_binding(
+        &mut self,
+        start: EnvironmentId,
+        name: &str,
+        value: JsValue,
+        steps: &mut usize,
+        call_depth: usize,
+    ) -> Result<CallOutcome, JsError> {
+        if let Some(JsValue::Object(id)) = self.heap[self.global_object.slot()].properties.get(name)
+            && self.object(*id)?.kind == ObjectKind::AccessorDescriptor
+            && self
+                .find_binding_environment(start, name)
+                .is_none_or(|env| {
+                    env == self.global_env
+                        && self.environments[env.slot()].bindings[name].declaration_kind
+                            == VariableKind::Var
+                })
+        {
+            if let Some(setter) = self.object(*id)?.properties.get("set").cloned() {
+                return self.call_value(
+                    setter,
+                    JsValue::Object(self.global_object),
+                    vec![value],
+                    steps,
+                    call_depth + 1,
+                );
+            }
+            if self.environments[start.slot()].strict {
+                return Err(JsError::type_error("global property has no setter"));
+            }
+        } else {
+            self.assign_binding(start, name, value)?;
+        }
+        Ok(CallOutcome::Value(JsValue::Undefined))
+    }
+
     fn load_binding(&self, start: EnvironmentId, name: &str) -> Result<&JsValue, JsError> {
         if let Some(environment) = self.find_binding_environment(start, name) {
             if self.environments[environment.slot()].kind == EnvironmentKind::Module
@@ -11069,6 +11539,13 @@ impl JsRuntime {
                     .ok_or_else(|| JsError::reference("uninitialized module binding"));
             }
             let binding = &self.environments[environment.slot()].bindings[name];
+            if name == "this"
+                && matches!(&binding.value, JsValue::Symbol(s) if s.id == classes::UNINITIALIZED_THIS)
+            {
+                return Err(JsError::reference(
+                    "must call super() before accessing this",
+                ));
+            }
             // A classic var global is a window property: writes through window
             // must be visible to bare-name reads without creating a second value.
             if environment == self.global_env
@@ -11097,7 +11574,7 @@ impl JsRuntime {
         // to an unresolvable reference creates a mutable global binding.
         let environment = if let Some(env) = self.find_binding_environment(start, name) {
             env
-        } else if self.environments[start.slot()].module_code {
+        } else if self.environments[start.slot()].strict {
             if self.heap[self.global_object.slot()]
                 .properties
                 .contains_key(name)
@@ -11240,14 +11717,14 @@ impl JsRuntime {
         {
             return Err(JsError::type_error("invalid parent lexical environment"));
         }
-        let module_code = kind == EnvironmentKind::Module
-            || parent.is_some_and(|id| self.environments[id.slot()].module_code);
+        let strict = kind == EnvironmentKind::Module
+            || parent.is_some_and(|id| self.environments[id.slot()].strict);
         if let Some(slot) = self.free_environments.pop() {
             let generation = self.environments[slot].generation;
             self.environments[slot] = Environment {
                 parent,
                 kind,
-                module_code,
+                strict,
                 bindings: HashMap::new(),
                 alive: true,
                 generation,
@@ -11258,7 +11735,7 @@ impl JsRuntime {
             self.environments.push(Environment {
                 parent,
                 kind,
-                module_code,
+                strict,
                 bindings: HashMap::new(),
                 alive: true,
                 generation: 0,
@@ -11364,6 +11841,9 @@ impl JsRuntime {
                     .cloned(),
             }
         };
+        if old.is_none() && !self.object(*target)?.extensible {
+            return Err(JsError::type_error("cannot extend object"));
+        }
         let old_flags = if old.is_some() {
             self.own_property_attributes(*target, &key)?
         } else {
@@ -11472,6 +11952,7 @@ impl JsRuntime {
         self.set_property_attributes(*target, key.clone(), flags)?;
         match key {
             PropertyKey::Name(name) => {
+                self.note_key(*target, &name);
                 self.object_mut(*target)?.properties.insert(name, next);
             }
             PropertyKey::Symbol(id) => {
@@ -11482,6 +11963,36 @@ impl JsRuntime {
             }
         }
         Ok(JsValue::Object(*target))
+    }
+
+    // Test descriptor presence without evaluating getters or walking prototypes.
+    fn has_own_property(&self, receiver: &JsValue, key: JsValue) -> Result<bool, JsError> {
+        let string = match receiver {
+            JsValue::Null | JsValue::Undefined => {
+                return Err(JsError::type_error("cannot inspect null or undefined"));
+            }
+            JsValue::Object(id) => {
+                let object = self.object(*id)?;
+                if let JsValue::Symbol(symbol) = &key {
+                    return Ok(object
+                        .symbol_properties
+                        .as_ref()
+                        .is_some_and(|map| map.contains_key(&symbol.id)));
+                }
+                if object.properties.contains_key(&key.to_js_string()) {
+                    return Ok(true);
+                }
+                self.boxed_values.get(id)
+            }
+            primitive => Some(primitive),
+        };
+        let Some(JsValue::String(text)) = string else {
+            return Ok(false);
+        };
+        let key = to_property_key(key);
+        Ok(key == "length"
+            || array_index(&key)
+                .is_some_and(|index| (index as usize) < text.encode_utf16().count()))
     }
 
     fn own_property_attributes(
@@ -11496,6 +12007,16 @@ impl JsRuntime {
             .and_then(|attributes| attributes.get(key))
         {
             return Ok(*found);
+        }
+        if object.kind == ObjectKind::RegExp
+            && matches!(key, PropertyKey::Name(name) if matches!(name.as_str(),
+                "source" | "flags" | "sticky" | "multiline" | "dotAll" | "unicode" |
+                "global" | "ignoreCase" | "lastIndex" | "test" | "exec"))
+        {
+            return Ok(PropertyAttributes {
+                enumerable: false,
+                ..PropertyAttributes::default()
+            });
         }
         if object.kind == ObjectKind::Array
             && matches!(key, PropertyKey::Name(name) if name == "length")
@@ -11548,7 +12069,189 @@ impl JsRuntime {
         Ok(())
     }
 
-    fn get_symbol_property(&self, target: &JsValue, symbol: &JsSymbol) -> Result<JsValue, JsError> {
+    /// Literal definitions and spread create own properties directly. An
+    /// inherited setter, including __proto__, must never run for these writes.
+    fn define_literal_property(
+        &mut self,
+        target: ObjectId,
+        key: PropertyKey,
+        mut value: JsValue,
+        kind: ObjectPropertyKind,
+    ) -> Result<(), JsError> {
+        let object = self.object(target)?;
+        let previous = match &key {
+            PropertyKey::Name(name) => object.properties.get(name),
+            PropertyKey::Symbol(id) => object.symbol_properties.as_ref().and_then(|m| m.get(id)),
+        };
+        if previous.is_none()
+            && object.properties.len() + object.symbol_properties.as_ref().map_or(0, |m| m.len())
+                >= 4096
+        {
+            return Err(JsError::execution_limit(
+                "object literal property budget exceeded",
+            ));
+        }
+        if matches!(
+            kind,
+            ObjectPropertyKind::Getter | ObjectPropertyKind::Setter
+        ) {
+            let descriptor = match previous {
+                Some(JsValue::Object(id))
+                    if self.object(*id)?.kind == ObjectKind::AccessorDescriptor =>
+                {
+                    *id
+                }
+                _ => self.allocate_object(ObjectKind::AccessorDescriptor, None, HashMap::new())?,
+            };
+            let slot = if kind == ObjectPropertyKind::Getter {
+                "get"
+            } else {
+                "set"
+            };
+            self.object_mut(descriptor)?
+                .properties
+                .insert(slot.into(), value);
+            value = JsValue::Object(descriptor);
+        }
+        if let PropertyKey::Name(name) = &key {
+            self.note_key(target, name);
+        }
+        let object = self.object_mut(target)?;
+        match key {
+            PropertyKey::Name(name) => {
+                object.properties.insert(name, value);
+            }
+            PropertyKey::Symbol(id) => {
+                object
+                    .symbol_properties
+                    .get_or_insert_with(Default::default)
+                    .insert(id, value);
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_data_properties(
+        &mut self,
+        target: ObjectId,
+        source: JsValue,
+        excluded: &[String],
+    ) -> Result<(), JsError> {
+        match source {
+            JsValue::Object(id) => {
+                // Snapshot names before getters run, then recheck each current
+                // own descriptor. A getter may remove a later property.
+                let donor = self.object(id)?;
+                let count = donor.properties.len()
+                    + donor.symbol_properties.as_ref().map_or(0, |m| m.len());
+                if count > 4096 {
+                    return Err(JsError::execution_limit(
+                        "object spread property budget exceeded",
+                    ));
+                }
+                let mut keys = Vec::with_capacity(count);
+                for name in self.own_names(&source, true)? {
+                    if !(donor.kind == ObjectKind::Array && name == "length")
+                        && !excluded.contains(&name)
+                    {
+                        keys.push(PropertyKey::Name(name));
+                    }
+                }
+                if let Some(symbols) = &donor.symbol_properties {
+                    keys.extend(symbols.keys().copied().map(PropertyKey::Symbol));
+                }
+                for key in keys {
+                    if !self.own_property_attributes(id, &key)?.enumerable {
+                        continue;
+                    }
+                    let item = match &key {
+                        PropertyKey::Name(name)
+                            if self.object(id)?.properties.contains_key(name) =>
+                        {
+                            self.get_property(&source, name)?
+                        }
+                        PropertyKey::Symbol(symbol)
+                            if self
+                                .object(id)?
+                                .symbol_properties
+                                .as_ref()
+                                .is_some_and(|m| m.contains_key(symbol)) =>
+                        {
+                            self.get_symbol_property(
+                                &source,
+                                &JsSymbol {
+                                    id: *symbol,
+                                    description: None,
+                                },
+                            )?
+                        }
+                        _ => continue,
+                    };
+                    self.define_literal_property(target, key, item, ObjectPropertyKind::Data)?;
+                }
+            }
+            JsValue::String(_) | JsValue::Utf16(_) => {
+                for (index, unit) in source.units().into_iter().enumerate() {
+                    if index >= 4096 {
+                        return Err(JsError::execution_limit(
+                            "string spread property budget exceeded",
+                        ));
+                    }
+                    let name = index.to_string();
+                    if !excluded.contains(&name) {
+                        self.define_literal_property(
+                            target,
+                            PropertyKey::Name(name),
+                            JsValue::from_units(vec![unit]),
+                            ObjectPropertyKind::Data,
+                        )?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn get_symbol_property(
+        &mut self,
+        target: &JsValue,
+        symbol: &JsSymbol,
+    ) -> Result<JsValue, JsError> {
+        let value = self.lookup_symbol_property(target, symbol)?;
+        if let JsValue::Object(id) = value
+            && self.object(id)?.kind == ObjectKind::AccessorDescriptor
+        {
+            return match self.object(id)?.properties.get("get").cloned() {
+                Some(getter) => self.call_accessor(getter, target.clone(), Vec::new()),
+                None if classes::private_symbol(symbol) => {
+                    Err(JsError::type_error("private getter is missing"))
+                }
+                None => Ok(JsValue::Undefined),
+            };
+        }
+        Ok(value)
+    }
+
+    fn lookup_symbol_property(
+        &self,
+        target: &JsValue,
+        symbol: &JsSymbol,
+    ) -> Result<JsValue, JsError> {
+        if classes::private_symbol(symbol) {
+            if let JsValue::Object(id) = target
+                && let Some(value) = self
+                    .object(*id)?
+                    .symbol_properties
+                    .as_ref()
+                    .and_then(|p| p.get(&symbol.id))
+            {
+                return Ok(value.clone());
+            }
+            return Err(JsError::type_error(
+                "receiver does not declare this private member",
+            ));
+        }
         let JsValue::Object(id) = target else {
             return if matches!(target, JsValue::Null | JsValue::Undefined) {
                 Err(JsError::type_error(
@@ -11579,6 +12282,13 @@ impl JsRuntime {
     }
 
     fn has_symbol_property(&self, start: ObjectId, symbol: &JsSymbol) -> Result<bool, JsError> {
+        if classes::private_symbol(symbol) {
+            return Ok(self
+                .object(start)?
+                .symbol_properties
+                .as_ref()
+                .is_some_and(|p| p.contains_key(&symbol.id)));
+        }
         let mut current = Some(start);
         let mut remaining = self.heap.len().saturating_add(1);
         while let Some(id) = current {
@@ -11613,16 +12323,32 @@ impl JsRuntime {
         if self.object(*id)?.kind == ObjectKind::Location {
             return Err(JsError::type_error("location navigation is not supported"));
         }
+        if let JsValue::Object(descriptor) = self.lookup_symbol_property(target, symbol)?
+            && self.object(descriptor)?.kind == ObjectKind::AccessorDescriptor
+        {
+            if let Some(setter) = self.object(descriptor)?.properties.get("set").cloned() {
+                self.call_accessor(setter, target.clone(), vec![value])?;
+            } else if classes::private_symbol(symbol) {
+                return Err(JsError::type_error("private setter is missing"));
+            }
+            return Ok(());
+        }
         let present = self
             .object(*id)?
             .symbol_properties
             .as_ref()
             .is_some_and(|map| map.contains_key(&symbol.id));
+        if !present && !self.object(*id)?.extensible {
+            return Ok(());
+        }
         if present
             && !self
                 .own_property_attributes(*id, &PropertyKey::Symbol(symbol.id))?
                 .writable
         {
+            if classes::private_symbol(symbol) {
+                return Err(JsError::type_error("private method is not writable"));
+            }
             return Ok(());
         }
         let object = self.object_mut(*id)?;
@@ -11642,6 +12368,22 @@ impl JsRuntime {
         match target {
             JsValue::Object(id) => {
                 let kind = self.object(*id)?.kind;
+                if kind == ObjectKind::InertNode
+                    && let Some(value) = self.inert_property(*id, key)?
+                {
+                    return Ok(value);
+                }
+                if kind == ObjectKind::TypedArray
+                    && let Some(i) = buffers::element(key)
+                {
+                    return Ok(self.buffers.get(*id, i));
+                }
+                if matches!(key, "caller" | "arguments") && self.is_strict_function(target) {
+                    return Err(JsError::type_error("restricted strict function property"));
+                }
+                if let ObjectKind::ModuleNamespace(owner) = kind {
+                    return self.module_property(owner, key);
+                }
                 if let Some(getter) = self.accessor_at(*id, key, "get")? {
                     return match getter {
                         Some(function) => self.call_accessor(function, target.clone(), Vec::new()),
@@ -11686,7 +12428,20 @@ impl JsRuntime {
                             .is_some_and(JsValue::is_truthy);
                         return Ok(JsValue::Boolean(!prevented));
                     }
-                    ObjectKind::DomElement(node) | ObjectKind::DomText(node) => {
+                    ObjectKind::DomElement(node)
+                    | ObjectKind::DomCharacterData(node)
+                    | ObjectKind::DomFragment(node) => {
+                        if matches!(kind, ObjectKind::DomFragment(_)) {
+                            match key {
+                                "nodeType" => return Ok(JsValue::Number(11.0)),
+                                "nodeName" => {
+                                    return Ok(JsValue::String("#document-fragment".into()));
+                                }
+                                "nodeValue" => return Ok(JsValue::Null),
+                                "tagName" => return Ok(JsValue::Undefined),
+                                _ => {}
+                            }
+                        }
                         if matches!(key, "width" | "height")
                             && matches!(kind, ObjectKind::DomElement(_))
                             && self.dom_tags.get(&node).is_some_and(|tag| tag == "canvas")
@@ -11783,9 +12538,16 @@ impl JsRuntime {
                                 }));
                         }
                         if matches!(key, "nodeName" | "tagName") {
-                            if matches!(kind, ObjectKind::DomText(_)) {
+                            if matches!(kind, ObjectKind::DomCharacterData(_)) {
                                 return if key == "nodeName" {
-                                    Ok(JsValue::String("#text".into()))
+                                    Ok(JsValue::String(
+                                        if self.dom_comment_nodes.contains(&node) {
+                                            "#comment"
+                                        } else {
+                                            "#text"
+                                        }
+                                        .into(),
+                                    ))
                                 } else {
                                     Ok(JsValue::Undefined)
                                 };
@@ -11843,7 +12605,7 @@ impl JsRuntime {
                                 .map(JsValue::Object)
                                 .unwrap_or(JsValue::Null));
                         }
-                        if key == "length" && matches!(kind, ObjectKind::DomText(_)) {
+                        if key == "length" && matches!(kind, ObjectKind::DomCharacterData(_)) {
                             return Ok(JsValue::Number(
                                 self.dom_text
                                     .get(&node)
@@ -11873,7 +12635,7 @@ impl JsRuntime {
                         if key == "childNodes" {
                             return self.dom_node_list_object(node).map(JsValue::Object);
                         }
-                        if matches!(kind, ObjectKind::DomElement(_)) {
+                        if matches!(kind, ObjectKind::DomElement(_) | ObjectKind::DomFragment(_)) {
                             if key == "children" {
                                 return self.dom_html_collection_object(node).map(JsValue::Object);
                             }
@@ -11953,7 +12715,9 @@ impl JsRuntime {
                         }
                         if key == "nodeType" {
                             return Ok(JsValue::Number(
-                                if matches!(kind, ObjectKind::DomText(_)) {
+                                if self.dom_comment_nodes.contains(&node) {
+                                    8.0
+                                } else if matches!(kind, ObjectKind::DomCharacterData(_)) {
                                     3.0
                                 } else {
                                     1.0
@@ -12101,7 +12865,7 @@ impl JsRuntime {
                     return Ok(JsValue::Number(value.encode_utf16().count() as f64));
                 }
                 if matches!(key, "textContent" | "nodeValue" | "data")
-                    && let ObjectKind::DomText(node) = self.object(*id)?.kind
+                    && let ObjectKind::DomCharacterData(node) = self.object(*id)?.kind
                 {
                     return Ok(JsValue::String(
                         self.dom_text.get(&node).cloned().unwrap_or_default(),
@@ -12126,10 +12890,26 @@ impl JsRuntime {
                 }
                 self.get_object_property(*id, key)
             }
+            JsValue::Utf16(units) => {
+                if key == "length" {
+                    return Ok(JsValue::Number(units.len() as f64));
+                }
+                if let Some(index) = array_index(key)
+                    && let Some(&v) = units.get(index as usize)
+                {
+                    return Ok(JsValue::from_units(vec![v]));
+                }
+                self.get_property(&JsValue::String(String::new()), key)
+            }
             JsValue::String(value) if key == "length" => {
                 Ok(JsValue::Number(value.encode_utf16().count() as f64))
             }
-            JsValue::String(_) => {
+            JsValue::String(value) => {
+                if let Some(index) = array_index(key)
+                    && let Some(unit) = value.encode_utf16().nth(index as usize)
+                {
+                    return Ok(JsValue::from_units(vec![unit]));
+                }
                 let Some(JsValue::Object(string_ctor)) = self.global("String") else {
                     return Ok(JsValue::Undefined);
                 };
@@ -12172,7 +12952,23 @@ impl JsRuntime {
                 };
                 Err(JsError::type_error(diagnostic))
             }
-            _ => Ok(JsValue::Undefined),
+            JsValue::Number(_) | JsValue::Boolean(_) | JsValue::BigInt(_) => {
+                let class = if matches!(target, JsValue::Number(_)) {
+                    "Number"
+                } else if matches!(target, JsValue::BigInt(_)) {
+                    "BigInt"
+                } else {
+                    "Boolean"
+                };
+                if let Some(JsValue::Object(constructor)) = self.global(class)
+                    && let JsValue::Object(proto) =
+                        self.get_object_property(*constructor, "prototype")?
+                {
+                    self.get_object_property(proto, key)
+                } else {
+                    Ok(JsValue::Undefined)
+                }
+            }
         }
     }
 
@@ -12188,6 +12984,25 @@ impl JsRuntime {
             };
         };
 
+        if matches!(self.object(*id)?.kind, ObjectKind::ModuleNamespace(_)) {
+            return Err(JsError::type_error("module namespace is read-only"));
+        }
+        if self.object(*id)?.kind == ObjectKind::InertNode
+            && self.set_inert_property(*id, key, &value)?
+        {
+            return Ok(());
+        }
+        if key == "currentNode" && matches!(self.object(*id)?.kind, ObjectKind::DomTreeWalker(_)) {
+            self.walker_node(&value)?;
+        }
+        if self.object(*id)?.kind == ObjectKind::TypedArray
+            && let Some(i) = buffers::element(key)
+        {
+            return self.buffers.set(*id, i, &value);
+        }
+        if self.object(*id)?.kind == ObjectKind::Url && self.set_url_property(*id, key, &value)? {
+            return Ok(());
+        }
         if self.object(*id)?.kind == ObjectKind::Location
             || (key == "location" && (*id == self.global_object || self.dom_document == Some(*id)))
         {
@@ -12246,7 +13061,18 @@ impl JsRuntime {
             return Ok(());
         }
         if self.dom_document == Some(*id)
-            && matches!(key, "URL" | "documentURI" | "baseURI" | "activeElement")
+            && matches!(
+                key,
+                "URL"
+                    | "documentURI"
+                    | "baseURI"
+                    | "activeElement"
+                    | "nodeType"
+                    | "nodeName"
+                    | "ownerDocument"
+                    | "parentNode"
+                    | "isConnected"
+            )
         {
             return Ok(());
         }
@@ -12254,6 +13080,9 @@ impl JsRuntime {
             if let Some(function) = setter {
                 self.call_accessor(function, target.clone(), vec![value])?;
             }
+            return Ok(());
+        }
+        if !self.object(*id)?.extensible && !self.object(*id)?.properties.contains_key(key) {
             return Ok(());
         }
         if self.object(*id)?.properties.contains_key(key)
@@ -12478,6 +13307,7 @@ impl JsRuntime {
                     "DOM id or mutation budget exceeded",
                 ));
             }
+            self.observe_attribute(node, "id")?;
             self.dom_ids.retain(|_, old| *old != node);
             self.dom_pending_ids.insert(node, id_string.clone());
             self.dom_attributes
@@ -12513,7 +13343,7 @@ impl JsRuntime {
             }
         }
         if (key == "textContent" || key == "nodeValue" || key == "data")
-            && let ObjectKind::DomText(node) = self.object(*id)?.kind
+            && let ObjectKind::DomCharacterData(node) = self.object(*id)?.kind
         {
             if self.dom_operations.len() >= 256 {
                 return Err(JsError::execution_limit(
@@ -12524,6 +13354,7 @@ impl JsRuntime {
             if text.len() > 64 * 1024 {
                 return Err(JsError::execution_limit("DOM text length budget exceeded"));
             }
+            self.observe_text(node)?;
             self.dom_text.insert(node, text.clone());
             let mutation = DomTextMutation {
                 node,
@@ -12582,6 +13413,7 @@ impl JsRuntime {
         }
 
         let is_array = self.object(*id)?.kind == ObjectKind::Array;
+        self.note_key(*id, key);
         let array_index = is_array.then(|| array_index(key)).flatten();
         self.object_mut(*id)?
             .properties
@@ -12695,7 +13527,8 @@ impl JsRuntime {
             "name".into(),
             JsValue::String(template.name.clone().unwrap_or_default()),
         );
-        let has_no_prototype = template.is_arrow || template.is_async;
+        let has_no_prototype = !template.is_generator
+            && (template.is_arrow || template.is_async || template.is_method);
         let function_id = self.allocate_object_with_function(
             ObjectKind::Function,
             Some(self.object_prototype),
@@ -12728,7 +13561,7 @@ impl JsRuntime {
         }
         properties.insert("length".into(), JsValue::Number(arguments.len() as f64));
         self.allocate_object(
-            ObjectKind::Ordinary,
+            ObjectKind::Arguments,
             Some(self.object_prototype),
             properties,
         )
@@ -12878,6 +13711,7 @@ impl JsRuntime {
             prototype
         };
         let new_object = |generation| JsObject {
+            extensible: !matches!(kind, ObjectKind::ModuleNamespace(_)),
             properties,
             attributes: None,
             symbol_properties: None,
@@ -12928,12 +13762,19 @@ fn array_index(key: &str) -> Option<u32> {
     Some(value)
 }
 
-fn apply_update(op: UpdateOp, value: &JsValue) -> JsValue {
+fn apply_update(op: UpdateOp, value: &JsValue) -> Result<JsValue, JsError> {
+    if let JsValue::BigInt(n) = value {
+        let updated = match op {
+            UpdateOp::Increment => n.checked_add(1),
+            UpdateOp::Decrement => n.checked_sub(1),
+        };
+        return Ok(JsValue::BigInt(updated.ok_or_else(bigint::overflow)?));
+    }
     let number = value.to_number();
-    JsValue::Number(match op {
+    Ok(JsValue::Number(match op {
         UpdateOp::Increment => number + 1.0,
         UpdateOp::Decrement => number - 1.0,
-    })
+    }))
 }
 
 fn apply_unary(op: UnaryOp, value: JsValue) -> JsValue {
@@ -13021,7 +13862,11 @@ fn apply_math_builtin(method: MathBuiltin, arguments: &[JsValue]) -> JsValue {
 fn apply_binary(op: BinaryOp, left: JsValue, right: JsValue) -> JsValue {
     match op {
         BinaryOp::Add => {
-            if matches!(left, JsValue::String(_)) || matches!(right, JsValue::String(_)) {
+            if matches!(left, JsValue::Utf16(_)) || matches!(right, JsValue::Utf16(_)) {
+                let mut units = left.units();
+                units.extend(right.units());
+                JsValue::from_units(units)
+            } else if matches!(left, JsValue::String(_)) || matches!(right, JsValue::String(_)) {
                 JsValue::String(left.to_js_string() + &right.to_js_string())
             } else {
                 JsValue::Number(left.to_number() + right.to_number())
@@ -13029,6 +13874,16 @@ fn apply_binary(op: BinaryOp, left: JsValue, right: JsValue) -> JsValue {
         }
         BinaryOp::Subtract => JsValue::Number(left.to_number() - right.to_number()),
         BinaryOp::Multiply => JsValue::Number(left.to_number() * right.to_number()),
+        BinaryOp::Power => {
+            let (base, exponent) = (left.to_number(), right.to_number());
+            JsValue::Number(
+                if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() {
+                    f64::NAN
+                } else {
+                    base.powf(exponent)
+                },
+            )
+        }
         BinaryOp::Divide => JsValue::Number(left.to_number() / right.to_number()),
         BinaryOp::Remainder => JsValue::Number(left.to_number() % right.to_number()),
         BinaryOp::ShiftLeft => {
@@ -13064,7 +13919,9 @@ fn strict_equal(left: &JsValue, right: &JsValue) -> bool {
         (JsValue::Undefined, JsValue::Undefined) | (JsValue::Null, JsValue::Null) => true,
         (JsValue::Boolean(a), JsValue::Boolean(b)) => a == b,
         (JsValue::Number(a), JsValue::Number(b)) => !a.is_nan() && !b.is_nan() && a == b,
+        (JsValue::BigInt(a), JsValue::BigInt(b)) => a == b,
         (JsValue::String(a), JsValue::String(b)) => a == b,
+        (JsValue::Utf16(a), JsValue::Utf16(b)) => a == b,
         (JsValue::Symbol(a), JsValue::Symbol(b)) => a.id == b.id,
         (JsValue::Object(a), JsValue::Object(b)) => a == b,
         _ => false,
@@ -13092,8 +13949,14 @@ fn abstract_equal(left: &JsValue, right: &JsValue) -> bool {
 }
 
 fn compare(left: &JsValue, right: &JsValue, op: impl FnOnce(f64, f64) -> bool) -> bool {
-    if let (JsValue::String(left), JsValue::String(right)) = (left, right) {
-        return match left.cmp(right) {
+    if matches!(left, JsValue::String(_) | JsValue::Utf16(_))
+        && matches!(right, JsValue::String(_) | JsValue::Utf16(_))
+    {
+        let ordering = match (left, right) {
+            (JsValue::String(a), JsValue::String(b)) => a.encode_utf16().cmp(b.encode_utf16()),
+            _ => left.units().cmp(&right.units()),
+        };
+        return match ordering {
             std::cmp::Ordering::Less => op(0.0, 1.0),
             std::cmp::Ordering::Equal => op(0.0, 0.0),
             std::cmp::Ordering::Greater => op(1.0, 0.0),
@@ -13122,23 +13985,44 @@ fn js_byte_to_utf16(text: &str, byte: usize) -> usize {
     text[..byte].encode_utf16().count()
 }
 
-fn build_js_regex(pattern: &str, flags: &str) -> Result<regex::Regex, JsError> {
+// Legacy JS patterns allow literal braces when they cannot form a quantifier.
+// Only consume a complete decimal quantifier. Let the matcher validate ranges.
+fn repetition_length(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    if i == 0 {
+        return None;
+    }
+    if bytes.get(i) == Some(&b',') {
+        i += 1;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+    }
+    (bytes.get(i) == Some(&b'}')).then_some(i + 1)
+}
+
+fn build_js_regex(pattern: &str, flags: &str) -> Result<pattern::Pattern, JsError> {
     if pattern.len() > 8192 {
         return Err(JsError::execution_limit(
             "regular expression source budget exceeded",
         ));
     }
     let mut converted = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars().peekable();
+    let mut chars = pattern.chars();
+    let mut class = false;
+    let mut trailing_class = false;
+    let mut groups = Vec::new();
     while let Some(character) = chars.next() {
         if character == '\\' {
-            match chars.peek().copied() {
+            match chars.next() {
                 Some('/') => {
-                    chars.next();
                     converted.push('/');
                 }
                 Some('u') => {
-                    chars.next();
                     let mut hex = String::new();
                     for _ in 0..4 {
                         if let Some(digit) = chars.next() {
@@ -13155,20 +14039,71 @@ fn build_js_regex(pattern: &str, flags: &str) -> Result<regex::Regex, JsError> {
                     converted.push_str(&hex);
                     converted.push('}');
                 }
-                _ => converted.push('\\'),
+                Some(c) => {
+                    converted.push('\\');
+                    converted.push(c);
+                }
+                None => return Err(JsError::syntax(0, "unfinished regular expression escape")),
+            }
+        } else if !class && character == '(' {
+            let rest = chars.as_str();
+            if !groups.contains(&true)
+                && let Some(n) = pattern::trailing_class(rest)
+            {
+                trailing_class = true;
+                converted.push('(');
+                converted.push_str(&rest[2..n]);
+                chars = rest[n..].chars();
+            } else {
+                groups.push(!rest.starts_with("?:"));
+                converted.push('(');
+            }
+        } else if !class && character == ')' {
+            groups.pop();
+            converted.push(')');
+        } else if !class && matches!(character, '{' | '}') {
+            let rest = chars.as_str();
+            if character == '{'
+                && let Some(n) = repetition_length(rest)
+            {
+                converted.push('{');
+                converted.push_str(&rest[..n]);
+                chars = rest[n..].chars();
+            } else if flags.contains('u') {
+                return Err(JsError::syntax(
+                    0,
+                    "invalid Unicode regular expression brace",
+                ));
+            } else {
+                converted.push('\\');
+                converted.push(character);
             }
         } else {
+            if character == '[' {
+                if class {
+                    // JS without the v flag has no nested character classes.
+                    converted.push('\\');
+                }
+                class = true;
+            }
+            if character == ']' {
+                class = false;
+            }
             converted.push(character);
         }
     }
-    regex::RegexBuilder::new(&converted)
+    let regex = regex::RegexBuilder::new(&converted)
         .case_insensitive(flags.contains('i'))
         .multi_line(flags.contains('m'))
         .dot_matches_new_line(flags.contains('s'))
         .size_limit(2 * 1024 * 1024)
         .dfa_size_limit(2 * 1024 * 1024)
         .build()
-        .map_err(|error| JsError::syntax(0, format!("unsupported regular expression: {error}")))
+        .map_err(|error| JsError::syntax(0, format!("unsupported regular expression: {error}")))?;
+    Ok(pattern::Pattern {
+        regex,
+        trailing_class,
+    })
 }
 
 #[cfg(test)]
@@ -13701,7 +14636,7 @@ mod tests {
             "var [x] = null",
             "var [x] = 2",
             "let [a]",
-            "var [a, {...b}] = [[1,2]]",
+            "var [a, {...b,c}] = [[1,2]]",
         ] {
             assert!(vm.eval_script(source).is_err(), "{source}");
         }
@@ -14444,6 +15379,26 @@ mod tests {
     }
 
     #[test]
+    fn legacy_regexp_braces_preserve_quantifiers_classes_and_escapes() {
+        let mut vm = JsRuntime::new();
+        for src in [
+            r"/{[^}]*?}/.test('p{color:red}')",
+            r"/a{2,3}b{1,}c{2}/.test('aaabbcc')",
+            r"/\{[{}]\}/u.test('{{}')",
+            r"/a{1x}/.test('a{1x}')",
+            r"/[^\s=[]+/.exec('button[disabled]')[0]==='button'",
+        ] {
+            assert_eq!(
+                vm.eval_script(src).unwrap(),
+                JsValue::Boolean(true),
+                "{src}"
+            );
+        }
+        assert!(vm.eval_script("/{x}/u").is_err());
+        assert!(vm.eval_script("/a{3,2}/").is_err());
+    }
+
+    #[test]
     fn regex_literal_rejects_unsupported_features_and_bounded_input() {
         let mut vm = JsRuntime::new();
         for source in [
@@ -14914,6 +15869,8 @@ mod tests {
             .unwrap();
         for source in [
             "var twice = x => x * 2; twice(9) === 18 && twice.length === 1",
+            "var f = (a = 2) => a; f() === 2 && f(3) === 3",
+            "var f = ({a}) => a; f({a:5}) === 5",
             "var add = (a, b) => a + b; add(5, 7) === 12 && add.length === 2",
             "var make = x => y => x + y; make(4)(8) === 12",
             "var block = (x) => { var y = x + 1; return y * 2; }; block(6) === 14",
@@ -14939,8 +15896,8 @@ mod tests {
         for source in [
             "new (() => 3)()",
             "var fn = x => x; new fn(1)",
-            "var f = (a = 2) => a",
-            "var f = ({a}) => a",
+            "var f = (...r, a) => a",
+            "var f = ({a:}) => a",
         ] {
             assert!(
                 vm.eval_script(source).is_err(),
@@ -14982,13 +15939,15 @@ mod tests {
             .unwrap(),
             JsValue::Boolean(true)
         );
-        assert!(
-            vm.eval_script("function tag(x) { return x; } tag`text`")
-                .is_err()
+        assert_eq!(
+            vm.eval_script("function tag(x) { return x; } tag`text`[0]")
+                .unwrap(),
+            JsValue::String("text".into())
         );
-        assert!(
-            vm.eval_script("function tag(x) { return x; } tag`a${1}`")
-                .is_err()
+        assert_eq!(
+            vm.eval_script("function tag(x,n) { return x.length+n; } tag`a${1}`")
+                .unwrap(),
+            JsValue::Number(3.0)
         );
         for source in [
             r"`never closed",
@@ -20359,8 +21318,8 @@ mod tests {
             Some(&JsValue::String("b9;c0;a3;d4;ebad;".into()))
         );
         for script in [
-            "async function f(){if (true) {await 1;} return 2;}",
-            "async function f(){if (true) {const x=await 1;} return 2;}",
+            "async function f(){if (await true) {await 1;} return 2;}",
+            "async function f(){if (true) {while (true) {await 1;}} return 2;}",
             "async function f(){while (true) {if (true) return await 1;}}",
             "async function f(){try {if (true) return await 1;} finally {}}",
         ] {

@@ -197,7 +197,10 @@ fn main() {
 
     let (commands, requests) = mpsc::channel::<LoadCommand>();
     let (responses, results) = mpsc::channel::<LoadResult>();
-    std::thread::spawn(move || {
+    let worker = std::thread::Builder::new().name("opbrowser-page".into());
+    #[cfg(debug_assertions)]
+    let worker = worker.stack_size(16 * 1024 * 1024);
+    let worker_thread = worker.spawn(move || {
         let mut last_viewport = (width, height);
         loop {
             // Park without polling when there are no timers. Otherwise
@@ -421,6 +424,7 @@ fn main() {
         }
     });
 
+    let _worker = worker_thread.expect("start browser page worker");
     // Both CLI sources and the interactive smoke enter through the native Enter path.
     if let Some(source) = source {
         window.submit_address(source);

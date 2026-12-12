@@ -90,6 +90,35 @@ pub(crate) fn from_fields(input: [f64; 7], adjust_year_0_99: bool) -> f64 {
     clip((days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1_000 + millis) as f64)
 }
 
+/// Replace consecutive calendar fields, preserving omitted optional arguments.
+/// The VM's local calendar follows UTC until local time zones are available.
+pub(crate) fn replace_fields(current: f64, start: usize, input: &[f64]) -> f64 {
+    let current = if start == 0 && current.is_nan() {
+        0.0
+    } else {
+        current
+    };
+    let Some(parts) = fields(current) else {
+        return f64::NAN;
+    };
+    let mut next = parts.map(|n| n as f64);
+    for (field, value) in next[start..].iter_mut().zip(input) {
+        *field = value.trunc();
+    }
+    if start < 2 {
+        return from_fields(next, false);
+    }
+    // Clip only after carrying all time overflows into the date. Avoid
+    // narrowing user-supplied milliseconds to the calendar field budget.
+    let midnight = current - current.rem_euclid(DAY_MS as f64);
+    let time = ((next[3] * 60.0 + next[4]) * 60.0 + next[5]) * 1000.0 + next[6];
+    clip(midnight + (next[2] - parts[2] as f64) * DAY_MS as f64 + time)
+}
+
+pub(crate) fn weekday(current: f64) -> f64 {
+    ((current / DAY_MS as f64).floor() + 4.0).rem_euclid(7.0)
+}
+
 fn parse_digits(s: &str, count: usize) -> Option<i64> {
     (s.len() == count && s.bytes().all(|b| b.is_ascii_digit()))
         .then(|| s.parse::<i64>().ok())

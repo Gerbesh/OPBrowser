@@ -2,6 +2,92 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S160",
+      "title": "Resume generator frames and async requests",
+      "status": "A suspended function retains its lexical environment and stack across yields and idle GC",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/parser.rs", "symbol": "fn yield_expression"},
+        {"path": "crates/op_js/src/runtime/generator.rs", "symbol": "fn start_generator"},
+        {"path": "crates/op_js/src/runtime/generator.rs", "symbol": "fn call_generator"},
+        {"path": "crates/op_js/src/runtime/generator.rs", "symbol": "fn generator_step"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn run_frame"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn drain_microtasks"}
+      ],
+      "limitation": "Yield inside a protected region and delegation to arbitrary async iterators remain unsupported."
+    },
+    {
+      "id": "S159",
+      "title": "Namespace aliases and startup imports",
+      "status": "Deferred modules can request live namespace objects through a promise",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts/modules.rs", "symbol": "fn evaluate_entry"},
+        {"path": "crates/op_js/src/runtime/modules.rs", "symbol": "fn evaluate_linked_module"},
+        {"path": "crates/op_js/src/runtime/modules.rs", "symbol": "fn queue_import"},
+        {"path": "crates/op_js/src/runtime/modules.rs", "symbol": "fn module_namespace"},
+        {"path": "crates/op_js/src/runtime/modules.rs", "symbol": "fn complete_module_request"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn drain_microtasks"}
+      ],
+      "limitation": "Dynamic requests run during startup under the existing module fetch policy. General cyclic graphs and top-level await remain open."
+    },
+    {
+      "id": "S158",
+      "title": "Document interfaces and observable tree changes",
+      "status": "Scripts share the live node hierarchy and can also create isolated HTML documents",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/runtime/node.rs", "symbol": "fn install_node_interfaces"},
+        {"path": "crates/op_js/src/runtime/inert.rs", "symbol": "fn call_inert"},
+        {"path": "crates/op_js/src/runtime/observer.rs", "symbol": "fn queue_observers"},
+        {"path": "crates/op_dom/src/lib.rs", "symbol": "fn set_comment_data"}
+      ],
+      "limitation": "Only supported VM mutations produce observer records. Cross-document transfers, XML factories and general HTML fragment parsing remain open."
+    },
+    {
+      "id": "S157",
+      "title": "Script builtins and dynamic calls",
+      "status": "Dynamic code, proxy traps and JSON callbacks use page objects and execution limits",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn call_value"},
+        {"path": "crates/op_js/src/runtime/dynamic.rs", "symbol": "fn dynamic_eval"},
+        {"path": "crates/op_js/src/runtime/standard.rs", "symbol": "fn call_library"},
+        {"path": "crates/op_js/src/runtime/proxy.rs", "symbol": "fn proxy_op"},
+        {"path": "crates/op_js/src/runtime/json_methods.rs", "symbol": "fn call_json"},
+        {"path": "crates/op_js/src/runtime/bigint.rs", "symbol": "fn bigint_constructor"}
+      ],
+      "limitation": "Dynamic sources are capped at 16 KiB. BigInt uses checked signed 128-bit storage. Proxy internal methods are partial."
+    },
+    {
+      "id": "S156",
+      "title": "Collections, numeric views and page GC",
+      "status": "Weak keys are resolved during marking and live views retain the shared backing store",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/runtime/collections.rs", "symbol": "fn call_collection"},
+        {"path": "crates/op_js/src/runtime/buffers.rs", "symbol": "fn install_buffers"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn trace_heap_marks"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn collect_garbage_with_roots"}
+      ],
+      "limitation": "Native collections hold at most 4096 entries per instance. Buffers use at most 1 MiB per allocation and 8 MiB per VM."
+    },
+    {
+      "id": "S155",
+      "title": "Modern expressions and class bodies",
+      "status": "Classes, templates, optional calls and spread reach the original bytecode VM",
+      "steps": [
+        {"path": "crates/op_engine/src/scripts.rs", "symbol": "fn parse_and_execute"},
+        {"path": "crates/op_js/src/parser.rs", "symbol": "fn optional_chain"},
+        {"path": "crates/op_js/src/parser.rs", "symbol": "fn tagged_template"},
+        {"path": "crates/op_js/src/parser/classes.rs", "symbol": "fn class_member"},
+        {"path": "crates/op_js/src/bytecode.rs", "symbol": "fn emit_chain"},
+        {"path": "crates/op_js/src/bytecode/classes.rs", "symbol": "fn class_expression"},
+        {"path": "crates/op_js/src/runtime/lists.rs", "symbol": "fn expand_items"},
+        {"path": "crates/op_js/src/runtime/classes.rs", "symbol": "fn construct_class"}
+      ],
+      "limitation": "Argument and spread limits apply. Private members and super have partial coverage."
+    },
+    {
       "id": "S154",
       "title": "Responsive article image under nested overflow clips",
       "status": "Intrinsic SVG size, real image position, clip and footer verified at three widths",
@@ -902,7 +988,7 @@
         {"path": "crates/op_js/src/json.rs", "symbol": "parse"},
         {"path": "crates/op_js/src/runtime.rs", "symbol": "JsonParse"},
         {"path": "crates/op_js/src/runtime.rs", "symbol": "json_to_value"},
-        {"path": "crates/op_js/src/runtime.rs", "symbol": "json_from_value"},
+        {"path": "crates/op_js/src/runtime/json_methods.rs", "symbol": "fn stringify"},
         {"path": "crates/op_engine/src/lib.rs", "symbol": "dispatch_text_requests"},
         {"path": "crates/op_engine/src/lib.rs", "symbol": "tick_timers"},
         {"path": "crates/op_js/src/runtime.rs", "symbol": "complete_text_response_request"},

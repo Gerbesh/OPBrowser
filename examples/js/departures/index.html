@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Harbour Line | Departures</title>
+<style>
+  body { margin:0; color:#152e43; background:#eef1ed; font-family:"Segoe UI",sans-serif }
+  main { max-width:760px; padding:24px; margin:0 auto }
+  header { padding:20px 24px; background:#142f46; color:white; border-top:6px solid #e8b44b }
+  .station { font-size:14px; color:#ffd27c; font-weight:bold }
+  h1 { font-size:30px; margin:6px 0 }
+  .detail { color:#bcd3de; font-size:15px }
+  .service { display:grid; grid-template-columns:104px 1fr 112px; padding:18px 24px;
+             font-size:18px; background:white; border-bottom:1px solid #d5dfe0 }
+  .lead { background:#e2f4ee; border-left:5px solid #22806b; padding-left:19px }
+  time { font-size:20px; font-weight:bold }
+  .platform { color:#156451; font-size:16px; text-align:right; font-weight:bold }
+  footer { margin-top:18px; color:#40566a }
+  button { border:0; background:#15586a; color:white; font-size:16px; font-weight:bold;
+           padding:12px 20px; margin:0 0 12px }
+  button:focus { background:#8d4309 }
+  @media (max-width:560px) {
+    main { padding:10px }
+    .service { grid-template-columns:66px 1fr 76px; padding:16px 10px; font-size:15px }
+    time,.platform { font-size:14px }
+  }
+</style>
+<script type="module" src="board.js"></script>
+</head>
+<body>
+<main>
+<header>
+<div class="station">HARBOUR LINE &nbsp; / &nbsp; EAST QUAY</div>
+<h1>Next departures</h1>
+<div class="detail">Weekday timetable &nbsp; · &nbsp; Local time</div>
+</header>
+<section class="service lead"><time id="time0"></time><span id="place0"></span><span class="platform" id="gate0"></span></section>
+<section class="service"><time id="time1"></time><span id="place1"></span><span class="platform" id="gate1"></span></section>
+<section class="service"><time id="time2"></time><span id="place2"></span><span class="platform" id="gate2"></span></section>
+<footer>
+<button type="button" id="advance">Next service</button>
+<div id="status">Loading timetable</div>
+</footer>
+</main>
+</body>
+</html>

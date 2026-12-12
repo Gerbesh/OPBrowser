@@ -1,6 +1,7 @@
-//! Bounded CPS lowering for async expressions. This is not a resumable VM
-//! frame: conditionally executed branches and try/finally require a separate
-//! interpreter continuation design and remain syntax errors at the call site.
+//! Bounded CPS lowering for async expressions and selected control flow.
+//! Suspensions crossing finally and loops still need resumable VM frames.
+mod branches;
+mod protected;
 use crate::{
     AssignmentTarget, BinaryOp, Expression, JsValue, LogicalOp, ObjectPropertyKind, Statement,
     VariableDeclarator, VariableKind,
@@ -34,6 +35,7 @@ fn declaration(name: String, value: Expression) -> Statement {
         declarations: vec![VariableDeclarator {
             name,
             array_binding: None,
+            object_binding: None,
             initializer: Some(value),
         }],
     }
@@ -365,29 +367,50 @@ fn split(expression: Expression, serial: &mut usize, resumed: &str) -> Option<Sp
             })
         }
         Expression::ObjectLiteral(properties) => {
-            // Object keys are static. Capture values preceding suspension
-            // in evaluation order; accessors and __proto__ remain unsupported.
+            // Capture keys before their values across a suspension. Accessors,
+            // spread and __proto__ need their own incremental initialization.
             if properties.iter().any(|property| {
                 property.kind != ObjectPropertyKind::Data || property.prototype_setter
             }) {
                 return None;
             }
             let position = properties.iter().position(|property| {
-                let mut probe_serial = 0;
-                split(property.value.clone(), &mut probe_serial, resumed).is_some()
+                property
+                    .computed
+                    .as_deref()
+                    .is_some_and(|key| expression_await_count(key) != 0)
+                    || expression_await_count(&property.value) != 0
             })?;
             let mut before = Vec::new();
             let mut remaining = properties.into_iter();
             let mut prior = Vec::new();
             for _ in 0..position {
                 let mut property = remaining.next().expect("prior object property");
+                if let Some(key) = property.computed.take() {
+                    property.computed = Some(Box::new(capture(&mut before, *key, serial)));
+                }
                 property.value = capture(&mut before, property.value, serial);
                 prior.push(property);
             }
             let mut property = remaining.next().expect("await object property");
-            let mut part = split(property.value, serial, resumed)?;
+            let key_await = property
+                .computed
+                .as_deref()
+                .is_some_and(|key| expression_await_count(key) != 0);
+            let mut part = if key_await {
+                split(*property.computed.take()?, serial, resumed)?
+            } else {
+                if let Some(key) = property.computed.take() {
+                    property.computed = Some(Box::new(capture(&mut before, *key, serial)));
+                }
+                split(property.value.clone(), serial, resumed)?
+            };
             before.append(&mut part.before);
-            property.value = part.after;
+            if key_await {
+                property.computed = Some(Box::new(part.after));
+            } else {
+                property.value = part.after;
+            }
             prior.push(property);
             prior.extend(remaining);
             Some(Split {
@@ -423,6 +446,17 @@ fn split(expression: Expression, serial: &mut usize, resumed: &str) -> Option<Sp
                     tail.remove(0)
                 } else {
                     Expression::Sequence(tail)
+                },
+            })
+        }
+        Expression::Unpack { names, value } => {
+            let part = split(*value, serial, resumed)?;
+            Some(Split {
+                before: part.before,
+                awaited: part.awaited,
+                after: Expression::Unpack {
+                    names,
+                    value: Box::new(part.after),
                 },
             })
         }
@@ -558,6 +592,23 @@ fn split_statement(
 fn expression_await_count(expression: &Expression) -> usize {
     match expression {
         Expression::Await(argument) => 1 + expression_await_count(argument),
+        Expression::TemplateStrings(_) | Expression::ImportMeta => 0,
+        Expression::Unpack { value, .. }
+        | Expression::DynamicImport(value)
+        | Expression::Yield { value, .. } => expression_await_count(value),
+        Expression::Spread(item) => expression_await_count(item),
+        Expression::Chain { base, steps } => {
+            expression_await_count(base)
+                + steps
+                    .iter()
+                    .map(|step| match step {
+                        crate::ChainStep::Member { key, .. } => expression_await_count(key),
+                        crate::ChainStep::Call { args, .. } => {
+                            args.iter().map(expression_await_count).sum()
+                        }
+                    })
+                    .sum::<usize>()
+        }
         Expression::ForOfValues(value)
         | Expression::ForInKeys(value)
         | Expression::Unary {
@@ -568,7 +619,13 @@ fn expression_await_count(expression: &Expression) -> usize {
         }
         Expression::ObjectLiteral(properties) => properties
             .iter()
-            .map(|property| expression_await_count(&property.value))
+            .map(|property| {
+                property
+                    .computed
+                    .as_deref()
+                    .map_or(0, expression_await_count)
+                    + expression_await_count(&property.value)
+            })
             .sum(),
         Expression::ArrayLiteral(elements) => {
             elements.iter().flatten().map(expression_await_count).sum()
@@ -617,6 +674,7 @@ fn expression_await_count(expression: &Expression) -> usize {
         | Expression::RegExp { .. }
         | Expression::Arrow { .. }
         | Expression::Function { .. }
+        | Expression::Class(_)
         | Expression::Identifier(_)
         | Expression::This => 0,
     }
@@ -643,6 +701,19 @@ fn statement_await_count(statement: &Statement) -> usize {
             .map(expression_await_count)
             .sum(),
         Statement::Block(statements) => statements.iter().map(statement_await_count).sum(),
+        Statement::ForOf { iterable, body, .. } => {
+            expression_await_count(iterable) + statement_await_count(body)
+        }
+        Statement::Try {
+            block,
+            handler,
+            finalizer,
+        } => block
+            .iter()
+            .chain(handler.iter().flat_map(|h| &h.body))
+            .chain(finalizer.iter().flatten())
+            .map(statement_await_count)
+            .sum(),
         Statement::If {
             test,
             consequent,
@@ -658,19 +729,6 @@ fn statement_await_count(statement: &Statement) -> usize {
     }
 }
 
-fn terminates_branch(statement: &Statement) -> bool {
-    match statement {
-        Statement::Return(_) | Statement::Throw(_) => true,
-        Statement::Block(statements) => statements.last().is_some_and(terminates_branch),
-        Statement::If {
-            consequent,
-            alternate: Some(alternate),
-            ..
-        } => terminates_branch(consequent) && terminates_branch(alternate),
-        _ => false,
-    }
-}
-
 fn supports_branch_awaits(statement: &Statement, expected: usize) -> bool {
     match statement {
         Statement::Block(statements) => statements.iter().all(|inner| {
@@ -678,13 +736,6 @@ fn supports_branch_awaits(statement: &Statement, expected: usize) -> bool {
             count == 0 || supports_awaits(inner, count)
         }),
         _ => supports_awaits(statement, expected),
-    }
-}
-
-fn lower_terminating_branch(statement: Statement, serial: &mut usize) -> Statement {
-    match statement {
-        Statement::Block(statements) => Statement::Block(lower_sequence(statements, serial)),
-        statement => Statement::Block(lower_sequence(vec![statement], serial)),
     }
 }
 
@@ -740,10 +791,97 @@ fn lower_return_branch(statement: &Statement, serial: &mut usize) -> Option<Vec<
     Some(prefix)
 }
 
+// Comma expressions discard all but the last operand. Splitting them here
+// keeps a conditional suspension on its own short-circuiting path.
+fn sequence_parts(statement: &Statement) -> Option<Vec<Statement>> {
+    let (parts, returns) = match statement {
+        Statement::Expression(Expression::Sequence(parts)) => (parts, false),
+        Statement::Return(Some(Expression::Sequence(parts))) => (parts, true),
+        _ => return None,
+    };
+    if parts.len() < 2 || !parts.iter().any(|e| expression_await_count(e) > 0) {
+        return None;
+    }
+    Some(
+        parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                if returns && i + 1 == parts.len() {
+                    Statement::Return(Some(part.clone()))
+                } else {
+                    Statement::Expression(part.clone())
+                }
+            })
+            .collect(),
+    )
+}
+
+fn guarded_await(statement: &Statement) -> Option<(Expression, Expression)> {
+    let Statement::Expression(Expression::Logical { left, op, right }) = statement else {
+        return None;
+    };
+    let Expression::Await(value) = right.as_ref() else {
+        return None;
+    };
+    if expression_await_count(left) != 0 || expression_await_count(value) != 0 {
+        return None;
+    }
+    let test = match op {
+        LogicalOp::And => *left.clone(),
+        LogicalOp::Or => Expression::Unary {
+            op: crate::UnaryOp::Not,
+            argument: left.clone(),
+        },
+        LogicalOp::Nullish => Expression::Binary {
+            left: left.clone(),
+            op: BinaryOp::Equal,
+            right: Box::new(Expression::Literal(JsValue::Null)),
+        },
+    };
+    Some((test, *value.clone()))
+}
+
 /// Validate count of await nodes actually extractable in this statement.
 /// A leftover await in a short-circuit RHS, loop, try or unsupported target
 /// must not accidentally compile into the unreachable bytecode Await variant.
 pub(crate) fn supports_awaits(statement: &Statement, expected: usize) -> bool {
+    if let Some(branch) = branches::conditional_write(statement) {
+        return supports_awaits(&branch, expected);
+    }
+    if let Statement::ForOf {
+        kind,
+        iterable,
+        body,
+        ..
+    } = statement
+    {
+        return matches!(kind, Some(VariableKind::Let | VariableKind::Const))
+            && expression_await_count(iterable) == 0
+            && statement_await_count(body) == expected
+            && branches::loop_body_supported(body)
+            && supports_branch_awaits(body, expected);
+    }
+    if let Some(parts) = sequence_parts(statement) {
+        return statement_await_count(statement) == expected
+            && parts.iter().all(|part| {
+                let count = statement_await_count(part);
+                count == 0 || supports_awaits(part, count)
+            });
+    }
+    if expected == 1 && guarded_await(statement).is_some() {
+        return true;
+    }
+    if let Statement::Try {
+        block,
+        handler: Some(handler),
+        finalizer: None,
+    } = statement
+    {
+        return statement_await_count(statement) == expected
+            && protected::supports(block)
+            && protected::supports(&handler.body);
+    }
     if let Statement::Variable { kind, declarations } = statement
         && declarations.len() > 1
     {
@@ -768,9 +906,7 @@ pub(crate) fn supports_awaits(statement: &Statement, expected: usize) -> bool {
         }
         return total == expected;
     }
-    // A branch which awaits may be lowered independently only when it
-    // unconditionally returns/throws. Other paths still fall through to the
-    // original caller's remaining statements without a synthetic scope.
+    // Both arms can share the continuation after the conditional.
     if let Statement::If {
         test,
         consequent,
@@ -782,13 +918,11 @@ pub(crate) fn supports_awaits(statement: &Statement, expected: usize) -> bool {
         if yes_count + no_count > 0 {
             return expression_await_count(test) == 0
                 && expected == yes_count + no_count
-                && (yes_count == 0
-                    || (terminates_branch(consequent)
-                        && supports_branch_awaits(consequent, yes_count)))
+                && (yes_count == 0 || supports_branch_awaits(consequent, yes_count))
                 && (no_count == 0
-                    || alternate.as_deref().is_some_and(|branch| {
-                        terminates_branch(branch) && supports_branch_awaits(branch, no_count)
-                    }));
+                    || alternate
+                        .as_deref()
+                        .is_some_and(|branch| supports_branch_awaits(branch, no_count)));
         }
     }
     let mut serial = 0;
@@ -824,6 +958,71 @@ fn lower_sequence(statements: Vec<Statement>, serial: &mut usize) -> Vec<Stateme
     let mut prefix = Vec::new();
     let mut remaining = statements.into_iter();
     while let Some(statement) = remaining.next() {
+        let statement = branches::conditional_write(&statement).unwrap_or(statement);
+        if let Statement::ForOf {
+            kind: Some(kind),
+            name,
+            iterable,
+            body,
+        } = &statement
+            && statement_await_count(body) > 0
+        {
+            prefix.extend(branches::for_of(
+                *kind,
+                name.clone(),
+                iterable.clone(),
+                *body.clone(),
+                remaining.collect(),
+                serial,
+            ));
+            return prefix;
+        }
+        if let Some(mut parts) = sequence_parts(&statement) {
+            parts.extend(remaining);
+            prefix.extend(lower_sequence(parts, serial));
+            return prefix;
+        }
+        if let Some((test, value)) = guarded_await(&statement) {
+            // Share the continuation so several guards cannot duplicate
+            // the rest of the function exponentially.
+            let next = fresh(serial, "next");
+            prefix.push(declaration(
+                next.clone(),
+                Expression::Arrow {
+                    params: vec![],
+                    body: lower_sequence(remaining.collect(), serial),
+                    is_async: false,
+                },
+            ));
+            prefix.push(Statement::If {
+                test,
+                consequent: Box::new(Statement::Return(Some(await_chain(
+                    value,
+                    identifier(next.clone()),
+                )))),
+                alternate: None,
+            });
+            prefix.push(Statement::Return(Some(Expression::Call {
+                callee: Box::new(identifier(next)),
+                arguments: vec![],
+            })));
+            return prefix;
+        }
+        if let Statement::Try {
+            block,
+            handler: Some(handler),
+            finalizer: None,
+        } = &statement
+            && statement_await_count(&statement) > 0
+        {
+            prefix.push(protected::lower(
+                block.clone(),
+                handler.clone(),
+                remaining.collect(),
+                serial,
+            ));
+            return prefix;
+        }
         if let Statement::Variable { kind, declarations } = statement.clone()
             && declarations.len() > 1
             && declarations.iter().any(|declaration| {
@@ -856,13 +1055,14 @@ fn lower_sequence(statements: Vec<Statement>, serial: &mut usize) -> Vec<Stateme
             let yes_count = statement_await_count(&consequent);
             let no_count = alternate.as_deref().map_or(0, statement_await_count);
             if expression_await_count(&test) == 0 && yes_count + no_count > 0 {
-                prefix.push(Statement::If {
+                prefix.extend(branches::conditional(
                     test,
-                    consequent: Box::new(lower_terminating_branch(*consequent, serial)),
-                    alternate: alternate
-                        .map(|branch| Box::new(lower_terminating_branch(*branch, serial))),
-                });
-                continue;
+                    *consequent,
+                    alternate.map(|b| *b),
+                    remaining.collect(),
+                    serial,
+                ));
+                return prefix;
             }
         }
         if let Some(branch) = lower_return_branch(&statement, serial) {

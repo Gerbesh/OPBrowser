@@ -1,5 +1,14 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Modern scripts in the page VM
+
+- `op_js::lexer` and `parser` pass expanded binding patterns, class members, chains, template sites and generator contexts into the existing compiler. `bytecode::classes` builds class templates. `await_lowering::{branches,protected}` lowers supported ordinary async control flow to promise continuations. Generator templates emit explicit suspension instructions.
+- `runtime::generator::State` owns the function template and suspended frame. `run_frame` saves the instruction pointer, operand stack, environment, completion and optional delegate. Running generators have an empty slot to reject recursive entry. Completion and collection release the entry. `async_generator.js` serializes requests on the page promise queue. `async_promise.js` also handles iterable all/race with a bounded iterator and constructor capabilities.
+- `runtime::{classes,lists,pattern,standard,bigint,dynamic,proxy,json_methods}` share the existing VM arena. Dynamic compilation uses OPBrowser's lexer, compiler, closures and call counter. The pattern adapter tracks UTF-8 ranges for JS UTF-16 indices. Well-formed strings use the existing UTF-8 representation. JsValue::Utf16 retains isolated surrogate code units in literals, indexed values and JSON serialization. The parser and compiler share the var-name walk in parser::scope. Class private symbols and proxy target/handler pairs have explicit identity. No new crate edge was added.
+- `runtime::collections` defers tracing weak values until their keys are marked, including transitive dependencies. The heap walk follows active generators, proxy edges, collection iterators, observers, detached trees, inert owner documents and typed-array backing buffers. Sweep discards state keyed by dead handles. `runtime::url` keeps query parameters and their URL synchronized without loading resources.
+- `runtime::{node,fragment,selectors,observer,walker,inert}` expose page tree operations and an isolated in-memory HTML tree. `op_engine::scripts` preserves physical DOM handles for comments. `op_dom::Document::set_comment_data` updates comment data without converting it into visible text.
+- `runtime::modules` maintains module environments, live namespace aliases, metadata and pending promise capabilities. `op_engine::scripts::modules` owns URL resolution, fetch policy, caching and delivery of startup import requests. Windows debug probe and browser entry points reserve a 16 MiB stack. Debug navigation workers request the same size for interpreter frames. Release stack settings are unchanged.
+
 ## 12 December 2026 - SVG dimensions without raster data
 
 - During the existing DOM order walk, `op_layout::flow::static_svg_geometry` records a `SvgGeometry` for eligible inline SVG nodes absent from `op_engine`'s image resources. Nested formatting contexts borrow the same table. No extra raster resources or dependencies are required.

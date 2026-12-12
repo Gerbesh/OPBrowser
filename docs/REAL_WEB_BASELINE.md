@@ -1,5 +1,37 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Modern scripts and the five-site retest
+
+Built both native Release binaries and repeated the public suite at 1280 by 720 pixels with 1300 ms settling. The control was `11b3991`. Counts show script bodies executed, failures and skips in that order. Public content, requests and markup can vary between visits.
+
+| Page | Control | Release retest | What was visible |
+| --- | --- | --- | --- |
+| YouTube | 15 / 1 / 27 | 16 / 0 / 27 | The WeakMap failure disappeared. The first screen was pixel-identical to the control, with placeholders, no text and zero image primitives. Skips included the script-count limit and an empty or oversized inline script. Playback was not verified. |
+| MDN JavaScript | 1 / 5 / 0 | 5 / 1 / 0 | One classic script and four modules ran. The fifth module hit 50,000 instructions. The reference article matched the control pixel for pixel. |
+| Pikabu | 16 / 0 / 16 | 16 / 0 / 15 | The last run showed the feed header, sign-in form and first post heading. A prior run also showed the article image. The visible content varied between requests. |
+| Habr | 7 / 8 / 0 | 7 / 7 / 1 | The article listing rendered. Several external script URLs failed resolution. The differing skip count cannot establish a fix. |
+| Reddit r/programming | HTTP 403 | HTTP 403 | The server denied navigation before a page script could run. |
+
+A local replay of the captured YouTube response also reached 16 / 0 / 27. The earlier stopping points included weak collections, missing DOM interfaces and JS regex syntax. The application still has no usable YouTube home feed. On MDN all five captured module files compile. A separate diagnostic with a minimal document and temporarily higher limits went beyond two million instructions and then hit accessor depth. With a deeper stack it reached a missing HTMLDialogElement near three million instructions. The shipping page instruction and depth limits stayed in place.
+
+A [local timetable](../examples/js/departures/index.html) loaded over loopback HTTP ran two module bodies with zero failures and zero skips. The file-based integration test checked the change from North Ferry to Glassworks in the display list after keyboard activation. Screenshots, external scripts and local replay tools remain outside source control.
+
+### Pinned Test262 selections
+
+Both runs use `c8c798898646638cd0c24879f8e0374e847e7d74`, the existing manifests under [compat](../compat/test262-parser-v1.txt) and unchanged probes. The parser and execution results describe different selections. A matched negative expectation means that parsing rejected the source.
+
+| Selection | Control | Updated | Skipped |
+| --- | ---: | ---: | ---: |
+| Parser v1 | 714 / 1983 (36.01%) | 1652 / 1983 (83.31%) | 17 modules |
+| Positive parse cases | 442 / 1624 | 1350 / 1624 | |
+| Negative parse cases | 272 / 359 | 302 / 359 | |
+| Runtime v1 | 85 / 91 | 91 / 91 | 0 |
+| Runtime v2 | 97 / 179 | 178 / 179 | 110 of 289 listed |
+
+All previously passing runtime cases still passed. The one attempted failure is `built-ins/Array/of/proto-from-ctor-realm.js`. It requires the absent `$262.createRealm()` hook and cross-realm constructor fallback. The extended harness still skips 110 inputs. Its percentage describes attempted cases only.
+
+A file-level parser comparison found no newly rejected positive inputs. Four formerly rejected negative inputs now parse in the plain-script probe. All four declare `onlyStrict`. A separate diagnostic prepended an explicit strict directive and all four were rejected. The table keeps the unmodified probe results. Coverage of the full language, host APIs and real sites remains incomplete.
+
 ## 12 December 2026 - Visible article images after SVG sizing
 
 The final Release run used 1280 by 720 pixels and 1300 ms settling. The control was `1c3ccbb`. Separate 1280 by 1200 probes checked the area below the first screen. Public feeds varied between requests.

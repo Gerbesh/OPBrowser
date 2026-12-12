@@ -1,5 +1,37 @@
 # OPBrowser Code Slices
 
+## S160 - Suspend, collect and resume a generator
+
+1. The compiler emits yield, delegation and async suspension points in generator bodies. A call allocates the environment and returns an iterator. Its body waits for the first request.
+2. On suspension save the stack, lexical environment, pending delegate, completion and next instruction. Mark them from the live iterator during collection.
+3. On the next request restore the frame and send the argument back into the expression. Return and throw close the frame. Async requests wait on the previous promise, including across a pending await. The [generator tests](../crates/op_js/tests/generators.rs) exercise delegation, GC, reentry, rejection and resource limits.
+
+## S159 - Request a module and repaint the page
+
+1. Resolve an external entry in the existing deferred queue. Link its static namespace and evaluate its dependencies once per URL.
+2. A startup import expression returns a promise. The loader reuses the linked namespace or fetches a permitted dependency. Bare or disallowed requests reject. Module bindings stay live and read-only.
+3. The [departures example](../examples/js/departures/index.html) checks namespace identity, reads a timetable from a class and updates the DOM. An [engine test](../crates/op_engine/tests/modules.rs) activates the focused button and checks the updated paint commands.
+
+## S158 - Script tree edits and inert HTML documents
+
+- Resolve page nodes through the Window, EventTarget and Node interfaces. Match attribute selectors, traverse descendants, transfer fragment children and queue observer records for VM edits. Comment mutations preserve node type and identity in the host.
+- A separate HTML document has its own nodes, ownership and title. Detached edits issue no resource loads or page mutations. Cross-document moves are rejected.
+
+## S157 - Objects and callbacks in page scripts
+
+- Compile bounded eval and Function input in the page VM. Builtins use native object descriptors, insertion order, numeric coercion and shared callback budgets.
+- Proxy get, set, has, deletion, enumeration, call and construction traps forward selected operations to Reflect when omitted. JSON revival and serialization observe proxy access and user callbacks. Checked BigInt operations stop on overflow.
+
+## S156 - Collections and byte views through idle collection
+
+- Map and Set preserve insertion order and object identity. A live weak collection retains a value only when its key is independently reachable. Marking may make other weak keys live.
+- Numeric views share a bounded ArrayBuffer. Index writes update overlapping views. Retaining a view preserves the backing memory through idle collection.
+
+## S155 - Expressions, classes and calls
+
+- Short-circuit an optional chain before evaluating omitted keys or arguments. Preserve the method receiver. Snapshot spread operands in source order. Keep the same frozen raw and cooked template objects for repeat calls at a site.
+- Compile default and rest bindings, class constructors, fields, accessors and super dispatch into OPBrowser bytecode. The promise lowering pass handles supported async branches and protected regions. Sticky regex matching uses the original UTF-16 cursor.
+
 ## S154 - Preserve the visible area of a positioned article image
 
 1. Load a priority image through the regular bounded resource queue. Its sibling inline SVG may contain only an empty shape used to establish the article's height.

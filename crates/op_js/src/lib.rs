@@ -17,11 +17,11 @@ pub use error::{JsError, JsErrorKind};
 pub use lexer::{Token, TokenKind, tokenize};
 pub use parser::modules::{CompiledModule, compile_module};
 pub use parser::{
-    AssignmentTarget, BinaryOp, CatchClause, Expression, ForInitializer, LogicalOp, ObjectProperty,
-    ObjectPropertyKind, Program, Statement, SwitchCase, UnaryOp, UpdateOp, VariableDeclarator,
-    VariableKind, parse_script,
+    ArrayBinding, AssignmentTarget, BinaryOp, CatchClause, ChainStep, Expression, ForInitializer,
+    LogicalOp, ObjectBinding, ObjectProperty, ObjectPropertyKind, Program, Statement, SwitchCase,
+    TemplateStrings, UnaryOp, UpdateOp, VariableDeclarator, VariableKind, parse_script,
 };
-pub use runtime::modules::ModuleId;
+pub use runtime::modules::{ModuleId, ModuleRequest};
 pub use runtime::{
     CanvasFrame, DomClickDispatch, DomElementSnapshot, DomOperation, DomTextMutation,
     JsGcPauseHistogram, JsGcPhaseTimings, JsGcReport, JsGcTelemetry, JsHeapReachability,

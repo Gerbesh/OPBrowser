@@ -10,9 +10,9 @@ pub(crate) enum JsonValue {
     Object(Vec<(String, JsonValue)>),
 }
 
-const MAX_BYTES: usize = 64 * 1024;
-const MAX_DEPTH: usize = 64;
-const MAX_ELEMENTS: usize = 4096;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_ELEMENTS: usize = 4096;
 
 pub(crate) fn parse(source: &str) -> Result<JsonValue, String> {
     if source.len() > MAX_BYTES {

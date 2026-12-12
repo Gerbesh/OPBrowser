@@ -10,7 +10,9 @@ pub struct Token {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     Number(f64),
+    BigInt(i128),
     String(String),
+    Utf16(Vec<u16>),
     RegExp(String, String),
     TemplateNoSub(String),
     TemplateHead(String),
@@ -18,6 +20,9 @@ pub enum TokenKind {
     TemplateTail(String),
     TemplateExprEnd,
     Identifier(String),
+    /// Valid as a property name, never a keyword or ordinary binding.
+    EscapedKeyword(String),
+    PrivateIdentifier(String),
     Let,
     Const,
     Var,
@@ -56,6 +61,12 @@ pub enum TokenKind {
     MinusEqual,
     Star,
     StarEqual,
+    Power,
+    PowerEqual,
+    AmpEqual,
+    PipeEqual,
+    CaretEqual,
+    OptionalChain,
     Slash,
     SlashEqual,
     Percent,
@@ -157,22 +168,28 @@ impl<'a> Lexer<'a> {
 
     fn skip_space_and_comments(&mut self) -> Result<(), JsError> {
         loop {
-            while self
-                .bytes
-                .get(self.index)
-                .is_some_and(|byte| byte.is_ascii_whitespace())
-            {
-                self.index += 1;
+            while let Some(&byte) = self.bytes.get(self.index) {
+                if byte.is_ascii_whitespace() || byte == 0x0b {
+                    self.index += 1;
+                } else if !byte.is_ascii() {
+                    let ch = self.source[self.index..].chars().next().unwrap();
+                    // ECMAScript includes BOM and excludes NEXT LINE.
+                    if ch != '\u{feff}' && (!ch.is_whitespace() || ch == '\u{85}') {
+                        break;
+                    }
+                    self.index += ch.len_utf8();
+                } else {
+                    break;
+                }
             }
 
             if self.bytes.get(self.index..self.index + 2) == Some(b"//") {
                 self.index += 2;
-                while self
-                    .bytes
-                    .get(self.index)
-                    .is_some_and(|byte| !matches!(byte, b'\n' | b'\r'))
-                {
-                    self.index += 1;
+                for ch in self.source[self.index..].chars() {
+                    if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                        break;
+                    }
+                    self.index += ch.len_utf8();
                 }
                 continue;
             }
@@ -206,6 +223,10 @@ impl<'a> Lexer<'a> {
         }
         let start = self.index;
         let byte = self.bytes[start];
+        if byte == b'#' {
+            self.index += 1;
+            return self.identifier(start, true);
+        }
         if byte == b'`' {
             self.index += 1;
             return self.template_chunk(true);
@@ -243,8 +264,8 @@ impl<'a> Lexer<'a> {
             return self.number();
         }
 
-        if is_identifier_start(byte) {
-            return Ok(self.identifier());
+        if is_identifier_start(byte) || byte == b'\\' || !byte.is_ascii() {
+            return self.identifier(start, false);
         }
 
         if matches!(byte, b'\'' | b'"') {
@@ -262,6 +283,13 @@ impl<'a> Lexer<'a> {
             b'-' if self.take(b'-') => TokenKind::MinusMinus,
             b'-' if self.take(b'=') => TokenKind::MinusEqual,
             b'-' => TokenKind::Minus,
+            b'*' if self.take(b'*') => {
+                if self.take(b'=') {
+                    TokenKind::PowerEqual
+                } else {
+                    TokenKind::Power
+                }
+            }
             b'*' if self.take(b'=') => TokenKind::StarEqual,
             b'*' => TokenKind::Star,
             b'/' if self.take(b'=') => TokenKind::SlashEqual,
@@ -287,6 +315,15 @@ impl<'a> Lexer<'a> {
                     TokenKind::QuestionQuestion
                 }
             }
+            b'?' if self.bytes.get(self.index) == Some(&b'.')
+                && !self
+                    .bytes
+                    .get(self.index + 1)
+                    .is_some_and(u8::is_ascii_digit) =>
+            {
+                self.index += 1;
+                TokenKind::OptionalChain
+            }
             b'?' => TokenKind::Question,
             b';' => TokenKind::Semicolon,
             b',' => TokenKind::Comma,
@@ -297,6 +334,9 @@ impl<'a> Lexer<'a> {
                     TokenKind::AmpAmp
                 }
             }
+            b'&' if self.take(b'=') => TokenKind::AmpEqual,
+            b'|' if self.take(b'=') => TokenKind::PipeEqual,
+            b'^' if self.take(b'=') => TokenKind::CaretEqual,
             b'&' => TokenKind::Amp,
             b'|' if self.take(b'|') => {
                 if self.take(b'=') {
@@ -409,7 +449,8 @@ impl<'a> Lexer<'a> {
                     let flags = self.source[flags_start..self.index].to_owned();
                     let mut seen = std::collections::HashSet::new();
                     for flag in flags.chars() {
-                        if !matches!(flag, 'g' | 'i' | 'm' | 's' | 'u') || !seen.insert(flag) {
+                        if !matches!(flag, 'g' | 'i' | 'm' | 's' | 'u' | 'y') || !seen.insert(flag)
+                        {
                             return Err(JsError::syntax(start, "invalid regular expression flags"));
                         }
                     }
@@ -432,43 +473,91 @@ impl<'a> Lexer<'a> {
         Err(JsError::syntax(start, "unterminated regular expression"))
     }
 
+    fn digits(&mut self, radix: u32) -> Result<usize, JsError> {
+        let mut count = 0;
+        while let Some(&b) = self.bytes.get(self.index) {
+            if b == b'_' {
+                if count == 0
+                    || !self
+                        .bytes
+                        .get(self.index + 1)
+                        .is_some_and(|&n| char::from(n).is_digit(radix))
+                {
+                    return Err(JsError::syntax(self.index, "invalid numeric separator"));
+                }
+            } else if char::from(b).is_digit(radix) {
+                count += 1;
+            } else {
+                break;
+            }
+            self.index += 1;
+        }
+        Ok(count)
+    }
+
     fn number(&mut self) -> Result<Token, JsError> {
         let start = self.index;
-        let mut saw_dot = false;
-
-        if self.bytes.get(self.index) == Some(&b'.') {
-            saw_dot = true;
-            self.index += 1;
-        }
-        while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-            self.index += 1;
-        }
-        if !saw_dot && self.bytes.get(self.index) == Some(&b'.') {
-            self.index += 1;
-            while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.index += 1;
+        let radix = if self.bytes[start] == b'0' {
+            match self.bytes.get(start + 1) {
+                Some(b'x' | b'X') => 16,
+                Some(b'o' | b'O') => 8,
+                Some(b'b' | b'B') => 2,
+                Some(b'_') => return Err(JsError::syntax(start, "separator after initial zero")),
+                _ => 10,
             }
+        } else {
+            10
+        };
+        if radix != 10 {
+            self.index += 2;
         }
-
-        if matches!(self.bytes.get(self.index), Some(b'e' | b'E')) {
-            self.index += 1;
-            if matches!(self.bytes.get(self.index), Some(b'+' | b'-')) {
-                self.index += 1;
+        let digits_start = self.index;
+        let count = self.digits(radix)?;
+        if self.take(b'n') {
+            if count == 0
+                || (radix == 10 && self.bytes[start] == b'0' && count != 1)
+                || self.has_identifier_suffix()
+            {
+                return Err(JsError::syntax(start, "invalid BigInt literal"));
             }
-            let exponent_start = self.index;
-            while self.bytes.get(self.index).is_some_and(u8::is_ascii_digit) {
-                self.index += 1;
-            }
-            if exponent_start == self.index {
-                return Err(JsError::syntax(start, "invalid numeric exponent"));
-            }
+            let digits = self.source[digits_start..self.index - 1].replace('_', "");
+            let value = i128::from_str_radix(&digits, radix).map_err(|_| {
+                JsError::execution_limit("BigInt literal exceeds signed 128-bit range")
+            })?;
+            return Ok(Token {
+                kind: TokenKind::BigInt(value),
+                start,
+                end: self.index,
+            });
         }
-
-        let text = &self.source[start..self.index];
-        let value = text
-            .parse::<f64>()
-            .map_err(|_| JsError::syntax(start, "invalid numeric literal"))?;
-
+        let value = if radix != 10 {
+            if count == 0 {
+                return Err(JsError::syntax(start, "missing radix digits"));
+            }
+            self.source[start + 2..self.index]
+                .chars()
+                .filter_map(|c| c.to_digit(radix))
+                .fold(0.0, |acc, d| acc * f64::from(radix) + f64::from(d))
+        } else {
+            if self.take(b'.') {
+                self.digits(10)?;
+            }
+            if self.take(b'e') || self.take(b'E') {
+                if !self.take(b'+') {
+                    self.take(b'-');
+                }
+                if self.digits(10)? == 0 {
+                    return Err(JsError::syntax(start, "invalid numeric exponent"));
+                }
+            }
+            self.source[start..self.index]
+                .replace('_', "")
+                .parse::<f64>()
+                .map_err(|_| JsError::syntax(start, "invalid numeric literal"))?
+        };
+        if self.has_identifier_suffix() {
+            return Err(JsError::syntax(start, "invalid numeric suffix"));
+        }
         Ok(Token {
             kind: TokenKind::Number(value),
             start,
@@ -476,18 +565,77 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    fn identifier(&mut self) -> Token {
-        let start = self.index;
-        self.index += 1;
-        while self
-            .bytes
-            .get(self.index)
-            .is_some_and(|byte| is_identifier_continue(*byte))
-        {
-            self.index += 1;
+    fn has_identifier_suffix(&self) -> bool {
+        self.source[self.index..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch == '\\' || identifier_char(ch, false))
+    }
+
+    fn identifier(&mut self, start: usize, private: bool) -> Result<Token, JsError> {
+        let first = self.index;
+        let mut segment = first;
+        let mut decoded = String::new();
+        while let Some(&byte) = self.bytes.get(self.index) {
+            let initial = self.index == first;
+            if byte == b'\\' {
+                let offset = self.index;
+                decoded.push_str(&self.source[segment..offset]);
+                self.index += 1;
+                if !self.take(b'u') {
+                    return Err(JsError::syntax(
+                        offset,
+                        "expected Unicode identifier escape",
+                    ));
+                }
+                // Identifier escapes each denote one scalar. Unlike string
+                // literals, two surrogate escapes cannot form a character.
+                let ch = if self.bytes.get(self.index) == Some(&b'{') {
+                    self.unicode_escape(offset)?
+                } else {
+                    char::from_u32(self.hex_digits(4, offset)?)
+                        .ok_or_else(|| JsError::syntax(offset, "invalid identifier scalar"))?
+                };
+                if !identifier_char(ch, initial) {
+                    return Err(JsError::syntax(
+                        offset,
+                        "invalid escaped identifier character",
+                    ));
+                }
+                decoded.push(ch);
+                segment = self.index;
+            } else if byte.is_ascii() {
+                if !(is_identifier_start(byte) || !initial && byte.is_ascii_digit()) {
+                    break;
+                }
+                self.index += 1;
+            } else {
+                let ch = self.source[self.index..].chars().next().unwrap();
+                if !identifier_char(ch, initial) {
+                    break;
+                }
+                self.index += ch.len_utf8();
+            }
         }
-        let text = &self.source[start..self.index];
-        let kind = match text {
+        if self.index == first {
+            return Err(JsError::syntax(first, "invalid identifier start"));
+        }
+        let escaped = segment != first;
+        decoded.push_str(&self.source[segment..self.index]);
+        let kind = if private {
+            TokenKind::PrivateIdentifier(decoded)
+        } else {
+            Self::identifier_kind(decoded, escaped)
+        };
+        Ok(Token {
+            kind,
+            start,
+            end: self.index,
+        })
+    }
+
+    fn identifier_kind(text: String, escaped: bool) -> TokenKind {
+        let keyword = match text.as_str() {
             "let" => TokenKind::Let,
             "const" => TokenKind::Const,
             "var" => TokenKind::Var,
@@ -517,13 +665,18 @@ impl<'a> Lexer<'a> {
             "true" => TokenKind::True,
             "false" => TokenKind::False,
             "null" => TokenKind::Null,
-            "undefined" => TokenKind::Undefined,
-            _ => TokenKind::Identifier(text.into()),
+            "undefined" => return TokenKind::Undefined,
+            "class" | "extends" | "super" | "import" | "export" | "enum" | "with" | "debugger"
+                if escaped =>
+            {
+                return TokenKind::EscapedKeyword(text);
+            }
+            _ => return TokenKind::Identifier(text),
         };
-        Token {
-            kind,
-            start,
-            end: self.index,
+        if escaped {
+            TokenKind::EscapedKeyword(text)
+        } else {
+            keyword
         }
     }
 
@@ -598,42 +751,8 @@ impl<'a> Lexer<'a> {
                     b'\\' => cooked.push('\\'),
                     b'`' => cooked.push('`'),
                     b'$' => cooked.push('$'),
-                    b'x' => cooked.push(self.template_hex_escape(2, start)?),
-                    b'u' => {
-                        if self.bytes.get(self.index) == Some(&b'{') {
-                            self.index += 1;
-                            let mut number = 0u32;
-                            let mut digits = 0;
-                            while self.bytes.get(self.index) != Some(&b'}') {
-                                let Some(&next) = self.bytes.get(self.index) else {
-                                    return Err(JsError::syntax(
-                                        start,
-                                        "unterminated unicode escape",
-                                    ));
-                                };
-                                let digit = (next as char).to_digit(16).ok_or_else(|| {
-                                    JsError::syntax(start, "invalid unicode escape")
-                                })?;
-                                number = number.saturating_mul(16).saturating_add(digit);
-                                digits += 1;
-                                if digits > 6 {
-                                    return Err(JsError::syntax(start, "unicode escape too long"));
-                                }
-                                self.index += 1;
-                            }
-                            if digits == 0 {
-                                return Err(JsError::syntax(start, "empty unicode escape"));
-                            }
-                            self.index += 1;
-                            cooked.push(
-                                char::from_u32(number).ok_or_else(|| {
-                                    JsError::syntax(start, "invalid unicode scalar")
-                                })?,
-                            );
-                        } else {
-                            cooked.push(self.template_hex_escape(4, start)?);
-                        }
-                    }
+                    b'x' => cooked.push(self.hex_escape(2, start)?),
+                    b'u' => cooked.push(self.unicode_escape(start)?),
                     b'1'..=b'9' => {
                         return Err(JsError::syntax(start, "invalid template escape"));
                     }
@@ -660,7 +779,52 @@ impl<'a> Lexer<'a> {
         Err(JsError::syntax(start, "unterminated template literal"))
     }
 
-    fn template_hex_escape(&mut self, digits: usize, start: usize) -> Result<char, JsError> {
+    fn unicode_escape(&mut self, start: usize) -> Result<char, JsError> {
+        if self.bytes.get(self.index) != Some(&b'{') {
+            return self.hex_escape(4, start);
+        }
+        char::from_u32(self.braced_code_point(start)?)
+            .ok_or_else(|| JsError::syntax(start, "invalid unicode scalar"))
+    }
+
+    fn braced_code_point(&mut self, start: usize) -> Result<u32, JsError> {
+        self.index += 1;
+        let digits_start = self.index;
+        let mut number = 0u32;
+        while let Some(digit) = self
+            .bytes
+            .get(self.index)
+            .and_then(|b| char::from(*b).to_digit(16))
+        {
+            number = number.saturating_mul(16).saturating_add(digit);
+            self.index += 1;
+        }
+        if self.index == digits_start || self.bytes.get(self.index) != Some(&b'}') {
+            return Err(JsError::syntax(start, "invalid unicode escape"));
+        }
+        self.index += 1;
+        if number > 0x10ffff {
+            return Err(JsError::syntax(start, "invalid unicode scalar"));
+        }
+        Ok(number)
+    }
+
+    fn hex_escape(&mut self, digits: usize, start: usize) -> Result<char, JsError> {
+        let mut number = self.hex_digits(digits, start)?;
+        if (0xd800..=0xdbff).contains(&number)
+            && self.bytes.get(self.index..self.index + 2) == Some(b"\\u")
+        {
+            self.index += 2;
+            let low = self.hex_digits(4, start)?;
+            if !(0xdc00..=0xdfff).contains(&low) {
+                return Err(JsError::syntax(start, "invalid unicode surrogate pair"));
+            }
+            number = 0x10000 + ((number - 0xd800) << 10) + low - 0xdc00;
+        }
+        char::from_u32(number).ok_or_else(|| JsError::syntax(start, "invalid unicode scalar"))
+    }
+
+    fn hex_digits(&mut self, digits: usize, start: usize) -> Result<u32, JsError> {
         let mut number = 0u32;
         for _ in 0..digits {
             let Some(&byte) = self.bytes.get(self.index) else {
@@ -672,7 +836,7 @@ impl<'a> Lexer<'a> {
             number = number * 16 + digit;
             self.index += 1;
         }
-        char::from_u32(number).ok_or_else(|| JsError::syntax(start, "invalid unicode scalar"))
+        Ok(number)
     }
 
     fn string(&mut self) -> Result<Token, JsError> {
@@ -680,12 +844,21 @@ impl<'a> Lexer<'a> {
         let quote = self.bytes[self.index];
         self.index += 1;
         let mut value = String::new();
+        let mut units = Vec::new();
 
         while let Some(&byte) = self.bytes.get(self.index) {
             if byte == quote {
                 self.index += 1;
                 return Ok(Token {
-                    kind: TokenKind::String(value),
+                    kind: if units.is_empty() {
+                        TokenKind::String(value)
+                    } else {
+                        units.extend(value.encode_utf16());
+                        match String::from_utf16(&units) {
+                            Ok(s) => TokenKind::String(s),
+                            Err(_) => TokenKind::Utf16(units),
+                        }
+                    },
                     start,
                     end: self.index,
                 });
@@ -698,18 +871,52 @@ impl<'a> Lexer<'a> {
                 let Some(&escaped) = self.bytes.get(self.index) else {
                     return Err(JsError::syntax(start, "unterminated string escape"));
                 };
+                self.index += 1;
                 let ch = match escaped {
+                    b'\n' => continue,
+                    b'\r' => {
+                        if self.bytes.get(self.index) == Some(&b'\n') {
+                            self.index += 1;
+                        }
+                        continue;
+                    }
                     b'n' => '\n',
                     b'r' => '\r',
                     b't' => '\t',
+                    b'b' => '\u{0008}',
+                    b'f' => '\u{000c}',
+                    b'v' => '\u{000b}',
                     b'\\' => '\\',
                     b'\'' => '\'',
                     b'"' => '"',
                     b'0' => '\0',
-                    other => other as char,
+                    b'x' => self.hex_escape(2, start)?,
+                    b'u' => {
+                        let point = if self.bytes.get(self.index) == Some(&b'{') {
+                            self.braced_code_point(start)?
+                        } else {
+                            self.hex_digits(4, start)?
+                        };
+                        if let Some(c) = char::from_u32(point) {
+                            c
+                        } else {
+                            units.extend(value.encode_utf16());
+                            value.clear();
+                            units.push(point as u16);
+                            continue;
+                        }
+                    }
+                    other if other.is_ascii() => other as char,
+                    _ => {
+                        let ch = self.source[self.index - 1..].chars().next().unwrap();
+                        self.index += ch.len_utf8() - 1;
+                        if matches!(ch, '\u{2028}' | '\u{2029}') {
+                            continue;
+                        }
+                        ch
+                    }
                 };
                 value.push(ch);
-                self.index += 1;
                 continue;
             }
 
@@ -753,6 +960,11 @@ fn can_start_regex(previous: Option<&TokenKind>) -> bool {
                 | TokenKind::Plus
                 | TokenKind::Minus
                 | TokenKind::Star
+                | TokenKind::Power
+                | TokenKind::PowerEqual
+                | TokenKind::PipeEqual
+                | TokenKind::AmpEqual
+                | TokenKind::CaretEqual
                 | TokenKind::StarEqual
                 | TokenKind::Slash
                 | TokenKind::SlashEqual
@@ -775,8 +987,52 @@ fn is_identifier_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$')
 }
 
-fn is_identifier_continue(byte: u8) -> bool {
-    is_identifier_start(byte) || byte.is_ascii_digit()
+// Rust's alphabetic classification approximates Unicode ID_Start. Support
+// common combining marks, decimal digits and connectors only after a start.
+// This does not implement all versions of Unicode's derived ID properties.
+fn identifier_char(ch: char, initial: bool) -> bool {
+    if ch.is_ascii() {
+        return is_identifier_start(ch as u8) || (!initial && ch.is_ascii_digit());
+    }
+    match ch as u32 {
+        0x1885 | 0x1886 | 0x2118 | 0x212e | 0x309b | 0x309c => true,
+        0xb7
+        | 0x387
+        | 0x1369..=0x1371
+        | 0x19da
+        | 0x300..=0x36f
+        | 0x483..=0x487
+        | 0x591..=0x5bd
+        | 0x5bf
+        | 0x5c1..=0x5c2
+        | 0x610..=0x61a
+        | 0x64b..=0x669
+        | 0x6f0..=0x6f9
+        | 0x900..=0x903
+        | 0x93a..=0x93c
+        | 0x93e..=0x94f
+        | 0x966..=0x96f
+        | 0x9e6..=0x9ef
+        | 0xe50..=0xe59
+        | 0x1dc0..=0x1dff
+        | 0x200c..=0x200d
+        | 0x203f..=0x2040
+        | 0x2054
+        | 0x20d0..=0x20dc
+        | 0x3099..=0x309a
+        | 0xfe00..=0xfe0f
+        | 0xfe20..=0xfe2f
+        | 0xfe33..=0xfe34
+        | 0xfe4d..=0xfe4f
+        | 0xff10..=0xff19
+        | 0xff3f
+        | 0x1d7ce..=0x1d7ff
+        | 0xe0100..=0xe01ef => !initial,
+        0x2e2f | 0x24b6..=0x24e9 | 0x1f130..=0x1f149 | 0x1f150..=0x1f169 | 0x1f170..=0x1f189 => {
+            false
+        }
+        _ => ch.is_alphabetic(),
+    }
 }
 
 #[cfg(test)]

@@ -1,10 +1,17 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - JavaScript compatibility and module execution
+
+- The [departures board](../examples/js/departures/index.html) now exercises a live module namespace, startup dynamic import, class state, collection iteration and interactive DOM repaint. The [JavaScript guide](../wiki/JavaScript-Engine.md) describes the supported features and limits.
+- On the same pinned Test262 selections as `11b3991`, parse expectations increased from 714 to 1,652 of 1,983. The small runtime suite rose from 85 to 91 of 91. The extended suite rose from 97 to 178 of 179 attempted cases. It skipped 110 other entries. This does not measure overall ECMAScript conformance.
+- All five captured MDN modules compile. Work remains on long-running initialization and missing DOM interfaces. On YouTube the previous WeakMap error is gone. Track skipped scripts and discover why the initial document still shows placeholders. See the [site retest](REAL_WEB_BASELINE.md).
+- Next language work includes full realm isolation and prototype fallback, full UTF-16 handling in keys, host interfaces and JSON parsing, strict-mode coverage, arbitrary-precision integers and more complete module scheduling. Preserve page resource limits while profiling expensive bootstrap scripts.
+
 ## 12 December 2026 - Responsive article illustrations
 
 Static inline SVGs can now size an article's image container even when no SVG pixels were produced. This restores the visible part of an absolutely positioned illustration under nested overflow clips. The [live retest](REAL_WEB_BASELINE.md) showed Pikabu's first illustration on three of four loads. Diagnose the occasional missing image separately from layout. Habr also showed a story image in the taller viewport.
 
-Next compatibility work includes WeakMap and script coverage on YouTube, the MDN module syntax failures and better image load diagnostics. Reddit still returned HTTP 403 before parsing.
+The subsequent JavaScript pass above addresses WeakMap and the MDN syntax failures. Image load diagnostics remain open. Reddit still returned HTTP 403 before parsing.
 
 ## 12 December 2026 - Static JavaScript modules
 

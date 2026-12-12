@@ -11,6 +11,7 @@ const DEFAULT_LOCAL: &str = "*default*";
 #[derive(Debug)]
 pub struct CompiledModule {
     pub(crate) body: CompiledScript,
+    pub(crate) await_result: bool,
     pub(crate) imports: Vec<Import>,
     pub(crate) exports: HashMap<String, String>,
 }
@@ -29,6 +30,12 @@ impl CompiledModule {
             .map(|request| request.specifier.as_str())
     }
 
+    pub fn imports_only_namespace(&self, index: usize) -> bool {
+        self.imports.get(index).is_some_and(|request| {
+            !request.names.is_empty() && request.names.iter().all(|(name, _)| name == "*")
+        })
+    }
+
     /// Check every named edge before running any code in a new graph.
     pub fn check_import(&self, index: usize, dependency: &Self) -> Result<(), JsError> {
         let request = self
@@ -38,7 +45,7 @@ impl CompiledModule {
         if request
             .names
             .iter()
-            .any(|(name, _)| !dependency.exports.contains_key(name))
+            .any(|(name, _)| name != "*" && !dependency.exports.contains_key(name))
         {
             return Err(JsError::syntax(0, "missing module export"));
         }
@@ -47,15 +54,35 @@ impl CompiledModule {
 }
 
 pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
-    let mut parser = Parser::new(tokenize(source)?);
+    let mut parser = Parser::new(tokenize(source)?, source);
     parser.module = true;
     let mut statements = Vec::new();
+    let mut await_result = false;
     let mut imports = Vec::new();
     let mut locals = HashSet::new();
     let mut exports = HashMap::new();
     while !parser.check(&TokenKind::Eof) {
         let offset = parser.current().start;
-        if parser.take_word("import") {
+        if parser.take_word("await") {
+            // A final await needs a completion checkpoint, no continuation.
+            let result = parser.assignment()?;
+            parser.optional_semicolon();
+            if !parser.check(&TokenKind::Eof) {
+                return Err(JsError::syntax(
+                    offset,
+                    "only terminal top-level await is supported",
+                ));
+            }
+            statements.push(Statement::Expression(result));
+            await_result = true;
+            break;
+        }
+        if !parser
+            .tokens
+            .get(parser.index + 1)
+            .is_some_and(|token| matches!(token.kind, TokenKind::LeftParen | TokenKind::Dot))
+            && parser.take_word("import")
+        {
             if imports.len() == MAX_IMPORTS {
                 return Err(JsError::execution_limit("too many module imports"));
             }
@@ -68,22 +95,47 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
         }
         let export = parser.take_word("export");
         if export && parser.check(&TokenKind::LeftBrace) {
+            let mut reexports = Vec::new();
             for (local, name) in parser.module_names(false)? {
+                reexports.push(name.clone());
                 add_export(&mut exports, name, local, offset)?;
             }
             if parser.take_word("from") {
-                return Err(JsError::syntax(offset, "module re-exports are unsupported"));
+                if imports.len() == MAX_IMPORTS {
+                    return Err(JsError::execution_limit("too many module imports"));
+                }
+                let TokenKind::String(specifier) = parser.advance().kind.clone() else {
+                    return Err(JsError::syntax(offset, "expected re-export specifier"));
+                };
+                let mut names = Vec::new();
+                for name in reexports {
+                    let local = exports.get_mut(&name).expect("recorded export");
+                    let alias = format!("*reexport{}-{}*", imports.len(), names.len());
+                    names.push((std::mem::replace(local, alias.clone()), alias.clone()));
+                    add_local(&mut locals, &alias, offset)?;
+                }
+                imports.push(Import { specifier, names });
             }
             parser.optional_semicolon();
             continue;
         }
         let default = export && parser.take(&TokenKind::Default);
-        let named_function = parser.check(&TokenKind::Function)
+        let function_index = parser.index + usize::from(parser.starts_async_function());
+        let named_function = if matches!(parser.tokens[function_index].kind, TokenKind::Function) {
+            let star = matches!(parser.tokens[function_index + 1].kind, TokenKind::Star);
+            parser
+                .tokens
+                .get(function_index + 1 + usize::from(star))
+                .is_some_and(|token| matches!(token.kind, TokenKind::Identifier(_)))
+        } else {
+            false
+        };
+        let named_class = matches!(&parser.current().kind, TokenKind::Identifier(s) if s == "class")
             && parser
                 .tokens
                 .get(parser.index + 1)
-                .is_some_and(|t| matches!(t.kind, TokenKind::Identifier(_)));
-        let statement = if default && !named_function {
+                .is_some_and(|t| matches!(&t.kind, TokenKind::Identifier(s) if s != "extends"));
+        let statement = if default && !named_function && !named_class {
             let value = parser.assignment()?;
             parser.optional_semicolon();
             Statement::Variable {
@@ -91,6 +143,7 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
                 declarations: vec![VariableDeclarator {
                     name: DEFAULT_LOCAL.into(),
                     array_binding: None,
+                    object_binding: None,
                     initializer: Some(value),
                 }],
             }
@@ -101,11 +154,7 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
         match &statement {
             Statement::Variable { declarations, .. } => {
                 for d in declarations {
-                    if let Some(array) = &d.array_binding {
-                        names.extend(array.iter().flatten());
-                    } else {
-                        names.push(&d.name);
-                    }
+                    d.gather_names(&mut names);
                 }
             }
             Statement::FunctionDeclaration { name, .. } => names.push(name),
@@ -130,6 +179,7 @@ pub fn compile_module(source: &str) -> Result<CompiledModule, JsError> {
     }
     Ok(CompiledModule {
         body: compile_program(&Program { statements }),
+        await_result,
         imports,
         exports,
     })
@@ -212,16 +262,29 @@ impl Parser {
         Ok(names)
     }
 
+    fn import_names(&mut self) -> Result<Vec<(String, String)>, JsError> {
+        if self.take(&TokenKind::Star) {
+            if !self.take_word("as") {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "expected namespace alias",
+                ));
+            }
+            return Ok(vec![("*".to_owned(), self.module_name(false)?)]);
+        }
+        self.module_names(true)
+    }
+
     fn module_import(&mut self) -> Result<Import, JsError> {
         let mut names = Vec::new();
         if !matches!(self.current().kind, TokenKind::String(_)) {
             if matches!(self.current().kind, TokenKind::Identifier(_)) {
                 names.push(("default".into(), self.module_name(false)?));
                 if self.take(&TokenKind::Comma) {
-                    names.extend(self.module_names(true)?);
+                    names.extend(self.import_names()?);
                 }
             } else {
-                names = self.module_names(true)?;
+                names = self.import_names()?;
             }
             if !self.take_word("from") {
                 return Err(JsError::syntax(self.current().start, "expected 'from'"));
@@ -245,6 +308,21 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_generator_exports_preserve_the_local_name() {
+        for prefix in ["", "async "] {
+            let module = compile_module(&format!(
+                "export default {prefix}function* stream() {{ yield 1; }}"
+            ))
+            .unwrap();
+            assert_eq!(module.exports["default"], "stream");
+            compile_module(&format!(
+                "export default {prefix}function* () {{ yield 2; }}"
+            ))
+            .unwrap();
+        }
+    }
     #[test]
     fn static_module_syntax_is_separate_from_scripts_and_literals() {
         let m = compile_module("/* import 'no'; */ const text='export default'; import './a.js'; import base, {a as b,} from './b.js'; export {b as c}; export default base;").unwrap();
@@ -252,17 +330,17 @@ mod tests {
         assert!(crate::compile_script("export const n = 2").is_err());
         assert!(crate::compile_script("import {x} from './x.js'").is_err());
         for source in [
-            "import('x')",
-            "import.meta",
-            "await x",
+            "import()",
+            "import.other",
+            "await x; x()",
             "if (flag) {export const x=0}",
             "export {missing}",
             "export * from './a.js'",
-            "import * as ns from './a.js'",
+            "import * ns from './a.js'",
             "import x from 'a'; const x=0",
             "export const x=2; export {x}",
             "export default 1;export default 2",
-            "export {x} from 'a'",
+            "export {x} from 1",
         ] {
             assert!(compile_module(source).is_err(), "{source}");
         }

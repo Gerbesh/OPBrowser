@@ -1,5 +1,10 @@
 use crate::{JsError, JsValue, Token, TokenKind, tokenize};
 
+// Cannot collide with a JS identifier. The bytecode compiler separates the
+// final rest binding from ordinary parameters before constructing a function.
+pub(crate) const REST_PARAMETER_PREFIX: &str = "\0op-rest-";
+
+pub(crate) mod classes;
 pub(crate) mod modules;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +65,7 @@ pub enum Statement {
         params: Vec<String>,
         body: Vec<Statement>,
         is_async: bool,
+        is_generator: bool,
     },
     Return(Option<Expression>),
     Labeled {
@@ -75,13 +81,90 @@ pub enum Statement {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariableDeclarator {
     pub name: String,
-    pub array_binding: Option<Vec<Option<String>>>,
+    pub array_binding: Option<Vec<Option<ArrayBinding>>>,
+    pub object_binding: Option<ObjectBinding>,
     pub initializer: Option<Expression>,
+}
+
+impl VariableDeclarator {
+    pub(crate) fn gather_names<'a>(&'a self, names: &mut Vec<&'a String>) {
+        if let Some(array) = &self.array_binding {
+            for item in array.iter().flatten() {
+                if let Some(object) = &item.nested {
+                    object.gather_names(names);
+                } else {
+                    names.push(&item.name);
+                }
+            }
+        } else if let Some(object) = &self.object_binding {
+            object.gather_names(names);
+        } else {
+            names.push(&self.name);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrayBinding {
+    pub nested: Option<ObjectBinding>,
+    pub name: String,
+    pub default: Option<Expression>,
+    pub rest: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectBinding {
+    pub properties: Vec<BindingProperty>,
+    pub rest: Option<String>,
+}
+
+impl ObjectBinding {
+    fn gather_names<'a>(&'a self, names: &mut Vec<&'a String>) {
+        for property in &self.properties {
+            if let Some(nested) = &property.nested {
+                nested.gather_names(names);
+            } else if let Some(array) = &property.nested_array {
+                for item in array.iter().flatten() {
+                    if let Some(nested) = &item.nested {
+                        nested.gather_names(names);
+                    } else {
+                        names.push(&item.name);
+                    }
+                }
+            } else {
+                names.push(&property.name);
+            }
+        }
+        names.extend(self.rest.iter());
+    }
+}
+
+fn unique_lexical_names(declarations: &[VariableDeclarator], offset: usize) -> Result<(), JsError> {
+    let mut names = Vec::new();
+    for declaration in declarations {
+        declaration.gather_names(&mut names);
+    }
+    let mut seen = std::collections::HashSet::new();
+    if names.into_iter().any(|name| !seen.insert(name)) {
+        return Err(JsError::syntax(offset, "duplicate lexical binding"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BindingProperty {
+    pub nested: Option<ObjectBinding>,
+    pub nested_array: Option<Vec<Option<ArrayBinding>>>,
+    pub key: String,
+    pub name: String,
+    pub default: Option<Expression>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObjectProperty {
+    pub method: bool,
     pub key: String,
+    pub computed: Option<Box<Expression>>,
     pub value: Expression,
     pub prototype_setter: bool,
     pub kind: ObjectPropertyKind,
@@ -133,8 +216,39 @@ pub enum VariableKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ChainStep {
+    Member {
+        optional: bool,
+        key: Expression,
+    },
+    Call {
+        optional: bool,
+        args: Vec<Expression>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateStrings {
+    pub raw: Vec<String>,
+    pub cooked: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Expression {
+    TemplateStrings(TemplateStrings),
+    Unpack {
+        names: Vec<Option<String>>,
+        value: Box<Expression>,
+    },
+    DynamicImport(Box<Expression>),
+    ImportMeta,
+    Spread(Box<Expression>),
+    Chain {
+        base: Box<Expression>,
+        steps: Vec<ChainStep>,
+    },
     Literal(JsValue),
+    Class(Box<classes::ClassDefinition>),
     RegExp {
         pattern: String,
         flags: String,
@@ -153,6 +267,10 @@ pub enum Expression {
     },
     Identifier(String),
     Await(Box<Expression>),
+    Yield {
+        value: Box<Expression>,
+        delegate: bool,
+    },
     This,
     ObjectLiteral(Vec<ObjectProperty>),
     ArrayLiteral(Vec<Option<Expression>>),
@@ -179,6 +297,7 @@ pub enum Expression {
         params: Vec<String>,
         body: Vec<Statement>,
         is_async: bool,
+        is_generator: bool,
     },
     Update {
         target: AssignmentTarget,
@@ -250,6 +369,7 @@ pub enum BinaryOp {
     Add,
     Subtract,
     Multiply,
+    Power,
     Divide,
     Remainder,
     ShiftLeft,
@@ -270,9 +390,39 @@ pub enum BinaryOp {
     In,
 }
 
+pub(crate) mod scope;
+
 pub fn parse_script(source: &str) -> Result<Program, JsError> {
-    Parser::new(tokenize(source)?).parse_program()
+    Parser::new(tokenize(source)?, source).parse_program()
 }
+
+pub(crate) fn parse_dynamic_program(
+    source: &str,
+    tokens: Vec<Token>,
+    function_body: bool,
+) -> Result<Program, JsError> {
+    let mut parser = Parser::new(tokens, source);
+    parser.function_depth = usize::from(function_body);
+    parser.parse_program()
+}
+
+// The dynamic constructor supplies a synthetic closing parenthesis. Parsing
+// the body separately prevents parameters from consuming body tokens or vice versa.
+pub(crate) fn parse_dynamic_parameters(
+    source: &str,
+    tokens: Vec<Token>,
+) -> Result<(Vec<String>, Vec<Statement>), JsError> {
+    let mut parser = Parser::new(tokens, source);
+    let params = parser.parameters(false)?;
+    if !parser.check(&TokenKind::Eof) {
+        return Err(JsError::syntax(
+            parser.current().start,
+            "invalid function parameters",
+        ));
+    }
+    Ok(params)
+}
+
 fn unsupported_await_location(statement: &Statement) -> &'static str {
     match statement {
         Statement::Try { .. } => "try/catch/finally",
@@ -293,36 +443,58 @@ fn unsupported_await_location(statement: &Statement) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeneratorContext {
+    None,
+    Body,
+    Restricted,
+}
+
 struct Parser {
+    source: String,
     module: bool,
+    strict: bool,
     tokens: Vec<Token>,
     index: usize,
     loop_depth: usize,
     breakable_depth: usize,
     function_depth: usize,
     in_async_function: bool,
+    generator: GeneratorContext,
     await_count: usize,
     await_offsets: Vec<usize>,
     labels: Vec<(String, bool)>,
+    class_scopes: Vec<classes::ClassScope>,
+    object_methods: Vec<(usize, usize)>,
+    in_class_initializer: bool,
+    in_static_block: bool,
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>) -> Self {
+    fn new(tokens: Vec<Token>, source: &str) -> Self {
         Self {
+            source: source.to_owned(),
             module: false,
+            strict: false,
             tokens,
             index: 0,
             loop_depth: 0,
             breakable_depth: 0,
             function_depth: 0,
             in_async_function: false,
+            generator: GeneratorContext::None,
             await_count: 0,
             await_offsets: Vec::new(),
             labels: Vec::new(),
+            class_scopes: Vec::new(),
+            object_methods: vec![],
+            in_class_initializer: false,
+            in_static_block: false,
         }
     }
 
     fn parse_program(mut self) -> Result<Program, JsError> {
+        self.strict = self.has_strict_directive();
         let mut statements = Vec::new();
         while !self.check(&TokenKind::Eof) {
             statements.push(self.statement()?);
@@ -331,6 +503,10 @@ impl Parser {
     }
 
     fn statement(&mut self) -> Result<Statement, JsError> {
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "class") {
+            self.advance();
+            return self.class_declaration();
+        }
         if self.take(&TokenKind::Semicolon) {
             return Ok(Statement::Empty);
         }
@@ -361,7 +537,8 @@ impl Parser {
             return self.switch_statement();
         }
         if self.take(&TokenKind::Try) {
-            return self.try_statement();
+            // Try bodies currently run in a separate interpreter frame.
+            return self.without_generator_suspension(Self::try_statement);
         }
         if self.take(&TokenKind::Throw) {
             let value = self.sequence()?;
@@ -371,12 +548,7 @@ impl Parser {
         if self.take(&TokenKind::Function) {
             return self.function_declaration(false);
         }
-        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "async")
-            && self
-                .tokens
-                .get(self.index + 1)
-                .is_some_and(|next| matches!(next.kind, TokenKind::Function))
-        {
+        if self.starts_async_function() {
             self.advance(); // contextual async
             self.advance(); // function
             return self.function_declaration(true);
@@ -444,12 +616,103 @@ impl Parser {
         Ok(Statement::Expression(expression))
     }
 
+    fn has_strict_directive(&self) -> bool {
+        let mut i = self.index;
+        while let Some(
+            token @ Token {
+                kind: TokenKind::String(_),
+                ..
+            },
+        ) = self.tokens.get(i)
+        {
+            let Some(next) = self.tokens.get(i + 1) else {
+                break;
+            };
+            let terminated = matches!(
+                next.kind,
+                TokenKind::Semicolon | TokenKind::RightBrace | TokenKind::Eof
+            ) || self.line_break_after(token, next)
+                && !matches!(
+                    next.kind,
+                    TokenKind::LeftParen
+                        | TokenKind::LeftBracket
+                        | TokenKind::Dot
+                        | TokenKind::OptionalChain
+                        | TokenKind::Plus
+                        | TokenKind::Minus
+                        | TokenKind::Star
+                        | TokenKind::Slash
+                        | TokenKind::TemplateHead(_)
+                        | TokenKind::TemplateNoSub(_)
+                );
+            if !terminated {
+                break;
+            }
+            // Escaped text with the same cooked value is not a strict directive.
+            if matches!(
+                self.source.get(token.start..token.end),
+                Some("'use strict'" | "\"use strict\"")
+            ) {
+                return true;
+            }
+            i += 1 + usize::from(next.kind == TokenKind::Semicolon);
+        }
+        false
+    }
+
+    fn strict_reserved(name: &str) -> bool {
+        matches!(
+            name,
+            "implements"
+                | "interface"
+                | "let"
+                | "package"
+                | "private"
+                | "protected"
+                | "public"
+                | "static"
+                | "yield"
+        )
+    }
+
+    fn reserved_identifier(&self, name: &str) -> bool {
+        if (self.strict || self.module || !self.class_scopes.is_empty())
+            && Self::strict_reserved(name)
+        {
+            return true;
+        }
+        match name {
+            "yield" => self.generator != GeneratorContext::None,
+            "await" => self.in_async_function || self.in_static_block || self.module,
+            _ => false,
+        }
+    }
+
+    fn single_statement(&mut self) -> Result<Statement, JsError> {
+        if self.starts_async_function()
+            || (self.check(&TokenKind::Function)
+                && self
+                    .tokens
+                    .get(self.index + 1)
+                    .is_some_and(|t| t.kind == TokenKind::Star))
+        {
+            return Err(JsError::syntax(
+                self.current().start,
+                "generator or async declaration requires a block",
+            ));
+        }
+        self.statement()
+    }
+
     fn labeled_statement(&mut self) -> Result<Statement, JsError> {
         let token = self.advance().clone();
         let TokenKind::Identifier(label) = token.kind else {
             unreachable!("label lookahead requires identifier")
         };
         self.advance(); // colon, validated by lookahead
+        if self.reserved_identifier(&label) {
+            return Err(JsError::syntax(token.start, "reserved statement label"));
+        }
         if self.labels.iter().any(|(active, _)| active == &label) {
             return Err(JsError::syntax(token.start, "duplicate statement label"));
         }
@@ -475,7 +738,7 @@ impl Parser {
             )
         });
         self.labels.push((label.clone(), iteration));
-        let body = self.statement();
+        let body = self.single_statement();
         self.labels.pop();
         Ok(Statement::Labeled {
             label,
@@ -521,15 +784,16 @@ impl Parser {
             }
             statements.push(self.statement()?);
         }
+        scope::check_block(&statements, self.current().start)?;
         self.advance();
         Ok(Statement::Block(statements))
     }
 
     fn if_statement(&mut self) -> Result<Statement, JsError> {
         let test = self.parenthesized_expression("if")?;
-        let consequent = Box::new(self.statement()?);
+        let consequent = Box::new(self.single_statement()?);
         let alternate = if self.take(&TokenKind::Else) {
-            Some(Box::new(self.statement()?))
+            Some(Box::new(self.single_statement()?))
         } else {
             None
         };
@@ -544,7 +808,7 @@ impl Parser {
         let test = self.parenthesized_expression("while")?;
         self.loop_depth += 1;
         self.breakable_depth += 1;
-        let body = self.statement();
+        let body = self.single_statement();
         self.breakable_depth -= 1;
         self.loop_depth -= 1;
         Ok(Statement::While {
@@ -556,7 +820,7 @@ impl Parser {
     fn do_while_statement(&mut self) -> Result<Statement, JsError> {
         self.loop_depth += 1;
         self.breakable_depth += 1;
-        let body = self.statement();
+        let body = self.single_statement();
         self.breakable_depth -= 1;
         self.loop_depth -= 1;
         let body = body?;
@@ -591,23 +855,40 @@ impl Parser {
             TokenKind::Var => (Some(VariableKind::Var), self.index + 1),
             _ => (None, self.index),
         };
-        let binding_name = self.tokens.get(binding_index).and_then(|token| {
-            if let TokenKind::Identifier(name) = &token.kind {
-                Some(name.clone())
-            } else {
-                None
+        let mut pattern = None;
+        let (binding_name, after_binding) = match self.tokens.get(binding_index).map(|t| &t.kind) {
+            Some(TokenKind::Identifier(name)) => (Some(name.clone()), binding_index + 1),
+            Some(TokenKind::LeftBracket | TokenKind::LeftBrace) if kind.is_some() => {
+                let saved = self.index;
+                self.index = binding_index;
+                pattern = Some(self.binding()?);
+                let after = self.index;
+                self.index = saved;
+                (Some(format!("\0op-iteration-{binding_index}")), after)
             }
-        });
+            _ => (None, binding_index),
+        };
         let for_in = self
             .tokens
-            .get(binding_index + 1)
+            .get(after_binding)
             .and_then(|token| match &token.kind {
                 TokenKind::Identifier(word) if word == "of" => Some(false),
                 TokenKind::In => Some(true),
                 _ => None,
             });
         if let (Some(name), Some(for_in)) = (binding_name, for_in) {
-            self.index = binding_index + 2;
+            if matches!(kind, Some(VariableKind::Let | VariableKind::Const))
+                && let Some(binding) = &pattern
+            {
+                unique_lexical_names(std::slice::from_ref(binding), self.current().start)?;
+            }
+            if self.reserved_identifier(&name) {
+                return Err(JsError::syntax(
+                    self.tokens[binding_index].start,
+                    "reserved iteration binding",
+                ));
+            }
+            self.index = after_binding + 1;
             // In a for-in head, the RHS is an Expression (including comma).
             // In for-of, it is only an AssignmentExpression. YouTube uses
             // "for (x in style[key] = value, other)" in shipped JS.
@@ -624,22 +905,37 @@ impl Parser {
             }
             self.loop_depth += 1;
             self.breakable_depth += 1;
-            let body = self.statement();
+            let body = self.single_statement();
             self.breakable_depth -= 1;
             self.loop_depth -= 1;
+            let mut body = body?;
+            let mut kind = kind;
+            if let (Some(mut declaration), Some(binding_kind)) = (pattern, kind) {
+                // Keep the iteration value private and initialize the user
+                // bindings in a fresh lexical block on each turn.
+                declaration.initializer = Some(Expression::Identifier(name.clone()));
+                body = Statement::Block(vec![
+                    Statement::Variable {
+                        kind: binding_kind,
+                        declarations: vec![declaration],
+                    },
+                    body,
+                ]);
+                kind = Some(VariableKind::Const);
+            }
             return Ok(if for_in {
                 Statement::ForIn {
                     kind,
                     name,
                     object: iterable,
-                    body: Box::new(body?),
+                    body: Box::new(body),
                 }
             } else {
                 Statement::ForOf {
                     kind,
                     name,
                     iterable,
-                    body: Box::new(body?),
+                    body: Box::new(body),
                 }
             });
         }
@@ -707,7 +1003,7 @@ impl Parser {
 
         self.loop_depth += 1;
         self.breakable_depth += 1;
-        let body = self.statement();
+        let body = self.single_statement();
         self.breakable_depth -= 1;
         self.loop_depth -= 1;
 
@@ -791,6 +1087,19 @@ impl Parser {
         result
     }
 
+    fn without_generator_suspension<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, JsError>,
+    ) -> Result<T, JsError> {
+        let saved = self.generator;
+        if saved == GeneratorContext::Body {
+            self.generator = GeneratorContext::Restricted;
+        }
+        let result = parse(self);
+        self.generator = saved;
+        result
+    }
+
     fn try_statement(&mut self) -> Result<Statement, JsError> {
         let block = self.required_block("try")?;
 
@@ -800,6 +1109,9 @@ impl Parser {
                 let TokenKind::Identifier(name) = token.kind else {
                     return Err(JsError::syntax(token.start, "expected catch binding"));
                 };
+                if self.reserved_identifier(&name) {
+                    return Err(JsError::syntax(token.start, "reserved catch binding"));
+                }
                 if !self.take(&TokenKind::RightParen) {
                     return Err(JsError::syntax(
                         self.current().start,
@@ -851,7 +1163,23 @@ impl Parser {
         Ok(statements)
     }
 
+    fn starts_async_function(&self) -> bool {
+        self.literal_word(self.current(), "async")
+            && self.tokens.get(self.index + 1).is_some_and(|next| {
+                matches!(next.kind, TokenKind::Function)
+                    && !self.line_break_after(self.current(), next)
+            })
+    }
+
+    // Contextual grammar terminals must occur literally, while an escaped
+    // spelling remains valid as an identifier or property name.
+    fn literal_word(&self, token: &Token, word: &str) -> bool {
+        matches!(&token.kind, TokenKind::Identifier(_))
+            && self.source.get(token.start..token.end) == Some(word)
+    }
+
     fn function_declaration(&mut self, is_async: bool) -> Result<Statement, JsError> {
+        let is_generator = self.take(&TokenKind::Star);
         let token = self.advance().clone();
         let TokenKind::Identifier(name) = token.kind else {
             return Err(JsError::syntax(
@@ -859,16 +1187,24 @@ impl Parser {
                 "expected function name after 'function'",
             ));
         };
-        let (params, body) = self.function_tail(is_async)?;
+        if self.reserved_identifier(&name) {
+            return Err(JsError::syntax(token.start, "reserved function name"));
+        }
+        let (params, body) = self.function_tail(is_async, is_generator)?;
         Ok(Statement::FunctionDeclaration {
             name,
             params,
             body,
             is_async,
+            is_generator,
         })
     }
 
-    fn function_tail(&mut self, is_async: bool) -> Result<(Vec<String>, Vec<Statement>), JsError> {
+    fn function_tail(
+        &mut self,
+        is_async: bool,
+        is_generator: bool,
+    ) -> Result<(Vec<String>, Vec<Statement>), JsError> {
         if !self.take(&TokenKind::LeftParen) {
             return Err(JsError::syntax(
                 self.current().start,
@@ -876,37 +1212,20 @@ impl Parser {
             ));
         }
 
-        let mut params = Vec::new();
-        let mut defaults = Vec::new();
-        if !self.take(&TokenKind::RightParen) {
-            loop {
-                let token = self.advance().clone();
-                let TokenKind::Identifier(name) = token.kind else {
-                    return Err(JsError::syntax(token.start, "expected parameter name"));
-                };
-                if is_async && name == "await" {
-                    return Err(JsError::syntax(
-                        token.start,
-                        "await cannot be an async parameter",
-                    ));
-                }
-                // Evaluate defaults when the function is called.
-                if self.take(&TokenKind::Equal) {
-                    defaults.push((name.clone(), self.assignment()?));
-                }
-                params.push(name);
-                if self.take(&TokenKind::RightParen) {
-                    break;
-                }
-                if !self.take(&TokenKind::Comma) {
-                    return Err(JsError::syntax(
-                        self.current().start,
-                        "expected ',' or ')' after parameter",
-                    ));
-                }
-            }
+        let saved_initializer = std::mem::take(&mut self.in_class_initializer);
+        let saved_static = std::mem::take(&mut self.in_static_block);
+        let saved_generator = self.generator;
+        self.generator = if is_generator {
+            GeneratorContext::Restricted
+        } else {
+            GeneratorContext::None
+        };
+        let saved_async = self.in_async_function;
+        self.in_async_function = is_async;
+        let (params, mut initializers) = self.parameters(is_async)?;
+        if is_generator {
+            self.generator = GeneratorContext::Body;
         }
-
         if !self.take(&TokenKind::LeftBrace) {
             return Err(JsError::syntax(
                 self.current().start,
@@ -914,14 +1233,17 @@ impl Parser {
             ));
         }
 
+        let saved_strict = self.strict;
+        if self.has_strict_directive() {
+            self.check_parameters(&params, &initializers, true, true)?;
+            self.strict = true;
+        }
         let saved_loop_depth = self.loop_depth;
         let saved_breakable_depth = self.breakable_depth;
         let saved_labels = std::mem::take(&mut self.labels);
-        let saved_async = self.in_async_function;
         let saved_await_count = self.await_count;
         let saved_await_offsets = std::mem::take(&mut self.await_offsets);
         self.await_count = 0;
-        self.in_async_function = is_async;
         self.loop_depth = 0;
         self.breakable_depth = 0;
         self.function_depth += 1;
@@ -936,7 +1258,8 @@ impl Parser {
                 }
                 let before_await = self.await_count;
                 let statement = self.statement()?;
-                if self.await_count != before_await
+                if !is_generator
+                    && self.await_count != before_await
                     && !crate::await_lowering::supports_awaits(
                         &statement,
                         self.await_count - before_await,
@@ -959,23 +1282,127 @@ impl Parser {
             Ok(())
         })();
         self.function_depth -= 1;
+        self.strict = saved_strict;
         self.loop_depth = saved_loop_depth;
         self.breakable_depth = saved_breakable_depth;
         self.labels = saved_labels;
         self.in_async_function = saved_async;
+        self.generator = saved_generator;
+        self.in_class_initializer = saved_initializer;
+        self.in_static_block = saved_static;
         self.await_count = saved_await_count;
         self.await_offsets = saved_await_offsets;
         result?;
-        let body = if is_async {
+        let body = if is_async && !is_generator {
             crate::await_lowering::lower_async_await(body)
         } else {
             body
         };
-        let body = if defaults.is_empty() {
-            body
-        } else {
-            let mut initializers = Vec::with_capacity(defaults.len() + body.len());
-            for (name, default) in defaults {
+        initializers.extend(body);
+        Ok((params, initializers))
+    }
+
+    // The parser lowers parameters into private names and initializer
+    // statements. Check the original bindings, including aliases and rest.
+    fn check_parameters(
+        &self,
+        params: &[String],
+        initializers: &[Statement],
+        strict_body: bool,
+        unique: bool,
+    ) -> Result<(), JsError> {
+        let simple = initializers.is_empty()
+            && !params
+                .last()
+                .is_some_and(|p| p.starts_with(REST_PARAMETER_PREFIX));
+        if strict_body && !simple {
+            return Err(JsError::syntax(
+                self.current().start,
+                "strict directive with non-simple parameters",
+            ));
+        }
+        if simple && !strict_body && !unique {
+            return Ok(());
+        }
+        let mut names = Vec::new();
+        for statement in initializers {
+            if let Statement::Variable { declarations, .. } = statement {
+                for declaration in declarations {
+                    declaration.gather_names(&mut names);
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for name in params.iter().chain(names) {
+            let name = name.strip_prefix(REST_PARAMETER_PREFIX).unwrap_or(name);
+            if (strict_body || self.strict || self.module || !self.class_scopes.is_empty())
+                && (Self::strict_reserved(name) || matches!(name, "arguments" | "eval"))
+            {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "invalid strict parameter",
+                ));
+            }
+            if !seen.insert(name) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "duplicate parameter name",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The caller has consumed '('. Keep destructuring/default initialization
+    /// in source order so a later default can read an earlier binding.
+    fn parameters(&mut self, is_async: bool) -> Result<(Vec<String>, Vec<Statement>), JsError> {
+        let mut params = Vec::new();
+        let mut initializers = Vec::new();
+        while !self.take(&TokenKind::RightParen) {
+            let offset = self.current().start;
+            if params.len() >= 128 {
+                return Err(JsError::syntax(offset, "too many function parameters"));
+            }
+            if self.take(&TokenKind::Ellipsis) {
+                let name = self.binding_identifier()?;
+                if !self.take(&TokenKind::RightParen) {
+                    return Err(JsError::syntax(offset, "rest parameter must be last"));
+                }
+                if is_async && name == "await" {
+                    return Err(JsError::syntax(
+                        offset,
+                        "await cannot be an async parameter",
+                    ));
+                }
+                params.push(format!("{REST_PARAMETER_PREFIX}{name}"));
+                break;
+            }
+            let mut binding = self.binding()?;
+            if is_async {
+                let mut bound = Vec::new();
+                binding.gather_names(&mut bound);
+                if bound.iter().any(|name| name.as_str() == "await") {
+                    return Err(JsError::syntax(
+                        offset,
+                        "await cannot be an async parameter",
+                    ));
+                }
+            }
+            let destructure = binding.array_binding.is_some() || binding.object_binding.is_some();
+            let name = if destructure {
+                format!("\0op-param-{}", params.len())
+            } else {
+                binding.name.clone()
+            };
+            if self.take(&TokenKind::Equal) {
+                let before = self.await_count;
+                let default = self.assignment()?;
+                if self.await_count != before {
+                    return Err(JsError::syntax(
+                        offset,
+                        "await is not allowed in a parameter default",
+                    ));
+                }
                 initializers.push(Statement::If {
                     test: Expression::Binary {
                         left: Box::new(Expression::Identifier(name.clone())),
@@ -983,18 +1410,41 @@ impl Parser {
                         right: Box::new(Expression::Literal(JsValue::Undefined)),
                     },
                     consequent: Box::new(Statement::Expression(Expression::Assignment {
-                        target: AssignmentTarget::Identifier(name),
+                        target: AssignmentTarget::Identifier(name.clone()),
                         value: Box::new(default),
                     })),
                     alternate: None,
                 });
             }
-            initializers.extend(body);
-            initializers
-        };
-        Ok((params, body))
+            if destructure {
+                binding.initializer = Some(Expression::Identifier(name.clone()));
+                initializers.push(Statement::Variable {
+                    kind: VariableKind::Var,
+                    declarations: vec![binding],
+                });
+            }
+            params.push(name);
+            if self.take(&TokenKind::RightParen) {
+                break;
+            }
+            if !self.take(&TokenKind::Comma) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "expected ',' or ')' after parameter",
+                ));
+            }
+        }
+        self.check_parameters(
+            &params,
+            &initializers,
+            false,
+            self.strict
+                || self.module
+                || !self.class_scopes.is_empty()
+                || self.check(&TokenKind::Arrow),
+        )?;
+        Ok((params, initializers))
     }
-
     fn parenthesized_expression(&mut self, owner: &str) -> Result<Expression, JsError> {
         if !self.take(&TokenKind::LeftParen) {
             return Err(JsError::syntax(
@@ -1018,144 +1468,302 @@ impl Parser {
         Ok(Statement::Variable { kind, declarations })
     }
 
+    fn binding_identifier(&mut self) -> Result<String, JsError> {
+        let token = self.advance().clone();
+        match token.kind {
+            TokenKind::Identifier(name) if self.reserved_identifier(&name) => {
+                Err(JsError::syntax(token.start, "reserved binding identifier"))
+            }
+            TokenKind::Identifier(name) => Ok(name),
+            _ => Err(JsError::syntax(token.start, "expected binding identifier")),
+        }
+    }
+
+    fn object_binding(&mut self) -> Result<ObjectBinding, JsError> {
+        self.object_pattern(0)
+    }
+
+    fn object_pattern(&mut self, depth: usize) -> Result<ObjectBinding, JsError> {
+        if depth >= 24 {
+            return Err(JsError::syntax(
+                self.current().start,
+                "object binding depth exceeded",
+            ));
+        }
+        let mut properties = Vec::new();
+        let mut rest = None;
+        while !self.take(&TokenKind::RightBrace) {
+            if properties.len() >= 128 {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "object binding pattern too long",
+                ));
+            }
+            if self.take(&TokenKind::Ellipsis) {
+                rest = Some(self.binding_identifier()?);
+                if !self.take(&TokenKind::RightBrace) {
+                    return Err(JsError::syntax(
+                        self.current().start,
+                        "object rest binding must be last",
+                    ));
+                }
+                break;
+            }
+            let offset = self.current().start;
+            let shorthand = matches!(self.current().kind, TokenKind::Identifier(_));
+            if self.check(&TokenKind::LeftBracket) {
+                return Err(JsError::syntax(
+                    offset,
+                    "computed binding names are unsupported",
+                ));
+            }
+            let (key, _) = self.object_property_name()?;
+            let mut nested = None;
+            let mut nested_array = None;
+            let name = if self.take(&TokenKind::Colon) {
+                if self.take(&TokenKind::LeftBrace) {
+                    nested = Some(self.object_pattern(depth + 1)?);
+                    String::new()
+                } else if self.take(&TokenKind::LeftBracket) {
+                    nested_array = Some(self.array_pattern(depth + 1)?);
+                    String::new()
+                } else {
+                    self.binding_identifier()?
+                }
+            } else if shorthand {
+                if self.reserved_identifier(&key) {
+                    return Err(JsError::syntax(offset, "reserved shorthand binding"));
+                }
+                key.clone()
+            } else {
+                return Err(JsError::syntax(
+                    offset,
+                    "expected an alias after the property name",
+                ));
+            };
+            let default = if self.take(&TokenKind::Equal) {
+                let before = self.await_count;
+                let expression = self.assignment()?;
+                if self.await_count != before {
+                    return Err(JsError::syntax(
+                        offset,
+                        "await in a binding default is unsupported",
+                    ));
+                }
+                Some(expression)
+            } else {
+                None
+            };
+            properties.push(BindingProperty {
+                key,
+                name,
+                default,
+                nested,
+                nested_array,
+            });
+            if self.take(&TokenKind::RightBrace) {
+                break;
+            }
+            if !self.take(&TokenKind::Comma) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "expected ',' or '}' after object binding",
+                ));
+            }
+        }
+        Ok(ObjectBinding { properties, rest })
+    }
+
+    fn array_pattern(&mut self, depth: usize) -> Result<Vec<Option<ArrayBinding>>, JsError> {
+        if depth >= 24 {
+            return Err(JsError::syntax(
+                self.current().start,
+                "array binding depth exceeded",
+            ));
+        }
+        let mut elements = Vec::new();
+        while !self.take(&TokenKind::RightBracket) {
+            if elements.len() >= 128 {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "array binding pattern too long",
+                ));
+            }
+            if self.take(&TokenKind::Comma) {
+                elements.push(None);
+                continue;
+            }
+            let rest = self.take(&TokenKind::Ellipsis);
+            let nested = if !rest && self.take(&TokenKind::LeftBrace) {
+                Some(self.object_pattern(depth + 1)?)
+            } else {
+                None
+            };
+            let name = if nested.is_some() {
+                String::new()
+            } else {
+                self.binding_identifier()?
+            };
+            let default = if !rest && self.take(&TokenKind::Equal) {
+                let before = self.await_count;
+                let expression = self.assignment()?;
+                if self.await_count != before {
+                    return Err(JsError::syntax(
+                        self.current().start,
+                        "unexpected await in array binding",
+                    ));
+                }
+                Some(expression)
+            } else {
+                None
+            };
+            elements.push(Some(ArrayBinding {
+                name,
+                nested,
+                default,
+                rest,
+            }));
+            if rest && !self.check(&TokenKind::RightBracket) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "rest element must be last",
+                ));
+            }
+            if self.take(&TokenKind::RightBracket) {
+                break;
+            }
+            if !self.take(&TokenKind::Comma) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "expected ',' or ']' after array binding",
+                ));
+            }
+        }
+        Ok(elements)
+    }
+
+    fn binding(&mut self) -> Result<VariableDeclarator, JsError> {
+        let mut binding = VariableDeclarator {
+            name: String::new(),
+            array_binding: None,
+            object_binding: None,
+            initializer: None,
+        };
+        if self.take(&TokenKind::LeftBrace) {
+            binding.object_binding = Some(self.object_binding()?);
+        } else if self.take(&TokenKind::LeftBracket) {
+            binding.array_binding = Some(self.array_pattern(0)?);
+        } else {
+            binding.name = self.binding_identifier()?;
+        }
+        if self.generator != GeneratorContext::None {
+            let mut names = Vec::new();
+            binding.gather_names(&mut names);
+            if names.iter().any(|name| name.as_str() == "yield") {
+                return Err(JsError::syntax(
+                    self.previous().start,
+                    "invalid generator binding",
+                ));
+            }
+        }
+        Ok(binding)
+    }
+
     fn variable_declarations(
         &mut self,
         kind: VariableKind,
     ) -> Result<Vec<VariableDeclarator>, JsError> {
         let mut declarations = Vec::new();
         loop {
-            let token = self.advance().clone();
-            let (name, array_binding) = match token.kind {
-                TokenKind::Identifier(name) => (name, None),
-                TokenKind::LeftBracket => {
-                    let mut elements = Vec::new();
-                    loop {
-                        if self.take(&TokenKind::RightBracket) {
-                            break;
-                        }
-                        if self.take(&TokenKind::Comma) {
-                            elements.push(None);
-                            continue;
-                        }
-                        let binding = self.advance().clone();
-                        let TokenKind::Identifier(name) = binding.kind else {
-                            return Err(JsError::syntax(
-                                binding.start,
-                                "expected array binding name",
-                            ));
-                        };
-                        elements.push(Some(name));
-                        if elements.len() > 128 {
-                            return Err(JsError::syntax(
-                                binding.start,
-                                "array binding pattern too long",
-                            ));
-                        }
-                        if self.take(&TokenKind::RightBracket) {
-                            break;
-                        }
-                        if !self.take(&TokenKind::Comma) {
-                            return Err(JsError::syntax(
-                                self.current().start,
-                                "expected ',' or ']' after array binding",
-                            ));
-                        }
-                    }
-                    (String::new(), Some(elements))
-                }
-                _ => {
-                    return Err(JsError::syntax(
-                        token.start,
-                        "expected identifier after variable declaration",
-                    ));
-                }
-            };
-
-            let initializer = if self.take(&TokenKind::Equal) {
-                Some(self.assignment()?)
-            } else {
-                None
-            };
-            if kind == VariableKind::Const && initializer.is_none() {
+            let offset = self.current().start;
+            let mut declaration = self.binding()?;
+            if self.take(&TokenKind::Equal) {
+                declaration.initializer = Some(self.assignment()?);
+            } else if kind == VariableKind::Const {
                 return Err(JsError::syntax(
-                    token.start,
+                    offset,
                     "const declaration requires an initializer",
                 ));
-            }
-            if array_binding.is_some() && initializer.is_none() {
+            } else if declaration.array_binding.is_some() || declaration.object_binding.is_some() {
                 return Err(JsError::syntax(
-                    token.start,
-                    "array binding requires an initializer",
+                    offset,
+                    "binding pattern requires an initializer",
                 ));
             }
-            declarations.push(VariableDeclarator {
-                name,
-                array_binding,
-                initializer,
-            });
-
+            declarations.push(declaration);
             if !self.take(&TokenKind::Comma) {
                 break;
             }
         }
+        if kind != VariableKind::Var {
+            unique_lexical_names(&declarations, self.previous().start)?;
+        }
         Ok(declarations)
     }
-
-    /// Only plain identifiers are accepted as arrow parameters for now.
-    /// Lookahead leaves grouped expressions unchanged unless => follows.
-    fn arrow_parameters(&self) -> Option<(Vec<String>, usize)> {
-        self.arrow_parameters_at(self.index)
+    /// Look past balanced parameter parentheses without evaluating defaults.
+    fn arrow_head_at(&self, start: usize) -> bool {
+        let Some(token) = self.tokens.get(start) else {
+            return false;
+        };
+        let mut end = start + 1;
+        if matches!(token.kind, TokenKind::LeftParen) {
+            let mut depth = 1;
+            while depth > 0 {
+                let Some(next) = self.tokens.get(end) else {
+                    return false;
+                };
+                match next.kind {
+                    TokenKind::LeftParen => depth += 1,
+                    TokenKind::RightParen => depth -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+        } else if !matches!(token.kind, TokenKind::Identifier(_)) {
+            return false;
+        }
+        self.tokens
+            .get(end)
+            .is_some_and(|t| matches!(t.kind, TokenKind::Arrow))
     }
 
-    fn arrow_parameters_at(&self, start: usize) -> Option<(Vec<String>, usize)> {
-        if let TokenKind::Identifier(name) = &self.tokens.get(start)?.kind
-            && matches!(self.tokens.get(start + 1)?.kind, TokenKind::Arrow)
-        {
-            return Some((vec![name.clone()], start + 2));
-        }
-        if !matches!(self.tokens.get(start)?.kind, TokenKind::LeftParen) {
-            return None;
-        }
-        let mut cursor = start + 1;
-        let mut params = Vec::new();
-        loop {
-            if matches!(self.tokens.get(cursor)?.kind, TokenKind::RightParen) {
-                cursor += 1;
-                break;
-            }
-            let TokenKind::Identifier(name) = &self.tokens.get(cursor)?.kind else {
-                return None;
-            };
-            params.push(name.clone());
-            if params.len() > 128 {
-                return None;
-            }
-            cursor += 1;
-            if matches!(self.tokens.get(cursor)?.kind, TokenKind::Comma) {
-                cursor += 1;
-            } else if matches!(self.tokens.get(cursor)?.kind, TokenKind::RightParen) {
-                cursor += 1;
-                break;
-            } else {
-                return None;
-            }
-        }
-        matches!(self.tokens.get(cursor)?.kind, TokenKind::Arrow).then_some((params, cursor + 1))
-    }
-
-    fn arrow_function(
-        &mut self,
-        params: Vec<String>,
-        body_start: usize,
-        is_async: bool,
-    ) -> Result<Expression, JsError> {
-        self.index = body_start;
+    fn arrow_function(&mut self, is_async: bool) -> Result<Expression, JsError> {
         let saved_async = self.in_async_function;
+        self.in_async_function |= is_async;
+        let saved_generator = self.generator;
+        if saved_generator != GeneratorContext::None {
+            self.generator = GeneratorContext::Restricted;
+        }
+        let (params, mut initializers) = if self.take(&TokenKind::LeftParen) {
+            self.parameters(is_async)?
+        } else {
+            let name = self.binding_identifier()?;
+            if is_async && name == "await" {
+                return Err(JsError::syntax(
+                    self.previous().start,
+                    "await cannot be an async parameter",
+                ));
+            }
+            (vec![name], Vec::new())
+        };
+        if !self.take(&TokenKind::Arrow) {
+            return Err(JsError::syntax(
+                self.current().start,
+                "expected '=>' after arrow parameters",
+            ));
+        }
+        let saved_static = std::mem::take(&mut self.in_static_block);
         let saved_count = self.await_count;
+        self.generator = GeneratorContext::None;
         let saved_await_offsets = std::mem::take(&mut self.await_offsets);
         self.in_async_function = is_async;
         self.await_count = 0;
         let parsed = if self.take(&TokenKind::LeftBrace) {
+            let saved_strict = self.strict;
+            if self.has_strict_directive() {
+                self.check_parameters(&params, &initializers, true, true)?;
+                self.strict = true;
+            }
             let saved_loop = self.loop_depth;
             let saved_breakable = self.breakable_depth;
             let saved_labels = std::mem::take(&mut self.labels);
@@ -1196,6 +1804,7 @@ impl Parser {
                 Ok(body)
             })();
             self.function_depth -= 1;
+            self.strict = saved_strict;
             self.loop_depth = saved_loop;
             self.breakable_depth = saved_breakable;
             self.labels = saved_labels;
@@ -1221,20 +1830,22 @@ impl Parser {
             })
         };
         self.in_async_function = saved_async;
+        self.generator = saved_generator;
+        self.in_static_block = saved_static;
         self.await_count = saved_count;
         self.await_offsets = saved_await_offsets;
         let body = parsed?;
+        initializers.extend(if is_async {
+            crate::await_lowering::lower_async_await(body)
+        } else {
+            body
+        });
         Ok(Expression::Arrow {
             params,
-            body: if is_async {
-                crate::await_lowering::lower_async_await(body)
-            } else {
-                body
-            },
+            body: initializers,
             is_async,
         })
     }
-
     fn sequence(&mut self) -> Result<Expression, JsError> {
         let first = self.assignment()?;
         if !self.take(&TokenKind::Comma) {
@@ -1247,20 +1858,61 @@ impl Parser {
         Ok(Expression::Sequence(expressions))
     }
 
+    fn line_break_after(&self, token: &Token, next: &Token) -> bool {
+        self.source[token.end..next.start].contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+    }
+
+    fn yield_expression(&mut self) -> Result<Expression, JsError> {
+        let offset = self.advance().start;
+        if self.generator != GeneratorContext::Body {
+            return Err(JsError::syntax(
+                offset,
+                "yield in parameters, class initializers or try/catch/finally is unsupported",
+            ));
+        }
+        let bare = self.line_break_after(self.previous(), self.current())
+            || matches!(
+                self.current().kind,
+                TokenKind::Semicolon
+                    | TokenKind::RightBrace
+                    | TokenKind::RightParen
+                    | TokenKind::RightBracket
+                    | TokenKind::Comma
+                    | TokenKind::Colon
+                    | TokenKind::Eof
+            );
+        let delegate = !bare && self.take(&TokenKind::Star);
+        let value = if bare {
+            Expression::Literal(JsValue::Undefined)
+        } else {
+            self.assignment()?
+        };
+        Ok(Expression::Yield {
+            value: Box::new(value),
+            delegate,
+        })
+    }
+
     fn assignment(&mut self) -> Result<Expression, JsError> {
-        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "async")
-            && let Some((params, body_start)) = self.arrow_parameters_at(self.index + 1)
+        if self.generator != GeneratorContext::None
+            && matches!(&self.current().kind, TokenKind::Identifier(name) if name == "yield")
         {
-            if params.iter().any(|param| param == "await") {
+            return self.yield_expression();
+        }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "async")
+            && self.arrow_head_at(self.index + 1)
+        {
+            if !self.literal_word(self.current(), "async") {
                 return Err(JsError::syntax(
                     self.current().start,
-                    "await cannot be an async parameter",
+                    "escaped async modifier",
                 ));
             }
-            return self.arrow_function(params, body_start, true);
+            self.advance();
+            return self.arrow_function(true);
         }
-        if let Some((params, body_start)) = self.arrow_parameters() {
-            return self.arrow_function(params, body_start, false);
+        if self.arrow_head_at(self.index) {
+            return self.arrow_function(false);
         }
         let left = self.conditional()?;
         let logical = match self.current().kind {
@@ -1283,6 +1935,14 @@ impl Parser {
             Some(BinaryOp::Add)
         } else if self.take(&TokenKind::MinusEqual) {
             Some(BinaryOp::Subtract)
+        } else if self.take(&TokenKind::PowerEqual) {
+            Some(BinaryOp::Power)
+        } else if self.take(&TokenKind::PipeEqual) {
+            Some(BinaryOp::BitwiseOr)
+        } else if self.take(&TokenKind::AmpEqual) {
+            Some(BinaryOp::BitwiseAnd)
+        } else if self.take(&TokenKind::CaretEqual) {
+            Some(BinaryOp::BitwiseXor)
         } else if self.take(&TokenKind::StarEqual) {
             Some(BinaryOp::Multiply)
         } else if self.take(&TokenKind::SlashEqual) {
@@ -1299,6 +1959,27 @@ impl Parser {
             return Ok(left);
         };
 
+        if compound.is_none()
+            && let Expression::ArrayLiteral(elements) = left
+        {
+            let mut names = Vec::new();
+            for element in elements {
+                names.push(match element {
+                    Some(Expression::Identifier(name)) => Some(name),
+                    None => None,
+                    _ => {
+                        return Err(JsError::syntax(
+                            self.previous().start,
+                            "expected array assignment identifier",
+                        ));
+                    }
+                });
+            }
+            return Ok(Expression::Unpack {
+                names,
+                value: Box::new(self.assignment()?),
+            });
+        }
         let target = assignment_target(left, self.previous().start)?;
         let value = self.assignment()?;
         if let Some(op) = compound {
@@ -1553,8 +2234,37 @@ impl Parser {
         }
     }
 
+    fn power(&mut self) -> Result<Expression, JsError> {
+        let unary = matches!(
+            self.current().kind,
+            TokenKind::Bang
+                | TokenKind::Tilde
+                | TokenKind::Plus
+                | TokenKind::Minus
+                | TokenKind::Typeof
+                | TokenKind::Void
+                | TokenKind::Delete
+        ) || self.in_async_function
+            && matches!(&self.current().kind,TokenKind::Identifier(name) if name=="await");
+        let left = self.unary()?;
+        if !self.take(&TokenKind::Power) {
+            return Ok(left);
+        }
+        if unary {
+            return Err(JsError::syntax(
+                self.previous().start,
+                "parenthesize unary base of exponentiation",
+            ));
+        }
+        Ok(Expression::Binary {
+            left: Box::new(left),
+            op: BinaryOp::Power,
+            right: Box::new(self.power()?),
+        })
+    }
+
     fn multiplicative(&mut self) -> Result<Expression, JsError> {
-        let mut expression = self.unary()?;
+        let mut expression = self.power()?;
         loop {
             let op = if self.take(&TokenKind::Star) {
                 Some(BinaryOp::Multiply)
@@ -1568,7 +2278,7 @@ impl Parser {
             let Some(op) = op else {
                 return Ok(expression);
             };
-            let right = self.unary()?;
+            let right = self.power()?;
             expression = Expression::Binary {
                 left: Box::new(expression),
                 op,
@@ -1582,6 +2292,12 @@ impl Parser {
             && matches!(&self.current().kind, TokenKind::Identifier(name) if name == "await")
         {
             let offset = self.advance().start;
+            if self.generator == GeneratorContext::Restricted {
+                return Err(JsError::syntax(
+                    offset,
+                    "generator await in parameters, class initializers or try/catch/finally is unsupported",
+                ));
+            }
             self.await_count += 1;
             self.await_offsets.push(offset);
             if self.await_count > 32 {
@@ -1624,17 +2340,140 @@ impl Parser {
             None
         };
         if let Some(op) = op {
+            let argument = self.unary()?;
+            if op == UnaryOp::Delete
+                && matches!(&argument,Expression::Member{property,..}
+                    if matches!(&**property,Expression::Identifier(name) if name.starts_with("\0#")))
+            {
+                return Err(JsError::syntax(
+                    self.previous().start,
+                    "cannot delete a private member",
+                ));
+            }
             return Ok(Expression::Unary {
                 op,
-                argument: Box::new(self.unary()?),
+                argument: Box::new(argument),
             });
         }
         self.member()
     }
 
+    // Parentheses end the region guarded by a nullish check. Ordinary
+    // suffixes after the first ?. remain in the same short-circuit region.
+    fn optional_chain(&mut self, base: Expression) -> Result<Expression, JsError> {
+        let mut steps = Vec::new();
+        loop {
+            let optional = self.take(&TokenKind::OptionalChain);
+            let step = if self.take(&TokenKind::LeftParen) {
+                ChainStep::Call {
+                    optional,
+                    args: self.arguments_after_left_paren()?,
+                }
+            } else if self.take(&TokenKind::LeftBracket) {
+                let key = self.sequence()?;
+                if !self.take(&TokenKind::RightBracket) {
+                    return Err(JsError::syntax(
+                        self.current().start,
+                        "expected ']' after optional property",
+                    ));
+                }
+                ChainStep::Member { optional, key }
+            } else if optional || self.take(&TokenKind::Dot) {
+                let token = self.advance().clone();
+                let key = if let TokenKind::PrivateIdentifier(name) = token.kind {
+                    self.private_key(name, token.start)?
+                } else {
+                    let name = identifier_name(&token.kind).ok_or_else(|| {
+                        JsError::syntax(token.start, "expected property in optional chain")
+                    })?;
+                    Expression::Literal(JsValue::String(name))
+                };
+                ChainStep::Member { optional, key }
+            } else {
+                if matches!(
+                    self.current().kind,
+                    TokenKind::PlusPlus
+                        | TokenKind::MinusMinus
+                        | TokenKind::TemplateHead(_)
+                        | TokenKind::TemplateNoSub(_)
+                ) {
+                    return Err(JsError::syntax(
+                        self.current().start,
+                        "invalid optional chain suffix",
+                    ));
+                }
+                break;
+            };
+            steps.push(step);
+        }
+        Ok(Expression::Chain {
+            base: Box::new(base),
+            steps,
+        })
+    }
+
+    fn tagged_template(&mut self, callee: Expression) -> Result<Expression, JsError> {
+        let mut raw = Vec::new();
+        let mut cooked = Vec::new();
+        let mut expressions = Vec::new();
+        loop {
+            let token = self.advance().clone();
+            let first = raw.is_empty();
+            let last = matches!(
+                token.kind,
+                TokenKind::TemplateNoSub(_) | TokenKind::TemplateTail(_)
+            );
+            let (TokenKind::TemplateNoSub(value)
+            | TokenKind::TemplateTail(value)
+            | TokenKind::TemplateHead(value)
+            | TokenKind::TemplateMiddle(value)) = token.kind
+            else {
+                return Err(JsError::syntax(
+                    token.start,
+                    "expected tagged template continuation",
+                ));
+            };
+            let start = token.start + usize::from(first);
+            let end = token.end - if last { 1 } else { 2 };
+            raw.push(
+                self.source[start..end]
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n"),
+            );
+            cooked.push(value);
+            if last {
+                break;
+            }
+            if expressions.len() >= 128 {
+                return Err(JsError::syntax(
+                    token.start,
+                    "template interpolation budget exceeded",
+                ));
+            }
+            expressions.push(self.sequence()?);
+            if !self.take(&TokenKind::TemplateExprEnd) {
+                return Err(JsError::syntax(
+                    self.current().start,
+                    "expected '}' after template substitution",
+                ));
+            }
+        }
+        expressions.insert(
+            0,
+            Expression::TemplateStrings(TemplateStrings { raw, cooked }),
+        );
+        Ok(Expression::Call {
+            callee: Box::new(callee),
+            arguments: expressions,
+        })
+    }
+
     fn member(&mut self) -> Result<Expression, JsError> {
         let mut expression = self.primary()?;
         loop {
+            if self.check(&TokenKind::OptionalChain) {
+                return self.optional_chain(expression);
+            }
             if self.take(&TokenKind::LeftParen) {
                 let arguments = self.arguments_after_left_paren()?;
                 expression = Expression::Call {
@@ -1645,6 +2484,10 @@ impl Parser {
             }
             if self.take(&TokenKind::Dot) {
                 let token = self.advance().clone();
+                if let TokenKind::PrivateIdentifier(name) = token.kind {
+                    expression = self.private_member(expression, name, token.start)?;
+                    continue;
+                }
                 let Some(name) = identifier_name(&token.kind) else {
                     return Err(JsError::syntax(
                         token.start,
@@ -1676,10 +2519,8 @@ impl Parser {
             if self.check(&TokenKind::TemplateNoSub(String::new()))
                 || self.check(&TokenKind::TemplateHead(String::new()))
             {
-                return Err(JsError::syntax(
-                    self.current().start,
-                    "tagged template literals are not supported",
-                ));
+                expression = self.tagged_template(expression)?;
+                continue;
             }
 
             let update = if self.take(&TokenKind::PlusPlus) {
@@ -1706,7 +2547,9 @@ impl Parser {
         let token = self.advance().clone();
         match token.kind {
             TokenKind::Number(value) => Ok(Expression::Literal(JsValue::Number(value))),
+            TokenKind::BigInt(value) => Ok(Expression::Literal(JsValue::BigInt(value))),
             TokenKind::RegExp(pattern, flags) => Ok(Expression::RegExp { pattern, flags }),
+            TokenKind::Utf16(v) => Ok(Expression::Literal(JsValue::Utf16(v))),
             TokenKind::String(value) | TokenKind::TemplateNoSub(value) => {
                 Ok(Expression::Literal(JsValue::String(value)))
             }
@@ -1749,21 +2592,71 @@ impl Parser {
             TokenKind::False => Ok(Expression::Literal(JsValue::Boolean(false))),
             TokenKind::Null => Ok(Expression::Literal(JsValue::Null)),
             TokenKind::Undefined => Ok(Expression::Literal(JsValue::Undefined)),
-            TokenKind::Identifier(name) if name == "async" && self.take(&TokenKind::Function) => {
+            TokenKind::Identifier(name) if name == "class" => self.class_expression(false),
+            TokenKind::Identifier(name) if name == "super" => self.class_super(token.start),
+            TokenKind::PrivateIdentifier(name) if self.check(&TokenKind::In) => {
+                self.private_key(name, token.start)
+            }
+            TokenKind::Identifier(name)
+                if self.reserved_identifier(&name)
+                    || (name == "arguments" && self.in_class_initializer) =>
+            {
+                Err(JsError::syntax(
+                    token.start,
+                    "reserved identifier reference",
+                ))
+            }
+            TokenKind::Identifier(name)
+                if name == "async"
+                    && self.literal_word(self.previous(), "async")
+                    && !self.line_break_after(self.previous(), self.current())
+                    && self.take(&TokenKind::Function) =>
+            {
+                let is_generator = self.take(&TokenKind::Star);
                 let name = if let TokenKind::Identifier(name) = &self.current().kind {
+                    if name == "await"
+                        || ((is_generator || self.module || !self.class_scopes.is_empty())
+                            && name == "yield")
+                    {
+                        return Err(JsError::syntax(
+                            self.current().start,
+                            "invalid generator name",
+                        ));
+                    }
                     let name = name.clone();
                     self.advance();
                     Some(name)
                 } else {
                     None
                 };
-                let (params, body) = self.function_tail(true)?;
+                let (params, body) = self.function_tail(true, is_generator)?;
                 Ok(Expression::Function {
                     name,
                     params,
                     body,
                     is_async: true,
+                    is_generator,
                 })
+            }
+            TokenKind::Identifier(name) if name == "import" && self.take(&TokenKind::LeftParen) => {
+                let specifier = self.assignment()?;
+                self.take(&TokenKind::Comma);
+                if !self.take(&TokenKind::RightParen) {
+                    return Err(JsError::syntax(
+                        token.start,
+                        "expected a single import specifier",
+                    ));
+                }
+                Ok(Expression::DynamicImport(Box::new(specifier)))
+            }
+            TokenKind::Identifier(name)
+                if self.module
+                    && name == "import"
+                    && self.take(&TokenKind::Dot)
+                    && matches!(&self.current().kind,TokenKind::Identifier(s) if s=="meta") =>
+            {
+                self.advance();
+                Ok(Expression::ImportMeta)
             }
             TokenKind::Identifier(name)
                 if matches!(name.as_str(), "import" | "export")
@@ -1778,19 +2671,29 @@ impl Parser {
             TokenKind::This => Ok(Expression::This),
             TokenKind::New => self.new_expression(token.start),
             TokenKind::Function => {
+                let is_generator = self.take(&TokenKind::Star);
                 let name = if let TokenKind::Identifier(name) = &self.current().kind {
+                    if (is_generator || self.module || !self.class_scopes.is_empty())
+                        && name == "yield"
+                    {
+                        return Err(JsError::syntax(
+                            self.current().start,
+                            "invalid generator name",
+                        ));
+                    }
                     let name = name.clone();
                     self.advance();
                     Some(name)
                 } else {
                     None
                 };
-                let (params, body) = self.function_tail(false)?;
+                let (params, body) = self.function_tail(false, is_generator)?;
                 Ok(Expression::Function {
                     name,
                     params,
                     body,
                     is_async: false,
+                    is_generator,
                 })
             }
             TokenKind::LeftBrace => self.object_literal(),
@@ -1811,6 +2714,17 @@ impl Parser {
     }
 
     fn new_expression(&mut self, offset: usize) -> Result<Expression, JsError> {
+        if matches!(&self.current().kind,TokenKind::Identifier(n) if n=="import")
+            && self
+                .tokens
+                .get(self.index + 1)
+                .is_some_and(|t| t.kind == TokenKind::LeftParen)
+        {
+            return Err(JsError::syntax(
+                offset,
+                "dynamic import cannot be used with new",
+            ));
+        }
         if self.check(&TokenKind::Eof) {
             return Err(JsError::syntax(offset, "expected constructor after 'new'"));
         }
@@ -1819,6 +2733,10 @@ impl Parser {
         loop {
             if self.take(&TokenKind::Dot) {
                 let token = self.advance().clone();
+                if let TokenKind::PrivateIdentifier(name) = token.kind {
+                    callee = self.private_member(callee, name, token.start)?;
+                    continue;
+                }
                 let Some(name) = identifier_name(&token.kind) else {
                     return Err(JsError::syntax(
                         token.start,
@@ -1868,7 +2786,13 @@ impl Parser {
         }
 
         loop {
-            arguments.push(self.assignment()?);
+            let spread = self.take(&TokenKind::Ellipsis);
+            let expression = self.assignment()?;
+            arguments.push(if spread {
+                Expression::Spread(Box::new(expression))
+            } else {
+                expression
+            });
             if self.take(&TokenKind::RightParen) {
                 return Ok(arguments);
             }
@@ -1878,7 +2802,32 @@ impl Parser {
                     "expected ',' or ')' after argument",
                 ));
             }
+            if self.take(&TokenKind::RightParen) {
+                return Ok(arguments);
+            }
         }
+    }
+
+    fn object_property_name(&mut self) -> Result<(String, Option<Box<Expression>>), JsError> {
+        let token = self.advance().clone();
+        let key = match token.kind {
+            TokenKind::LeftBracket => {
+                let key = self.assignment()?;
+                if !self.take(&TokenKind::RightBracket) {
+                    return Err(JsError::syntax(
+                        self.current().start,
+                        "expected ']' after computed property name",
+                    ));
+                }
+                return Ok((String::new(), Some(Box::new(key))));
+            }
+            TokenKind::Identifier(name) | TokenKind::String(name) => name,
+            TokenKind::Number(number) => JsValue::Number(number).to_js_string(),
+            TokenKind::BigInt(number) => number.to_string(),
+            other => identifier_name(&other)
+                .ok_or_else(|| JsError::syntax(token.start, "expected object property name"))?,
+        };
+        Ok((key, None))
     }
 
     fn object_literal(&mut self) -> Result<Expression, JsError> {
@@ -1892,83 +2841,73 @@ impl Parser {
             if self.take(&TokenKind::Ellipsis) {
                 properties.push(ObjectProperty {
                     key: String::new(),
+                    computed: None,
                     value: self.assignment()?,
                     prototype_setter: false,
+                    method: false,
                     kind: ObjectPropertyKind::Spread,
                 });
             } else {
-                let token = self.advance().clone();
-                let (key, shorthand) = match token.kind {
-                    TokenKind::Identifier(name) => (name.clone(), Some(name)),
-                    TokenKind::String(name) => (name, None),
-                    TokenKind::Number(value) => (JsValue::Number(value).to_js_string(), None),
-                    kind => {
-                        let Some(name) = identifier_name(&kind) else {
-                            return Err(JsError::syntax(
-                                token.start,
-                                "expected object property name",
-                            ));
-                        };
-                        (name, None)
+                let offset = self.current().start;
+                // A method named get() is distinct from an accessor get [key]().
+                let prefix = match &self.current().kind {
+                    TokenKind::Identifier(name)
+                        if matches!(name.as_str(), "get" | "set" | "async")
+                            && self.literal_word(self.current(), name)
+                            && self.tokens.get(self.index + 1).is_some_and(|next| {
+                                if name == "async" && self.line_break_after(self.current(), next) {
+                                    return false;
+                                }
+                                if matches!(next.kind, TokenKind::Star) {
+                                    return name == "async";
+                                }
+                                matches!(next.kind, TokenKind::LeftBracket)
+                                    || (!matches!(
+                                        next.kind,
+                                        TokenKind::Colon | TokenKind::LeftParen
+                                    ) && self
+                                        .tokens
+                                        .get(self.index + 2)
+                                        .is_some_and(|t| matches!(t.kind, TokenKind::LeftParen)))
+                            }) =>
+                    {
+                        Some(name.clone())
                     }
+                    _ => None,
                 };
-
-                // Accessor names are contextual: get(), {get: value} and
-                // {get} are ordinary properties.
-                let accessor = matches!(key.as_str(), "get" | "set")
-                    && !self.check(&TokenKind::LeftParen)
-                    && !self.check(&TokenKind::Colon)
-                    && self
-                        .tokens
-                        .get(self.index + 1)
-                        .is_some_and(|next| same_variant(&next.kind, &TokenKind::LeftParen));
-                let (key, kind, value, prototype_setter) = if accessor {
-                    let name_token = self.advance().clone();
-                    let property_name = match name_token.kind {
-                        TokenKind::Identifier(name) | TokenKind::String(name) => name,
-                        TokenKind::Number(number) => JsValue::Number(number).to_js_string(),
-                        other => identifier_name(&other).ok_or_else(|| {
-                            JsError::syntax(name_token.start, "expected accessor property name")
-                        })?,
+                if prefix.is_some() {
+                    self.advance();
+                }
+                let is_generator = self.take(&TokenKind::Star);
+                let shorthand = matches!(self.current().kind, TokenKind::Identifier(_));
+                let (key, computed) = self.object_property_name()?;
+                let method = prefix.is_some() || is_generator || self.check(&TokenKind::LeftParen);
+                let (kind, value, prototype_setter) = if method {
+                    let is_async = prefix.as_deref() == Some("async");
+                    self.object_methods
+                        .push((self.class_scopes.len(), self.function_depth + 1));
+                    let parsed = self.function_tail(is_async, is_generator);
+                    self.object_methods.pop();
+                    let (params, body) = parsed?;
+                    let kind = match prefix.as_deref() {
+                        Some("get") => ObjectPropertyKind::Getter,
+                        Some("set") => ObjectPropertyKind::Setter,
+                        _ => ObjectPropertyKind::Data,
                     };
-                    let (params, body) = self.function_tail(false)?;
-                    let kind = if key == "get" {
-                        ObjectPropertyKind::Getter
-                    } else {
-                        ObjectPropertyKind::Setter
-                    };
-                    let expected = if kind == ObjectPropertyKind::Getter {
-                        0
-                    } else {
-                        1
-                    };
-                    if params.len() != expected {
-                        return Err(JsError::syntax(
-                            name_token.start,
-                            "invalid accessor parameter count",
-                        ));
+                    if (kind == ObjectPropertyKind::Getter && !params.is_empty())
+                        || (kind == ObjectPropertyKind::Setter && params.len() != 1)
+                    {
+                        return Err(JsError::syntax(offset, "invalid accessor parameter count"));
                     }
                     (
-                        property_name,
                         kind,
                         Expression::Function {
-                            name: None,
+                            name: (computed.is_none() && kind == ObjectPropertyKind::Data)
+                                .then(|| key.clone()),
                             params,
                             body,
-                            is_async: false,
-                        },
-                        false,
-                    )
-                } else if self.check(&TokenKind::LeftParen) {
-                    let (params, body) = self.function_tail(false)?;
-                    (
-                        key.clone(),
-                        ObjectPropertyKind::Data,
-                        Expression::Function {
-                            name: Some(key),
-                            params,
-                            body,
-                            is_async: false,
+                            is_async,
+                            is_generator,
                         },
                         false,
                     )
@@ -1976,28 +2915,35 @@ impl Parser {
                     let has_colon = self.take(&TokenKind::Colon);
                     let value = if has_colon {
                         self.assignment()?
-                    } else if let Some(name) = shorthand {
-                        Expression::Identifier(name)
+                    } else if shorthand {
+                        if self.reserved_identifier(&key)
+                            || (key == "arguments" && self.in_class_initializer)
+                        {
+                            return Err(JsError::syntax(offset, "reserved shorthand reference"));
+                        }
+                        Expression::Identifier(key.clone())
                     } else {
                         return Err(JsError::syntax(
                             self.current().start,
                             "expected ':' after object property name",
                         ));
                     };
-                    let prototype_setter = has_colon && key == "__proto__";
-                    (key, ObjectPropertyKind::Data, value, prototype_setter)
+                    let prototype_setter = has_colon && computed.is_none() && key == "__proto__";
+                    (ObjectPropertyKind::Data, value, prototype_setter)
                 };
                 if prototype_setter {
                     if saw_prototype_setter {
                         return Err(JsError::syntax(
-                            token.start,
+                            offset,
                             "duplicate __proto__ fields are not allowed in object literals",
                         ));
                     }
                     saw_prototype_setter = true;
                 }
                 properties.push(ObjectProperty {
+                    method,
                     key,
+                    computed,
                     value,
                     prototype_setter,
                     kind,
@@ -2032,7 +2978,13 @@ impl Parser {
                 continue;
             }
 
-            elements.push(Some(self.assignment()?));
+            let spread = self.take(&TokenKind::Ellipsis);
+            let expression = self.assignment()?;
+            elements.push(Some(if spread {
+                Expression::Spread(Box::new(expression))
+            } else {
+                expression
+            }));
             if self.take(&TokenKind::RightBracket) {
                 break;
             }
@@ -2096,7 +3048,7 @@ fn same_variant(left: &TokenKind, right: &TokenKind) -> bool {
 
 fn identifier_name(kind: &TokenKind) -> Option<String> {
     let name = match kind {
-        TokenKind::Identifier(name) => return Some(name.clone()),
+        TokenKind::Identifier(name) | TokenKind::EscapedKeyword(name) => return Some(name.clone()),
         TokenKind::Let => "let",
         TokenKind::Const => "const",
         TokenKind::Var => "var",
@@ -2114,6 +3066,10 @@ fn identifier_name(kind: &TokenKind) -> Option<String> {
         TokenKind::Return => "return",
         TokenKind::This => "this",
         TokenKind::New => "new",
+        TokenKind::Void => "void",
+        TokenKind::Typeof => "typeof",
+        TokenKind::InstanceOf => "instanceof",
+        TokenKind::In => "in",
         TokenKind::Delete => "delete",
         TokenKind::Throw => "throw",
         TokenKind::Try => "try",
@@ -2131,6 +3087,119 @@ fn identifier_name(kind: &TokenKind) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_parameter_lists_and_bound_name_duplicates_are_early_errors() {
+        for source in [
+            "function f([x]) { 'use strict'; }",
+            "function f(x = 1) { 'directive'; 'use strict'; }",
+            "(...xs) => { 'use strict'; }",
+            "async (...xs) => { 'use strict'; }",
+            "({ *g(...xs) { 'use strict'; } })",
+            "(async function* f({x}) { 'use strict'; })",
+            "function f(x, x) { 'use strict'; }",
+            "({x}, ...x) => 1",
+            "({x: [a], y: a}) => 1",
+            "for (let [x, x] of []) {}",
+            "const {a: [b], b} = {}",
+        ] {
+            assert!(parse_script(source).is_err(), "{source}");
+        }
+        for source in [
+            "function f(x, x) {}",
+            "function f(x = 0) { 'use strict' + x; }",
+            "'use strict'; function f(...xs) { return xs; }",
+            "class C { static async *method({x: [y],}) { return y; } }",
+            "let C = class { async *method({x: [y],}) { return y; } };",
+            "for (var [x,x] of []) {}",
+        ] {
+            assert!(parse_script(source).is_ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn nested_array_binding_uses_iteration_defaults_and_rest() {
+        let value = crate::JsRuntime::new()
+            .eval_script(
+                "function f({x: [a, b=2, ...rest],}) { return a+b+rest[0]; }
+             f({x: [1, undefined, 4]}) + f({x: new Set([1, 3, 5])})",
+            )
+            .unwrap();
+        assert_eq!(value, JsValue::Number(16.0));
+    }
+
+    #[test]
+    fn generator_and_async_reserved_names_follow_the_function_context() {
+        for source in [
+            "async function* f(){ await: 1; }",
+            r"({ *g(){ y\u0069eld: 1; } })",
+            r"class C { static async *#gen(){ var \u0061wait; } }",
+            "class C { *g(){ (function yield(){}) } }",
+            "class C { *g(){ (function(){ var yield; })() } }",
+            "async(a = (...await) => {}) => {}",
+            "class C { static { ((x = await) => 0) } }",
+            "if (true) async function* f(){}",
+            "do function* g(){} while(false)",
+            "for (;;) function* g(){}",
+        ] {
+            assert!(parse_script(source).is_err(), "{source}");
+        }
+        parse_script("if(true){ function* f(){ function g(){ var yield; } } }").unwrap();
+        parse_script("async function f(){ function g(await){ return await; } }").unwrap();
+        parse_script("({ *yield(){ yield 1; }, async await(){ await 1; } })").unwrap();
+    }
+
+    #[test]
+    fn class_initializer_arguments_and_private_super_are_early_errors() {
+        for source in [
+            "class C { x = false ? 0 : arguments; }",
+            "class C { static #x = () => arguments; }",
+            "class C { static { const x = { arguments }; } }",
+            "class C { #p; m(){ return super.#p; } }",
+        ] {
+            assert!(parse_script(source).is_err(), "{source}");
+        }
+        parse_script("class C { x = function(){ return arguments; }; y = obj.arguments; }")
+            .unwrap();
+        parse_script("class C { #p; m(obj){ return obj.#p; } }").unwrap();
+    }
+
+    #[test]
+    fn generator_context_respects_function_boundaries_and_newlines() {
+        let script = parse_script(
+            "function* f(){ yield /*\n*/ 1; yield* (function*(){yield 2})(); \
+             try { function* g(){ yield 3; } } finally {} }",
+        )
+        .unwrap();
+        let Statement::FunctionDeclaration {
+            is_generator: true,
+            body,
+            ..
+        } = &script.statements[0]
+        else {
+            panic!("expected generator");
+        };
+        assert!(
+            matches!(&body[0], Statement::Expression(Expression::Yield {value, delegate: false}) if **value == Expression::Literal(JsValue::Undefined))
+        );
+        assert!(matches!(
+            &body[2],
+            Statement::Expression(Expression::Yield { delegate: true, .. })
+        ));
+        parse_script("({ *a(){ yield 1; }, async *[x]() { yield await x; } }); class C { static async *b(){yield* a()} *c(){} }").unwrap();
+        for source in [
+            "function* f(x = yield 1){}",
+            "function* f({yield}){}",
+            "function* f(){try { yield 1; } finally {}}",
+            "async function* f(){try {} catch { await 1; }}",
+            "function* f(){class C { x = yield 1; }}",
+            "function* f(){class C { static { yield 1; } }}",
+            "class C { *constructor(){} }",
+            "({ *name: 1 })",
+        ] {
+            assert!(parse_script(source).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn parses_precedence_and_assignment() {
@@ -2219,7 +3288,7 @@ mod tests {
                 .is_ok()
         );
         assert!(
-            parse_script("async function f() { if (true) { await Promise.resolve(3); } }").is_err()
+            parse_script("async function f() { if (true) { await Promise.resolve(3); } }").is_ok()
         );
         assert!(parse_script("async function f() { const x=await Promise.resolve(3)+1; }").is_ok());
         assert!(parse_script("async function f() { const a=await 1, b=2; }").is_ok());
@@ -2262,7 +3331,7 @@ mod tests {
         assert!(parse_script("var result=(async e=>e+e)('abc');").is_ok());
         assert!(parse_script("var async=7; var f=async=>async+1;").is_ok());
         assert!(parse_script("var g=async(await)=>1;").is_err());
-        assert!(parse_script("var g=async()=>{if(true){await 1;}};").is_err());
+        assert!(parse_script("var g=async()=>{if(true){await 1;}};").is_ok());
         assert!(parse_script("var g=async()=>await Promise.resolve(1)+2;").is_ok());
     }
 

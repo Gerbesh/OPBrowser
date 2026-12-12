@@ -135,8 +135,7 @@ Promise.reject = function(reason) {
     return new Promise(function(resolve, reject) { reject(reason); });
 };
 
-// M4.15: combinators over bounded array/array-like input. Future iterations
-// will use the ECMAScript iteration protocol, Symbol.iterator and species.
+// Arrays and array-like hosts without a Symbol.iterator still use this path.
 function _opPromiseLength(values) {
     if (values === null || values === undefined ||
         values.length === undefined || values.length === null) {
@@ -148,42 +147,101 @@ function _opPromiseLength(values) {
     }
     return count;
 }
-Promise.all = function(values) {
-    return new Promise(function(resolve, reject) {
-        try {
-            var count = _opPromiseLength(values);
-            var result = [];
-            var remaining = count;
-            if (count === 0) { resolve(result); return; }
-            var i = 0;
-            while (i < count) {
-                (function(index) {
-                    Promise.resolve(values[index]).then(
-                        function(value) {
-                            result[index] = value;
-                            remaining = remaining - 1;
-                            if (remaining === 0) resolve(result);
-                        },
-                        function(error) { reject(error); }
-                    );
-                })(i);
-                i = i + 1;
+
+// Capture the intrinsic call so neither a custom resolve nor an iterator can
+// change its receiver by supplying a shadowing .call property.
+(function(call, iteratorKey, lengthOf, TypeError) {
+    function combine(C, values, all) {
+        var resolve, reject;
+        var promise = new C(function(done, fail) {
+            if (resolve !== undefined || reject !== undefined) {
+                throw new TypeError("Promise capability executor already called");
             }
-        } catch (error) { reject(error); }
-    });
-};
-Promise.race = function(values) {
-    return new Promise(function(resolve, reject) {
+            resolve = done;
+            reject = fail;
+        });
+        // Invalid capabilities throw synchronously, before resolve or the
+        // iterator is read. Errors after this point reject the new promise.
+        if (typeof resolve !== "function" || typeof reject !== "function") {
+            throw new TypeError("Promise capability must provide resolve and reject");
+        }
+        var result = [], remaining = 1;
+        function collect(index) {
+            var called = false;
+            return function(value) {
+                if (called) return;
+                called = true;
+                result[index] = value;
+                remaining = remaining - 1;
+                if (remaining === 0) resolve(result);
+            };
+        }
+        var iterator, close = false;
         try {
-            var count = _opPromiseLength(values);
-            var i = 0;
-            while (i < count) {
-                Promise.resolve(values[i]).then(resolve, reject);
-                i = i + 1;
+            var toPromise = C.resolve;
+            if (typeof toPromise !== "function") {
+                throw new TypeError("Promise constructor resolve must be callable");
             }
-        } catch (error) { reject(error); }
-    });
-};
+            var method = values[iteratorKey], next, count;
+            if (method === undefined) {
+                count = lengthOf(values);
+            } else {
+                iterator = call(method, values);
+                next = iterator.next;
+            }
+            var index = 0, value, step;
+            while (true) {
+                close = false;
+                if (method === undefined) {
+                    if (index >= count) break;
+                    value = values[index];
+                } else {
+                    step = call(next, iterator);
+                    if (step === null || (typeof step !== "object" && typeof step !== "function")) {
+                        throw new TypeError("Iterator result must be an object");
+                    }
+                    if (step.done) break;
+                    value = step.value;
+                    close = true;
+                }
+                if (index >= 256) throw new TypeError("Promise combinator input exceeds budget");
+                var current = call(toPromise, C, value);
+                if (all) {
+                    remaining = remaining + 1;
+                    current.then(collect(index), reject);
+                } else {
+                    current.then(resolve, reject);
+                }
+                index = index + 1;
+            }
+            // The extra count keeps synchronously settling thenables from
+            // completing all() before the iterator reaches its end.
+            if (all) {
+                remaining = remaining - 1;
+                if (remaining === 0) resolve(result);
+            }
+        } catch (error) {
+            if (close) {
+                try {
+                    var finish = iterator.return;
+                    if (typeof finish === "function") call(finish, iterator);
+                } catch (ignored) {
+                    // The original abrupt completion takes precedence.
+                }
+            }
+            reject(error);
+        }
+        return promise;
+    }
+    Promise.all = function(values) {
+        "use strict";
+        return combine(this, values, true);
+    };
+    Promise.race = function(values) {
+        "use strict";
+        return combine(this, values, false);
+    };
+})(Function.prototype.call.bind(Function.prototype.call), Symbol.iterator, _opPromiseLength, TypeError);
 Promise.allSettled = function(values) {
     return new Promise(function(resolve, reject) {
         try {

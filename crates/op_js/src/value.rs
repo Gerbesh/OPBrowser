@@ -38,7 +38,11 @@ pub enum JsValue {
     Null,
     Boolean(bool),
     Number(f64),
+    BigInt(i128),
     String(String),
+    /// JS string with at least one unpaired surrogate. Well-formed strings
+    /// keep the compact UTF-8 path. Convert lossily only for UTF-8 consumers.
+    Utf16(Vec<u16>),
     Symbol(JsSymbol),
     Object(ObjectId),
 }
@@ -58,12 +62,29 @@ fn parse_radix_number(digits: &str, base: u32) -> f64 {
 }
 
 impl JsValue {
+    pub(crate) fn from_units(units: Vec<u16>) -> Self {
+        match String::from_utf16(&units) {
+            Ok(text) => Self::String(text),
+            Err(_) => Self::Utf16(units),
+        }
+    }
+
+    pub(crate) fn units(&self) -> Vec<u16> {
+        match self {
+            Self::Utf16(raw) => raw.clone(),
+            Self::String(s) => s.encode_utf16().collect(),
+            _ => self.to_js_string().encode_utf16().collect(),
+        }
+    }
+
     pub fn is_truthy(&self) -> bool {
         match self {
             Self::Undefined | Self::Null => false,
             Self::Boolean(value) => *value,
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
+            Self::BigInt(value) => *value != 0,
             Self::String(value) => !value.is_empty(),
+            Self::Utf16(v) => !v.is_empty(),
             Self::Symbol(_) | Self::Object(_) => true,
         }
     }
@@ -75,6 +96,8 @@ impl JsValue {
             Self::Boolean(false) => 0.0,
             Self::Boolean(true) => 1.0,
             Self::Number(value) => *value,
+            Self::BigInt(_) => f64::NAN,
+            Self::Utf16(_) => f64::NAN,
             Self::String(value) => {
                 let trimmed = value.trim();
                 if trimmed.is_empty() {
@@ -112,7 +135,9 @@ impl JsValue {
             Self::Number(value) if *value == f64::NEG_INFINITY => "-Infinity".into(),
             Self::Number(value) if value.fract() == 0.0 => format!("{value:.0}"),
             Self::Number(value) => value.to_string(),
+            Self::BigInt(value) => value.to_string(),
             Self::String(value) => value.clone(),
+            Self::Utf16(v) => String::from_utf16_lossy(v),
             Self::Symbol(symbol) => {
                 format!("Symbol({})", symbol.description.as_deref().unwrap_or(""))
             }

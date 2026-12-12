@@ -4,6 +4,7 @@ use crate::{
     VariableDeclarator, VariableKind, parse_script,
 };
 use std::sync::Arc;
+pub(crate) mod classes;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledScript {
@@ -14,9 +15,13 @@ pub struct CompiledScript {
 pub(crate) struct FunctionTemplate {
     pub(crate) name: Option<String>,
     pub(crate) params: Vec<String>,
+    pub(crate) rest: Option<String>,
     pub(crate) code: Vec<Instruction>,
     pub(crate) is_arrow: bool,
+    pub(crate) is_method: bool,
     pub(crate) is_async: bool,
+    pub(crate) is_generator: bool,
+    pub(crate) strict: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +42,9 @@ pub(crate) struct LabeledJump {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Instruction {
     Push(JsValue),
+    Yield,
+    YieldStar,
+    GeneratorAwait,
     Load(String),
     TypeofBinding(String),
     DeleteBinding(String),
@@ -46,10 +54,9 @@ pub(crate) enum Instruction {
         kind: VariableKind,
         has_initializer: bool,
     },
-    DeclareArray {
-        names: Vec<Option<String>>,
-        kind: VariableKind,
-    },
+    ArrayTail(usize),
+    CheckObjectBinding,
+    ObjectRest(Vec<String>),
     Assign(String),
     UpdateBinding {
         name: String,
@@ -60,22 +67,40 @@ pub(crate) enum Instruction {
         op: UpdateOp,
         prefix: bool,
     },
-    CreateObject(Vec<(bool, ObjectPropertyKind)>),
+    CreateObject,
+    DefineObjectProperty {
+        prototype_setter: bool,
+        kind: ObjectPropertyKind,
+    },
     CreateArray(Vec<bool>),
+    CreateSpreadArray(Vec<bool>, Vec<usize>),
+    TemplateStrings(Arc<crate::TemplateStrings>),
     CreateRegExp {
         pattern: String,
         flags: String,
     },
+    DynamicImport,
+    ImportMeta,
     ToForOfValues,
     ToForInKeys,
     CreateFunction(Arc<FunctionTemplate>),
+    CreateClass(Arc<classes::ClassTemplate>),
+    ConstructSuper(usize, Vec<usize>),
+    GetSuper,
+    SetSuper,
+    UpdateSuper {
+        op: UpdateOp,
+        prefix: bool,
+    },
     GetProperty,
     SetProperty,
     Call {
         argument_count: usize,
+        spread: Vec<usize>,
         has_receiver: bool,
+        direct_eval: bool,
     },
-    Construct(usize),
+    Construct(usize, Vec<usize>),
     Unary(UnaryOp),
     Binary(BinaryOp),
     Dup,
@@ -113,7 +138,7 @@ pub fn compile_script(source: &str) -> Result<CompiledScript, JsError> {
 
 pub(crate) fn compile_program(program: &Program) -> CompiledScript {
     let mut compiler = Compiler::default();
-    compiler.statement_list(&program.statements);
+    compiler.variable_scope(&program.statements);
     compiler.code.push(Instruction::Halt);
     CompiledScript {
         code: compiler.code,
@@ -144,11 +169,22 @@ struct ControlContext {
 
 impl Compiler {
     fn statement(&mut self, statement: &Statement) {
+        // Empty branches and zero-iteration loops complete with undefined.
+        // Declarations instead preserve a preceding expression's completion.
+        if matches!(
+            statement,
+            Statement::If { .. }
+                | Statement::While { .. }
+                | Statement::DoWhile { .. }
+                | Statement::For { .. }
+                | Statement::Switch { .. }
+        ) {
+            self.code.push(Instruction::Push(JsValue::Undefined));
+            self.code.push(Instruction::SetCompletion);
+        }
         match statement {
             Statement::Variable { kind, declarations } => {
                 self.declarations(*kind, declarations);
-                self.code.push(Instruction::Push(JsValue::Undefined));
-                self.code.push(Instruction::SetCompletion);
             }
             Statement::Block(statements) => {
                 self.block(statements);
@@ -196,8 +232,9 @@ impl Compiler {
                 params,
                 body,
                 is_async,
+                is_generator,
             } => {
-                self.function_declaration(name, params, body, *is_async);
+                self.function_declaration(name, params, body, *is_async, *is_generator);
             }
             Statement::Return(value) => {
                 if let Some(value) = value {
@@ -218,6 +255,22 @@ impl Compiler {
         }
     }
 
+    fn variable_scope(&mut self, statements: &[Statement]) {
+        let names = crate::parser::scope::var_names(statements);
+        let mut seen = std::collections::HashSet::new();
+        for name in names {
+            if seen.insert(name) {
+                self.code.push(Instruction::Push(JsValue::Undefined));
+                self.code.push(Instruction::Declare {
+                    name: name.clone(),
+                    kind: VariableKind::Var,
+                    has_initializer: false,
+                });
+            }
+        }
+        self.statement_list(statements);
+    }
+
     fn statement_list(&mut self, statements: &[Statement]) {
         for statement in statements {
             if let Statement::FunctionDeclaration {
@@ -225,9 +278,10 @@ impl Compiler {
                 params,
                 body,
                 is_async,
+                is_generator,
             } = statement
             {
-                self.function_declaration(name, params, body, *is_async);
+                self.function_declaration(name, params, body, *is_async, *is_generator);
             }
         }
         for statement in statements {
@@ -243,17 +297,26 @@ impl Compiler {
         params: &[String],
         body: &[Statement],
         is_async: bool,
+        is_generator: bool,
     ) {
-        let template =
-            compile_function_template(Some(name.to_owned()), params, body, false, is_async);
+        let template = compile_function_template(
+            Some(name.to_owned()),
+            params,
+            body,
+            false,
+            is_async,
+            is_generator,
+        );
         self.code.push(Instruction::CreateFunction(template));
         self.code.push(Instruction::Declare {
             name: name.to_owned(),
-            kind: VariableKind::Var,
+            kind: if (is_async || is_generator) && self.scope_depth != 0 {
+                VariableKind::Let
+            } else {
+                VariableKind::Var
+            },
             has_initializer: true,
         });
-        self.code.push(Instruction::Push(JsValue::Undefined));
-        self.code.push(Instruction::SetCompletion);
     }
 
     fn block(&mut self, statements: &[Statement]) {
@@ -262,6 +325,84 @@ impl Compiler {
         self.statement_list(statements);
         self.scope_depth -= 1;
         self.code.push(Instruction::ExitScope);
+    }
+
+    fn binding_default(&mut self, default: &Option<Expression>) {
+        if let Some(default) = default {
+            self.code.push(Instruction::Dup);
+            self.code.push(Instruction::Push(JsValue::Undefined));
+            self.code.push(Instruction::Binary(BinaryOp::StrictEqual));
+            let keep = self.emit_jump_if_false();
+            self.code.push(Instruction::Pop);
+            self.code.push(Instruction::Pop);
+            self.expression(default);
+            let done = self.emit_jump();
+            self.patch_jump(keep, self.code.len());
+            self.code.push(Instruction::Pop);
+            self.patch_jump(done, self.code.len());
+        }
+    }
+
+    fn bind_object(&mut self, pattern: &crate::ObjectBinding, kind: VariableKind) {
+        self.code.push(Instruction::CheckObjectBinding);
+        for property in &pattern.properties {
+            self.code.push(Instruction::Dup);
+            self.code
+                .push(Instruction::Push(JsValue::String(property.key.clone())));
+            self.code.push(Instruction::GetProperty);
+            self.binding_default(&property.default);
+            if let Some(nested) = &property.nested {
+                self.bind_object(nested, kind);
+                continue;
+            }
+            if let Some(items) = &property.nested_array {
+                self.bind_array(items, kind);
+                continue;
+            }
+            self.code.push(Instruction::Declare {
+                name: property.name.clone(),
+                kind,
+                has_initializer: true,
+            });
+        }
+        if let Some(name) = &pattern.rest {
+            let excluded = pattern.properties.iter().map(|p| p.key.clone()).collect();
+            self.code.push(Instruction::ObjectRest(excluded));
+            self.code.push(Instruction::Declare {
+                name: name.clone(),
+                kind,
+                has_initializer: true,
+            });
+        } else {
+            self.code.push(Instruction::Pop);
+        }
+    }
+    fn bind_array(&mut self, names: &[Option<crate::ArrayBinding>], kind: VariableKind) {
+        self.code.push(Instruction::ToForOfValues);
+        for (index, item) in names.iter().enumerate() {
+            let Some(item) = item else {
+                continue;
+            };
+            self.code.push(Instruction::Dup);
+            if item.rest {
+                self.code.push(Instruction::ArrayTail(index));
+            } else {
+                self.code
+                    .push(Instruction::Push(JsValue::String(index.to_string())));
+                self.code.push(Instruction::GetProperty);
+                self.binding_default(&item.default);
+            }
+            if let Some(pattern) = &item.nested {
+                self.bind_object(pattern, kind);
+            } else {
+                self.code.push(Instruction::Declare {
+                    name: item.name.clone(),
+                    kind,
+                    has_initializer: true,
+                });
+            }
+        }
+        self.code.push(Instruction::Pop);
     }
 
     fn declarations(&mut self, kind: VariableKind, declarations: &[VariableDeclarator]) {
@@ -273,10 +414,9 @@ impl Compiler {
                 self.code.push(Instruction::Push(JsValue::Undefined));
             }
             if let Some(names) = &declaration.array_binding {
-                self.code.push(Instruction::DeclareArray {
-                    names: names.clone(),
-                    kind,
-                });
+                self.bind_array(names, kind);
+            } else if let Some(pattern) = &declaration.object_binding {
+                self.bind_object(pattern, kind);
             } else {
                 self.code.push(Instruction::Declare {
                     name: declaration.name.clone(),
@@ -471,6 +611,7 @@ impl Compiler {
                 declarations: vec![VariableDeclarator {
                     name: name.to_owned(),
                     array_binding: None,
+                    object_binding: None,
                     initializer: Some(item),
                 }],
             },
@@ -486,6 +627,7 @@ impl Compiler {
                     VariableDeclarator {
                         name: values_name.clone(),
                         array_binding: None,
+                        object_binding: None,
                         initializer: Some(if for_in {
                             Expression::ForInKeys(Box::new(iterable.clone()))
                         } else {
@@ -495,6 +637,7 @@ impl Compiler {
                     VariableDeclarator {
                         name: index_name.clone(),
                         array_binding: None,
+                        object_binding: None,
                         initializer: Some(Expression::Literal(JsValue::Number(0.0))),
                     },
                 ],
@@ -788,6 +931,116 @@ impl Compiler {
         self.controls[context_index].continue_jumps.push(jump);
     }
 
+    fn emit_arguments(&mut self, args: &[Expression]) -> Vec<usize> {
+        let mut spread = Vec::new();
+        for (index, argument) in args.iter().enumerate() {
+            self.expression(argument);
+            if matches!(argument, Expression::Spread(_)) {
+                spread.push(index);
+            }
+        }
+        spread
+    }
+
+    fn emit_call(&mut self, args: &[Expression], has_receiver: bool, direct_eval: bool) {
+        let spread = self.emit_arguments(args);
+        self.code.push(Instruction::Call {
+            argument_count: args.len(),
+            spread,
+            has_receiver,
+            direct_eval,
+        });
+    }
+
+    fn emit_callee(&mut self, callee: &Expression) -> bool {
+        match callee {
+            Expression::Member { object, property } => {
+                self.expression(object);
+                self.code.push(Instruction::Dup);
+                self.expression(property);
+                self.code.push(Instruction::GetProperty);
+                true
+            }
+            Expression::Chain { base, steps }
+                if matches!(steps.last(), Some(crate::ChainStep::Member { .. })) =>
+            {
+                self.emit_chain(base, steps, false, true);
+                true
+            }
+            _ => {
+                self.expression(callee);
+                false
+            }
+        }
+    }
+
+    fn emit_chain(
+        &mut self,
+        base: &Expression,
+        steps: &[crate::ChainStep],
+        delete: bool,
+        retain_receiver: bool,
+    ) {
+        use crate::ChainStep;
+        let mut receiver = if matches!(steps.first(), Some(ChainStep::Call { .. })) {
+            self.emit_callee(base)
+        } else {
+            self.expression(base);
+            false
+        };
+        let mut exits = Vec::new();
+        for (index, step) in steps.iter().enumerate() {
+            let last = index + 1 == steps.len();
+            if matches!(
+                step,
+                ChainStep::Member { optional: true, .. } | ChainStep::Call { optional: true, .. }
+            ) {
+                exits.push((self.code.len(), receiver));
+                self.code.push(Instruction::JumpIfNullish(usize::MAX));
+            }
+            match step {
+                ChainStep::Member { key, .. } => {
+                    receiver = matches!(steps.get(index + 1), Some(ChainStep::Call { .. }))
+                        || last && retain_receiver;
+                    if receiver {
+                        self.code.push(Instruction::Dup);
+                    }
+                    self.expression(key);
+                    self.code.push(if delete && last {
+                        Instruction::DeleteProperty
+                    } else {
+                        Instruction::GetProperty
+                    });
+                }
+                ChainStep::Call { args, .. } => {
+                    self.emit_call(args, receiver, false);
+                    receiver = false;
+                    if last && delete {
+                        self.code.push(Instruction::Unary(UnaryOp::Delete));
+                    }
+                }
+            }
+        }
+        // An optional call on a member has a saved receiver below the callee.
+        let skip = self.emit_jump();
+        let receiver_exit = self.code.len();
+        self.code.push(Instruction::Pop);
+        let value_exit = self.code.len();
+        self.code.push(Instruction::Pop);
+        if retain_receiver {
+            self.code.push(Instruction::Push(JsValue::Undefined));
+        }
+        self.code.push(Instruction::Push(if delete {
+            JsValue::Boolean(true)
+        } else {
+            JsValue::Undefined
+        }));
+        for (guard, receiver) in exits {
+            self.patch_jump(guard, if receiver { receiver_exit } else { value_exit });
+        }
+        self.patch_jump(skip, self.code.len());
+    }
+
     fn expression(&mut self, expression: &Expression) {
         match expression {
             Expression::Literal(value) => self.code.push(Instruction::Push(value.clone())),
@@ -831,17 +1084,42 @@ impl Compiler {
                 }
             }
             Expression::Identifier(name) => self.code.push(Instruction::Load(name.clone())),
-            Expression::Await(_) => unreachable!("await must be lowered before bytecode"),
+            // Only async generators retain awaits after parser lowering.
+            Expression::Await(value) => {
+                self.expression(value);
+                self.code.push(Instruction::GeneratorAwait);
+            }
+            Expression::Yield { value, delegate } => {
+                self.expression(value);
+                self.code.push(if *delegate {
+                    Instruction::YieldStar
+                } else {
+                    Instruction::Yield
+                });
+            }
             Expression::This => self.code.push(Instruction::Load("this".into())),
             Expression::ObjectLiteral(properties) => {
-                let mut property_kinds = Vec::with_capacity(properties.len());
+                self.code.push(Instruction::CreateObject);
                 for property in properties {
-                    self.code
-                        .push(Instruction::Push(JsValue::String(property.key.clone())));
+                    if let Some(key) = &property.computed {
+                        self.expression(key);
+                    } else {
+                        self.code
+                            .push(Instruction::Push(JsValue::String(property.key.clone())));
+                    }
                     self.expression(&property.value);
-                    property_kinds.push((property.prototype_setter, property.kind));
+                    if property.method
+                        && let Some(Instruction::CreateFunction(template)) = self.code.last_mut()
+                    {
+                        Arc::make_mut(template).is_method = true;
+                    }
+                    // Copy an object's spread properties before evaluating
+                    // the next key or value, including any observable getters.
+                    self.code.push(Instruction::DefineObjectProperty {
+                        prototype_setter: property.prototype_setter,
+                        kind: property.kind,
+                    });
                 }
-                self.code.push(Instruction::CreateObject(property_kinds));
             }
             Expression::ArrayLiteral(elements) => {
                 let mut present = Vec::with_capacity(elements.len());
@@ -854,32 +1132,59 @@ impl Compiler {
                         present.push(false);
                     }
                 }
-                self.code.push(Instruction::CreateArray(present));
+                let spread = elements
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, element)| {
+                        matches!(element, Some(Expression::Spread(_))).then_some(i)
+                    })
+                    .collect::<Vec<_>>();
+                self.code.push(if spread.is_empty() {
+                    Instruction::CreateArray(present)
+                } else {
+                    Instruction::CreateSpreadArray(present, spread)
+                });
+            }
+            Expression::Class(definition) => self.class_expression(definition),
+            Expression::Call { callee, arguments } if matches!(&**callee,Expression::Identifier(name) if name=="\0super-call") =>
+            {
+                let spread = self.emit_arguments(arguments);
+                self.code
+                    .push(Instruction::ConstructSuper(arguments.len(), spread));
+            }
+            Expression::Call { callee, arguments } if matches!(&**callee,Expression::Member{object,..} if classes::is_super(object)) =>
+            {
+                self.expression(&Expression::This);
+                self.expression(callee);
+                self.emit_call(arguments, true, false);
             }
             Expression::Member { object, property } => {
                 self.expression(object);
                 self.expression(property);
-                self.code.push(Instruction::GetProperty);
-            }
-            Expression::Call { callee, arguments } => {
-                let has_receiver = if let Expression::Member { object, property } = callee.as_ref()
-                {
-                    self.expression(object);
-                    self.code.push(Instruction::Dup);
-                    self.expression(property);
-                    self.code.push(Instruction::GetProperty);
-                    true
+                self.code.push(if classes::is_super(object) {
+                    Instruction::GetSuper
                 } else {
-                    self.expression(callee);
-                    false
-                };
-                for argument in arguments {
-                    self.expression(argument);
-                }
-                self.code.push(Instruction::Call {
-                    argument_count: arguments.len(),
-                    has_receiver,
+                    Instruction::GetProperty
                 });
+            }
+            Expression::TemplateStrings(site) => self
+                .code
+                .push(Instruction::TemplateStrings(Arc::new(site.clone()))),
+            Expression::DynamicImport(item) => {
+                self.expression(item);
+                self.code.push(Instruction::DynamicImport);
+            }
+            Expression::ImportMeta => self.code.push(Instruction::ImportMeta),
+            Expression::Spread(item) => {
+                self.expression(item);
+                self.code.push(Instruction::ToForOfValues);
+            }
+            Expression::Chain { base, steps } => self.emit_chain(base, steps, false, false),
+            Expression::Call { callee, arguments } => {
+                let has_receiver = self.emit_callee(callee);
+                let direct_eval =
+                    matches!(&**callee, Expression::Identifier(name) if name == "eval");
+                self.emit_call(arguments, has_receiver, direct_eval);
             }
             Expression::CallWithReceiver {
                 receiver,
@@ -888,27 +1193,21 @@ impl Compiler {
             } => {
                 self.expression(receiver);
                 self.expression(callee);
-                for argument in arguments {
-                    self.expression(argument);
-                }
-                self.code.push(Instruction::Call {
-                    argument_count: arguments.len(),
-                    has_receiver: true,
-                });
+                self.emit_call(arguments, true, false);
             }
             Expression::New { callee, arguments } => {
                 self.expression(callee);
-                for argument in arguments {
-                    self.expression(argument);
-                }
-                self.code.push(Instruction::Construct(arguments.len()));
+                let spread = self.emit_arguments(arguments);
+                self.code
+                    .push(Instruction::Construct(arguments.len(), spread));
             }
             Expression::Arrow {
                 params,
                 body,
                 is_async,
             } => {
-                let template = compile_function_template(None, params, body, true, *is_async);
+                let template =
+                    compile_function_template(None, params, body, true, *is_async, false);
                 self.code.push(Instruction::CreateFunction(template));
             }
             Expression::Function {
@@ -916,9 +1215,16 @@ impl Compiler {
                 params,
                 body,
                 is_async,
+                is_generator,
             } => {
-                let template =
-                    compile_function_template(name.clone(), params, body, false, *is_async);
+                let template = compile_function_template(
+                    name.clone(),
+                    params,
+                    body,
+                    false,
+                    *is_async,
+                    *is_generator,
+                );
                 self.code.push(Instruction::CreateFunction(template));
             }
             Expression::Update { target, op, prefix } => match target {
@@ -932,9 +1238,16 @@ impl Compiler {
                 AssignmentTarget::Member { object, property } => {
                     self.expression(object);
                     self.expression(property);
-                    self.code.push(Instruction::UpdateProperty {
-                        op: *op,
-                        prefix: *prefix,
+                    self.code.push(if classes::is_super(object) {
+                        Instruction::UpdateSuper {
+                            op: *op,
+                            prefix: *prefix,
+                        }
+                    } else {
+                        Instruction::UpdateProperty {
+                            op: *op,
+                            prefix: *prefix,
+                        }
                     });
                 }
             },
@@ -955,6 +1268,7 @@ impl Compiler {
                 op: UnaryOp::Delete,
                 argument,
             } => match argument.as_ref() {
+                Expression::Chain { base, steps } => self.emit_chain(base, steps, true, false),
                 Expression::Identifier(name) => {
                     self.code.push(Instruction::DeleteBinding(name.clone()));
                 }
@@ -1021,6 +1335,22 @@ impl Compiler {
                 self.code.push(Instruction::Binary(*op));
                 self.code.push(store);
             }
+            Expression::Unpack { names, value } => {
+                self.expression(value);
+                self.code.push(Instruction::Dup);
+                self.code.push(Instruction::ToForOfValues);
+                for (index, name) in names.iter().enumerate() {
+                    if let Some(name) = name {
+                        self.code.push(Instruction::Dup);
+                        self.code
+                            .push(Instruction::Push(JsValue::String(index.to_string())));
+                        self.code.push(Instruction::GetProperty);
+                        self.code.push(Instruction::Assign(name.clone()));
+                        self.code.push(Instruction::Pop);
+                    }
+                }
+                self.code.push(Instruction::Pop);
+            }
             Expression::Assignment { target, value } => match target {
                 AssignmentTarget::Identifier(name) => {
                     self.expression(value);
@@ -1030,7 +1360,11 @@ impl Compiler {
                     self.expression(object);
                     self.expression(property);
                     self.expression(value);
-                    self.code.push(Instruction::SetProperty);
+                    self.code.push(if classes::is_super(object) {
+                        Instruction::SetSuper
+                    } else {
+                        Instruction::SetProperty
+                    });
                 }
             },
         }
@@ -1047,6 +1381,10 @@ impl Compiler {
                 self.expression(object);
                 self.expression(property);
                 self.code.push(Instruction::Dup2);
+                if classes::is_super(object) {
+                    self.code.push(Instruction::GetSuper);
+                    return Instruction::SetSuper;
+                }
                 self.code.push(Instruction::GetProperty);
                 Instruction::SetProperty
             }
@@ -1155,23 +1493,40 @@ fn compile_nested_block(statements: &[Statement]) -> Vec<Instruction> {
     compiler.code
 }
 
-fn compile_function_template(
+pub(crate) fn has_strict_directive(body: &[Statement]) -> bool {
+    body.iter()
+        .map_while(|statement| match statement {
+            Statement::Expression(Expression::Literal(JsValue::String(value))) => Some(value),
+            _ => None,
+        })
+        .any(|value| value == "use strict")
+}
+
+pub(crate) fn compile_function_template(
     name: Option<String>,
     params: &[String],
     body: &[Statement],
     is_arrow: bool,
     is_async: bool,
+    is_generator: bool,
 ) -> Arc<FunctionTemplate> {
     let mut compiler = Compiler::default();
-    compiler.statement_list(body);
+    compiler.variable_scope(body);
     compiler.code.push(Instruction::Push(JsValue::Undefined));
     compiler.code.push(Instruction::Return);
+    let rest = params
+        .last()
+        .and_then(|name| name.strip_prefix(crate::parser::REST_PARAMETER_PREFIX));
     Arc::new(FunctionTemplate {
         name,
-        params: params.to_vec(),
+        params: params[..params.len() - usize::from(rest.is_some())].to_vec(),
+        rest: rest.map(str::to_owned),
         code: compiler.code,
         is_arrow,
+        is_method: false,
         is_async,
+        is_generator,
+        strict: has_strict_directive(body),
     })
 }
 
@@ -1235,12 +1590,13 @@ mod tests {
     fn compiles_object_array_and_member_operations() {
         let script =
             compile_script("let a = {x: 1}; let b = [a.x,, 3]; b[0] = b[2]; b.length").unwrap();
-        assert!(
-            script
-                .code
-                .iter()
-                .any(|instruction| matches!(instruction, Instruction::CreateObject(flags) if flags == &[(false, ObjectPropertyKind::Data)]))
-        );
+        assert!(script.code.iter().any(|instruction| matches!(
+            instruction,
+            Instruction::DefineObjectProperty {
+                prototype_setter: false,
+                kind: ObjectPropertyKind::Data,
+            }
+        )));
         assert!(script.code.iter().any(
             |instruction| matches!(instruction, Instruction::CreateArray(present) if present == &[true, false, true])
         ));

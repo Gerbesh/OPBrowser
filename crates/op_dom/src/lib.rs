@@ -383,6 +383,18 @@ impl Document {
         }
     }
 
+    pub fn set_comment_data(&mut self, node: NodeId, data: &str) -> bool {
+        if data.len() > 64 * 1024 {
+            return false;
+        }
+        let Some(NodeKind::Comment(current)) = self.node_mut(node).map(|node| &mut node.kind)
+        else {
+            return false;
+        };
+        *current = data.to_owned();
+        true
+    }
+
     pub fn document_type(&self, id: NodeId) -> Option<&DocumentTypeData> {
         match &self.node(id)?.kind {
             NodeKind::DocumentType(data) => Some(data),

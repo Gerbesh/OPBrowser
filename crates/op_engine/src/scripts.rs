@@ -188,6 +188,13 @@ fn sync_dom_tree(document: &Document, runtime: &mut JsRuntime) {
                 .map(|child| child.index())
                 .collect(),
         );
+        if let Some(op_dom::NodeKind::Comment(data)) = document.node(node).map(|node| &node.kind) {
+            runtime.sync_dom_comment(
+                node.index(),
+                parent.map(|id: NodeId| id.index()),
+                data.clone(),
+            );
+        }
         if let Some(op_dom::NodeKind::Text(text)) = document.node(node).map(|node| &node.kind) {
             runtime.sync_dom_text_node(
                 node.index(),
@@ -230,6 +237,12 @@ pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRunt
     let mut changed = 0;
     for op in runtime.take_dom_operations() {
         match op {
+            DomOperation::CreateComment { node, data } => {
+                if document.allocation_headroom(MAX_NODES) > 0 {
+                    let real = document.create_comment(data);
+                    runtime.bind_dom_node(node, real.index());
+                }
+            }
             DomOperation::CreateText { node, text } => {
                 if document.allocation_headroom(MAX_NODES) > 0 {
                     let real = document.create_text(text);
@@ -354,6 +367,7 @@ pub(crate) fn apply_dom_operations(document: &mut Document, runtime: &mut JsRunt
                     let old_children = document.children(node).to_vec();
                     if document.set_text_content(node, &mutation.text_content)
                         || document.set_text_node_content(node, &mutation.text_content)
+                        || document.set_comment_data(node, &mutation.text_content)
                     {
                         for child in old_children {
                             let _ = runtime.sync_dom_detached_node(child.index());
@@ -1261,12 +1275,16 @@ mod tests {
             vm.automatic_gc_runs() > 0,
             "browser scripts must hit real GC checkpoints"
         );
+        // Measure the additional slots of the second loop on the same DOM.
+        // VM intrinsics and the first 700 allocations cost the same in both runs.
+        let control = html.replace("j<700", "j<0");
+        let (_, control_report, control_vm, _) = parse_and_execute(&control, None, None, None);
+        assert_eq!(control_report.executed, 2);
+        let control_slots = control_vm.unwrap().heap_usage().object_slots;
+        let slots = vm.heap_usage().object_slots;
         assert!(
-            // The XHR and window messaging facades add a fixed set of
-            // intrinsic objects. The script must still recycle 1,400 temporaries.
-            vm.heap_usage().object_slots < 1100,
-            "second script must recycle temporary object slots; got {}",
-            vm.heap_usage().object_slots
+            slots <= control_slots + 16,
+            "second script must recycle the first loop's slots, got {slots} vs {control_slots}"
         );
         vm.eval_script("var retained=keeper.answer;").unwrap();
         assert_eq!(vm.global("retained"), Some(&op_js::JsValue::Number(42.0)));
@@ -1323,6 +1341,99 @@ mod tests {
         assert!(rendered.contains("not exact call site"));
         assert!(rendered.len() < 500);
         assert!(bounded_reference_name_candidates(source, "s;bad").is_empty());
+    }
+
+    #[test]
+    fn parser_and_dynamic_comments_preserve_identity_data_and_tree_order() {
+        let source = r#"<div id="host"><!--old-->visible</div><script>
+            var host=document.getElementById('host'), old=host.firstChild;
+            var c=document.createComment('new');
+            old.appendData('!');
+            host.appendChild(c);
+            c.nodeValue='changed';
+        </script><script>
+            var w=document.createTreeWalker(host,NodeFilter.SHOW_COMMENT);
+            var correct=w.nextNode()===old && w.nextNode()===c && w.nextNode()===null &&
+                old instanceof Comment && old.data==='old!' && c.data==='changed' &&
+                host.lastChild===c && host.children.length===0;
+        </script>"#;
+        let (document, report, runtime, diagnostics) = parse_and_execute(source, None, None, None);
+        assert_eq!(report.executed, 2, "{diagnostics:?}");
+        assert_eq!(report.failed, 0, "{diagnostics:?}");
+        assert_eq!(collect_text(&document, document.root(), 4096), "visible");
+        assert_eq!(
+            runtime.unwrap().global("correct"),
+            Some(&op_js::JsValue::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn inert_html_document_does_not_change_the_live_parser_document() {
+        let source = r#"<div id="shared">live</div><script>
+            var isolated=document.implementation.createHTMLDocument('isolated');
+            var script=isolated.createElement('script'), ran=false;
+            script.textContent='ran=true';
+            var img=isolated.createElement('img');
+            img.setAttribute('src','/never-scheduled.png');
+            img.id='shared';
+            isolated.body.append(script,img);
+        </script><script>
+            var separate=!ran && isolated.title==='isolated' &&
+                isolated.getElementById('shared')===img &&
+                document.getElementById('shared').textContent==='live' &&
+                document.querySelectorAll('img').length===0;
+        </script>"#;
+        let (document, report, runtime, diagnostics) = parse_and_execute(source, None, None, None);
+        assert_eq!(report.executed, 2, "{diagnostics:?}");
+        assert_eq!(report.failed, 0, "{diagnostics:?}");
+        assert_eq!(report.mutations, 0);
+        assert_eq!(collect_text(&document, document.root(), 4096), "live");
+        assert_eq!(
+            runtime.unwrap().global("separate"),
+            Some(&op_js::JsValue::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn document_fragments_transfer_only_children_across_parser_scripts() {
+        let source = r#"<div id="host"><i id="old">old</i></div>
+            <script>
+                var host=document.getElementById('host'), old=document.getElementById('old');
+                var f=document.createDocumentFragment(), a=document.createElement('span');
+                a.id='added';
+                a.appendChild(new Text('A'));
+                f.append(a,'B');
+                var pending=f.childNodes;
+            </script>
+            <script>
+                var detached=!document.getElementById('added') && pending.length===2 &&
+                    a.parentNode===f && !a.isConnected && host.firstChild===old;
+                host.insertBefore(f,old);
+                f.appendChild(old);
+            </script>
+            <script>
+                var moved=host.childNodes.length===2 && host.firstChild===a &&
+                    host.lastChild.data==='B' && a.parentNode===host && a.isConnected &&
+                    document.getElementById('added')===a && !document.getElementById('old') &&
+                    pending.length===1 && f.firstChild===old && !old.isConnected;
+                host.appendChild(f);
+            </script>"#;
+        let (document, report, runtime, diagnostics) = parse_and_execute(source, None, None, None);
+        assert_eq!(report.executed, 3, "{diagnostics:?}");
+        assert_eq!(report.failed, 0, "{diagnostics:?}");
+        let mut vm = runtime.expect("page retains DOM wrappers");
+        assert_eq!(
+            vm.eval_script(
+                "detached && moved && pending.length===0 && host.childNodes.length===3 &&
+                 host.lastChild===old && old.isConnected && old.parentNode===host"
+            )
+            .unwrap(),
+            op_js::JsValue::Boolean(true)
+        );
+        assert_eq!(
+            collect_text(&document, document.root(), 4096).trim(),
+            "ABold"
+        );
     }
 
     #[test]

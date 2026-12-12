@@ -118,7 +118,7 @@ fn bad_graphs_have_no_partial_effects_and_failed_evaluation_is_cached() {
         <p id="out">pending</p><script>var trace='';</script>
         <script type="module">import './side.js'; import {bad} from './other.js';</script>
         <script type="module" src="cycle.js"></script>
-        <script type="module">trace+='N'; import('unavailable');</script>
+        <script type="module">trace+='N'; import();</script>
         <script type="module">trace+='N'; import 'bare';</script>
         <script type="module" src="throws.js"></script>
         <script type="module" src="throws.js"></script>
@@ -191,4 +191,83 @@ fn unsupported_entry_modes_and_inert_templates_never_fall_back_to_classic_execut
         engine.active_script_diagnostics()
     );
     assert_eq!(text(&page).trim(), "isolated");
+}
+
+#[test]
+fn dynamic_import_resolves_live_namespaces_and_rejects_bare_requests() {
+    let fixture = Fixture::new(
+        "dynamic",
+        r#"<p id="out">pending</p><script>var trace='';</script>
+        <script type="module">
+        import * as data from './lib.js';
+        import {current} from './bridge.js';
+        trace+=data.n;
+        import('./lib.js').then(ns=>{ns.bump();trace+=ns===data;trace+=current;});
+        import('./new.js').then(ns=>{trace+=ns.label});
+        import('bare').catch(e=>{trace+=e.name});
+        trace+='S';
+        </script>
+        <script type="module">document.getElementById('out').textContent=trace</script>"#,
+        &[
+            ("lib.js", "export let n=1;export function bump(){n++}"),
+            ("bridge.js", "export {n as current} from './lib.js'"),
+            ("new.js", "export const label='D';"),
+        ],
+    );
+    let mut engine = Engine::new();
+    let shown = fixture.run(&mut engine);
+    assert_eq!(
+        shown.trim(),
+        "1Strue2DTypeError",
+        "{:?}",
+        engine.active_script_diagnostics()
+    );
+    assert_eq!(engine.active_script_report().unwrap().failed, 0);
+}
+
+#[test]
+fn self_namespace_and_terminal_await_do_not_run_the_entry_twice() {
+    let fixture = Fixture::new(
+        "self",
+        r#"<p id="out">pending</p><script>var n=0;</script>
+        <script type="module" src="entry.js"></script>
+        <script type="module" src="entry.js"></script>
+        <script type="module">document.getElementById('out').textContent=n</script>"#,
+        &[(
+            "entry.js",
+            "export const count=3; import * as self from './entry.js'; if(import.meta.url.includes('entry.js')) n+=self.count; await Promise.resolve(7);",
+        )],
+    );
+    let mut engine = Engine::new();
+    let shown = fixture.run(&mut engine);
+    assert_eq!(
+        shown.trim(),
+        "3",
+        "{:?}",
+        engine.active_script_diagnostics()
+    );
+    assert_eq!(engine.active_script_report().unwrap().failed, 0);
+}
+
+#[test]
+fn departures_example_repaints_on_keyboard_activation() {
+    let mut engine = Engine::new();
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/js/departures/index.html");
+    let page = engine.navigate(path.to_str().unwrap(), 840, 530).unwrap();
+    let initial = text(&page.display_list);
+    assert!(
+        initial.contains("Boarding now at pier 2 for North Ferry"),
+        "{initial}"
+    );
+    assert_eq!(engine.active_script_report().unwrap().failed, 0);
+    engine.focus_next(false, 840, 530).unwrap();
+    let next = engine.activate_focused(840, 530).unwrap().unwrap();
+    let updated = text(&next.display_list);
+    assert!(
+        updated.contains("Boarding now at pier 1 for Glassworks"),
+        "{updated}"
+    );
+    assert!(!updated.contains("North Ferry"));
+    assert_eq!(engine.active_script_report().unwrap().failed, 0);
 }

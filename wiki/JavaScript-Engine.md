@@ -1,5 +1,32 @@
 # JavaScript Engine
 
+## Try the departures board (12 December 2026)
+
+Open [Next departures](../examples/js/departures/index.html) with the native browser.
+
+    cargo run -p op_browser -- examples/js/departures/index.html
+
+The first line should show North Ferry at 07:50. Activate **Next service** with the mouse or focus it with Tab and press Enter. Glassworks at 08:05 should move to the first row and the boarding notice should change to pier 1. Reload to reset the board.
+
+The page imports a live namespace and requests the same URL again with `import()`. Both references must identify the same object. A class stores the next service in a private field. Rendering uses Map iteration, spread, destructuring, callbacks and string padding. The [integration test](../crates/op_engine/tests/modules.rs) checks keyboard activation and the resulting paint commands.
+
+### What the VM can run
+
+- Optional member access and calls, tagged templates, argument and array spread, computed keys, object methods, rest parameters, nested bindings and defaults. Classes support fields, private names, inheritance, method dispatch, accessors and static blocks.
+- Generator functions and methods save execution state at `yield`. Use `next`, `return` and `throw` on the iterator. Async generator requests queue behind pending values. Delegation can use another synchronous generator or a supported iterable. The [tests](../crates/op_js/tests/generators.rs) include collection between requests.
+- Map, Set, WeakMap, WeakSet, numeric typed arrays, ArrayBuffer, URL, URLSearchParams, more Date, Array, String, Number and Object methods, JSON callbacks, selected Reflect and Proxy operations. Date uses UTC for local time. Sticky regular expressions and a terminal positive character-class assertion are available. General lookaround and backreferences remain unsupported.
+- The parser accepts binary, octal and hexadecimal literals, digit separators and Unicode identifier escapes. BigInt arithmetic uses a signed 128-bit range and reports a limit error on overflow. Unicode identifier categories are approximate. String literals, indexing, character access, slices, concatenation and JSON serialization preserve isolated UTF-16 units. Some string operations, object keys and host boundaries still convert through UTF-8.
+- `Promise.all` and `Promise.race` accept supported iterators and custom constructors. The limit is 256 items. `allSettled` and `any` retain the array-like path. Async functions support additional branches and protected regions. Generators cannot suspend inside try, catch or finally.
+- Dynamic code stays inside OPBrowser's compiler and interpreter. Limits include 16 KiB of source, 512 tokens per part and eight nested evaluations. Strict-mode semantics and proxy invariants are partial. No external JS engine is loaded.
+
+### Module and document boundaries
+
+Namespace imports, named re-exports, `import.meta.url`, a self namespace and startup dynamic imports share the existing module map and fetch limits. The loader closes the dynamic request queue after the startup checkpoint. A terminal await expression can settle at that checkpoint. General top-level suspension, arbitrary cycles, import maps and async module tags remain open.
+
+The live DOM supports Window and Node prototypes, character data, comments, fragments, attribute selector operators, bounded TreeWalker traversal and MutationObserver delivery for supported script edits. Parser and unrelated host mutations do not produce observer records. `document.implementation.createHTMLDocument()` creates an isolated tree with its own owner identities. It cannot load resources or transfer nodes into the live tree. XML factories, general innerHTML parsing and cross-document adoption remain open.
+
+The buffer limit is 1 MiB per allocation and 8 MiB per VM. Collection sizes and iteration snapshots are bounded. Neither DataView nor resizable buffers are available. See the [measured limits and site results](../docs/REAL_WEB_BASELINE.md) before inferring support from a page that parses successfully.
+
 ## Static module scripts (12 December 2026)
 
 Open [Morning field log](../examples/js/modules/index.html) from the repository root.
@@ -12,7 +39,7 @@ The initial subset supports side-effect, default and named imports, named aliase
 
 Non-async entries run in document order with deferred scripts before DOMContentLoaded. HTTP modules must be same-origin, have a JavaScript MIME type and decode as UTF-8. Each redirect is checked before following it. Local examples resolve relative file imports. Classic scripts and modules share the request, time and size limits. A loaded module runs once per resolved URL on the page.
 
-This is an acyclic subset. Async module tags, import maps, namespace imports, dynamic imports, top-level await and full strict mode remain open. The [live report](../docs/REAL_WEB_BASELINE.md) distinguishes a script that was previously skipped from one that reached parsing and failed.
+The first version handled acyclic static imports. The departures example above covers the subsequent namespace and dynamic import work. The [live report](../docs/REAL_WEB_BASELINE.md) distinguishes a script that was previously skipped from one that reached parsing and failed.
 
 ## Frame callbacks and synthetic mouse input (12 December 2026)
 

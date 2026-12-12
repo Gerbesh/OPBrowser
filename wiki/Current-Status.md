@@ -1,6 +1,12 @@
 # Current Project Status
 
-## Article images and browser scripts (12 December 2026)
+## JavaScript and real-site retest (12 December 2026)
+
+Try the [interactive departures board](JavaScript-Engine.md). The engine now parses all five captured MDN modules. Four finished on the public page. The fifth hit the 50,000-instruction limit. YouTube ran 16 scripts without a recorded failure, skipped 27 and still showed placeholders. Pikabu displayed an article image. Habr displayed the article listing with seven script failures. Reddit returned HTTP 403 before parsing.
+
+The pinned Test262 selections reached 1,652 of 1,983 parser expectations, 91 of 91 small runtime cases and 178 of 179 attempted extended cases. The extended harness skipped another 110. These are sample counts. See the [comparison and remaining failures](../docs/REAL_WEB_BASELINE.md).
+
+## Earlier article and script baseline (12 December 2026)
 
 Pikabu showed the first post image on three of four loads. [Image priority and WebP](Image-Loading.md) help with fetching and decoding. [SVG sizing](CSS-Box-Model.md) keeps the image container open. The tall Habr capture showed an author avatar and article artwork. Some images and scripts still fail.
 

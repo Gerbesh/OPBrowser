@@ -32,7 +32,8 @@ enum Link {
 
 struct Unit {
     code: CompiledModule,
-    children: Vec<usize>,
+    children: Vec<Option<usize>>,
+    base: Option<String>,
     evaluation: Evaluation,
 }
 
@@ -101,9 +102,23 @@ impl ParserScriptRunner<'_> {
             if !self.prepare_runtime(document) {
                 return Ok(());
             }
-            let vm = self.runtime.as_mut().expect("prepared page runtime");
-            let result = modules.evaluate(id, vm, &mut self.report.executed);
+            let mut vm = self.runtime.take().expect("prepared page runtime");
+            vm.enable_module_requests(MAX_SCRIPTS);
+            let result = modules.evaluate(id, &mut vm, &mut self.report.executed);
             let _ = vm.drain_microtasks();
+            // The VM only queues requests. The navigation worker retains
+            // control of source policy, transfer limits and URL identity.
+            while let Some(request) = vm.take_module_request() {
+                let child = modules
+                    .external(self, request.base.as_deref(), &request.specifier, false)
+                    .and_then(|next| modules.evaluate(next, &mut vm, &mut self.report.executed));
+                if let Err(failure) = vm.complete_module_request(request, child.ok()) {
+                    self.record_error("module", &failure, "");
+                }
+                let _ = vm.drain_microtasks();
+            }
+            vm.close_module_requests();
+            self.runtime = Some(vm);
             self.apply_mutations(document);
             result.map(|_| ())
         });
@@ -196,14 +211,30 @@ impl ModuleMap {
         let code = compile_module(&source).map_err(|e| Failure::Syntax(e, source))?;
         let mut children = Vec::new();
         for (index, specifier) in code.specifiers().enumerate() {
+            if code.imports_only_namespace(index)
+                && let Some(base) = base
+                && ["./", "../", "/", "https://", "http://"]
+                    .iter()
+                    .any(|prefix| specifier.starts_with(prefix))
+                && resolve_script_source(base, specifier)
+                    .is_ok_and(|url| module_key(url) == module_key(base.to_owned()))
+                && matches!(
+                    self.urls.get(&module_key(base.to_owned())),
+                    Some(Link::Linking)
+                )
+            {
+                children.push(None);
+                continue;
+            }
             let child = self.external(runner, base, specifier, false)?;
             code.check_import(index, &self.units[child].code)
                 .map_err(|e| Failure::Syntax(e, String::new()))?;
-            children.push(child);
+            children.push(Some(child));
         }
         let index = self.units.len();
         self.units.push(Unit {
             code,
+            base: base.map(str::to_owned),
             children,
             evaluation: Evaluation::Pending,
         });
@@ -226,10 +257,18 @@ impl ModuleMap {
         self.units[index].evaluation = Evaluation::Failed;
         let mut children = Vec::new();
         for child in self.units[index].children.clone() {
-            children.push(self.evaluate(child, vm, executed)?);
+            children.push(
+                child
+                    .map(|child| self.evaluate(child, vm, executed))
+                    .transpose()?,
+            );
         }
         let id = vm
-            .evaluate_module(&self.units[index].code, &children)
+            .evaluate_linked_module(
+                &self.units[index].code,
+                &children,
+                self.units[index].base.clone(),
+            )
             .map_err(Failure::Runtime)?;
         self.units[index].evaluation = Evaluation::Done(id);
         *executed += 1;
