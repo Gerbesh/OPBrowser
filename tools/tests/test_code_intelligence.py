@@ -14,7 +14,8 @@ class CodeIntelligenceTests(unittest.TestCase):
         found = ci.crates()
         self.assertEqual(len(found), 12)
         graph = ci.graph_report(found)
-        self.assertIn("22 local dependency edges", graph)
+        self.assertIn("23 local dependency edges", graph)
+        self.assertIn("op_browser --> op_net", graph)
         self.assertEqual(graph, ci.graph_report(found))
 
     def test_curated_slices_have_verified_source_anchors(self):
@@ -22,6 +23,8 @@ class CodeIntelligenceTests(unittest.TestCase):
         for marker in ("S1", "S2", "S3", "S4", "S5", "S6"):
             self.assertIn("## " + marker, report)
         self.assertIn("crates/op_browser/src/bin/wpt_probe.rs", report)
+        self.assertIn("crates/op_platform_win/src/shell/scroll.rs", report)
+        self.assertIn("crates/op_engine/src/dropdown.rs", report)
 
     def test_rejects_stale_symbol_and_single_crate_slice(self):
         with TemporaryDirectory() as temporary:

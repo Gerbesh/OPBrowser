@@ -14,6 +14,12 @@ Public repository: https://github.com/Gerbesh/OPBrowser
 [Code Slicer](docs/GENERATED_CODE_SLICES.md) ·
 [Known WPT reference divergences](docs/KNOWN_TEST_DIVERGENCES.md).
 
+Run `target\release\op_browser.exe` on Windows for a local new tab. Enter a
+domain or search phrase, open tabs with Ctrl+T, switch with Ctrl+Tab and
+reopen with Ctrl+Shift+T. Ctrl+F finds text and Ctrl+D saves a bookmark.
+Search uses DuckDuckGo HTML on submission. See [navigation, shortcuts and
+local data](wiki/Navigation.md) and try the [interactive offline form](examples/forms/choices.html).
+
 On 12 December 2026 the native engine matched **2,000/2,000** pinned Test262
 parse expectations. The runtime samples passed **91/91** and **289/289**
 with zero skips. They measure three fixed selections. See the [method and
@@ -411,20 +417,19 @@ target\release\op_browser.exe "file:///C:/path/to/page.html"
 target\release\op_browser.exe "data:text/html,%3Ch1%3EHello%3C%2Fh1%3E"
 ```
 
-You can also start `target\release\op_browser.exe`, paste `https://example.com`
-into the address bar, and press Enter or Go. Ctrl+L selects the address, F5 reloads,
-Back/Forward traverse history, and the mouse wheel scrolls. Loads run on a worker
-thread; errors appear in the status line and preserve the previous page/history.
-Resizing the window rewraps the current page from retained DOM/image data without
-refetching it. See [page reflow](wiki/Page-Reflow.md) for behavior and verification.
-The start page is now styled with OPBrowser's supported CSS subset, so the release binary
-shows text styling, display behavior and block margin/padding/background/borders immediately.
+The address bar accepts domains, local paths and HTTP or HTTPS URLs. Press
+Ctrl+L to focus it and Enter to navigate. F5 reloads. Back and Forward
+traverse the active tab's history. Each worker runs independently.
+Failed loads preserve the previous page and history. Window resizing
+[reflows the retained page](wiki/Page-Reflow.md) without a new fetch.
+The previous CSS start page is available as [an example](examples/browser/engine-tour.html).
+
 `examples\css\index.html` is a focused CSS fixture that loads a real external `theme.css`,
 demonstrates source-order override and draws nested block boxes. Links remain blue/underlined with a hand cursor; clicking uses
 the same loading/history path. The navigation example demonstrates a relative local link.
 
-Initial network support requires Windows, an ASCII hostname (or an IPv4/bracketed
-IPv6 literal) and an explicit `http://` or `https://` scheme. Documents support
+The network loader uses Windows and accepts ASCII hostnames, IPv4 and bracketed
+IPv6 literals. Pass an explicit HTTP or HTTPS scheme on the command line. Documents support
 UTF-8, Windows-1251, Windows-1252 and UTF-16. Encoding selection checks BOM,
 transport charset and early HTML meta declarations; no declaration defaults to
 strict UTF-8. The full HTML named-reference table and numeric references decode

@@ -88,7 +88,12 @@ pub(crate) fn label_target(doc: &Document, target: NodeId) -> Option<NodeId> {
                 || (tag(doc, n) == "input" && kind(doc, n) != "hidden")
         })?
     };
-    (is_choice(doc, node) && !disabled(doc, node)).then_some(node)
+    ((is_choice(doc, node)
+        || doc
+            .element(node)
+            .is_some_and(op_dom::ElementData::is_dropdown))
+        && !disabled(doc, node))
+    .then_some(node)
 }
 
 pub(crate) fn is_choice(doc: &Document, node: NodeId) -> bool {

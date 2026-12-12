@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><title>OPBrowser</title><style>
+body { --op-accent:#b42318; --op-surface:#eef2ff; --op-edge:#4338ca; --op-gap:4px 8px; color: #20232a; font-size: 18px; }
+h1 { color: #6d28d9; font-size: 42px; }
+.status { color: #087a35; font-size: 21px; font-weight: bold; }
+.accent { color: #b42318; font-weight: bold; }
+.demo-block { display: block; color: #075985; font-size: 20px; }
+.box-demo { width: 70%; max-width: 620px; margin: 14px auto; padding: 3% 1.25em; box-sizing: border-box; background-color: #eef2ff; border-top: 2px solid #4338ca; border-right: 6px solid #7c3aed; border-bottom: 3px solid #4338ca; border-left: 6px solid #2563eb; color: #312e81; font-weight: bold; }
+.type-demo { width: 70%; margin: 12px auto; padding: 10px; text-align: center; line-height: 1.7; font-weight: 650; background-color: #f8fafc; border: 2px solid #0369a1; }
+.inline-css-demo { width: 70%; margin: 12px auto; padding: 10px; font-style: italic; text-decoration: underline line-through; white-space: pre-wrap; background-color: #fff7ed; border: 2px solid #ea580c; }
+.spacing-demo { width: 70%; margin: 12px auto; padding: 10px; text-transform: uppercase; letter-spacing: 3px; word-spacing: 8px; background-color: #f0fdf4; border: 2px solid #16a34a; }
+.inline-box-chip { padding: 3px 8px; background-color: #ede9fe; border: 2px solid #7c3aed; color: #4c1d95; font-weight: bold; }
+.functional-demo > span:is(.hot,.warm):not(.skip):nth-child(odd) { padding: 2px 6px; background: #eef2ff; border: 2px solid #4338ca; color: #b42318; }
+.functional-demo > span:where(#functional-third) { font-weight: bold; }
+.generated-demo::before { content: "[CSS before] "; padding: 2px 6px; background: #eef2ff; border: 1px solid #4338ca; color: #b42318; font-weight: bold; }
+.generated-demo::after { content: " ✓ after"; color: #087a35; font-weight: bold; }
+.var-demo { width:70%; margin:12px auto; padding:var(--op-gap); color:var(--op-accent); background:var(--op-surface); border:2px solid var(--op-edge); font-weight:bold; }
+.var-demo::before { --var-label:"[var() inherited] "; content:var(--var-label); color:var(--op-edge); }
+.counter-demo { width:70%; margin:12px auto; padding:8px; counter-reset:step; background:#f8fafc; border:2px solid #0f766e; box-sizing:border-box; }
+.counter-demo p { counter-increment:step; margin:4px 0; }
+.counter-demo p::before { content:attr(data-label) " " counter(step, decimal-leading-zero) ": "; color:#0f766e; font-weight:bold; }
+.counter-demo::after { content:"Generated total: " counter(step); color:#087a35; font-weight:bold; }
+.quote-demo { quotes:"«" "»" "‹" "›"; }
+.quote-demo q::before, .quote-demo q::after { color:#7c3aed; }
+.generated-block-demo::before { display:block; content:"CSS generated block"; width:60%; margin:8px auto; padding:6px; border:2px solid #0369a1; background:#eff6ff; text-align:center; box-sizing:border-box; }
+.generated-block-demo::after { display:block; content:""; width:100px; height:12px; margin:6px auto; background:#7c3aed; }
+.hidden-proof { display: none; }
+a { font-weight: bold; }
+</style></head><body>
+<h1>OPBrowser</h1>
+<p class="status">CSS теперь проходит через resource loading → cascade → computed style → layout → Win32.</p>
+<p>Поддерживаются встроенные стили, style="" и внешние link rel=stylesheet для local/file/HTTP(S).</p>
+<p><a href="https://example.com">Открыть Example Domain</a></p>
+<p>Работают <span class="accent">color, font-size, font-weight</span> и <span class="demo-block">display: block / inline / none.</span></p>
+<div class="box-demo">Box model: width/max-width + margin:auto + %/em padding + box-sizing + independent borders.</div>
+<p>Selectors: attributes, + / ~ siblings, structural pseudos and :is()/:where()/:not()/:nth-child() now match in the author cascade.</p>
+<p style="color:rgb(180 35 24); background-color:hsl(245 100% 97%); border:2px solid rgb(67 56 202); padding:8px">Colors: legacy/modern rgb()/rgba() and hsl()/hsla() now feed text, background and borders.</p>
+<div class="type-demo">Typography: text-align:center, inherited line-height:1.7 and numeric font-weight:650 now affect real line geometry.<br>Second centered line proves line-height reaches layout.</div>
+<div class="inline-css-demo">font-style:italic + underline + line-through
+white-space:pre-wrap preserves this newline and  double spaces.</div>
+<div class="spacing-demo">text-transform uppercase + letter-spacing + word-spacing now change layout and native paint.</div>
+<p>Inline fragments: normal text <span class="inline-box-chip">padded <b>bold</b> span with background + border that can wrap across lines</span> and normal text again.</p>
+<p class="functional-demo"><span class="hot">:is + odd</span> <span class="hot skip">:not blocks this</span> <span id="functional-third" class="warm">third + :where bold</span></p>
+<p class="generated-demo">Real DOM text between generated pseudo-elements.</p>
+<div class="var-demo">Custom properties feed color, background, padding, border and generated content; missing values can use var() fallbacks.</div>
+<div class="counter-demo"><p data-label="Stage">Generated attr() + counter() content</p><p data-label="Stage">The counter increments in document order</p></div>
+<p class="quote-demo"><q>Inherited CSS quotes with <q>a nested quotation</q> now reach native paint.</q></p>
+<div class="generated-block-demo">Generated blocks now use real dimensions, margins, padding, backgrounds and borders.</div>
+<p class="hidden-proof">Если вы видите эту строку, display:none сломан.</p>
+<p>Введите https://example.com в адресной строке и нажмите Enter или Go.</p>
+<p>Ctrl+L — выделить адрес. F5 — обновить. Back / Forward — история.</p>
+<p>Колесо мыши — прокрутка страницы.</p>
+<p>Работают HTTP, HTTPS, локальные HTML-файлы, data:text/html и PNG/JPEG/GIF/BMP.</p>
+<p>Собственный движок: HTML → DOM → CSS resources/cascade → layout → display list → Win32.</p>
+</body></html>

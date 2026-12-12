@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Native window and single-choice lists
+
+- `op_browser` now depends directly on `op_net` for validated bookmarks and background link resolution. `address` handles user submissions. `bookmarks::Bookmarks` owns the explicit on-disk list. `tabs::Browser` owns the active tab index, closed destinations and the result receiver. Each `Tab` has a command sender and an independent `Engine` worker. `smoke::Smoke` drives native diagnostics.
+- `op_platform_win::shell` owns the UI-thread `ShellView`, `ShellAction`, native controls and wake-ups. `draw` paints the window frame and local home surface, `find` matches painted text and `scroll` handles the document scrollbar. The existing Windows bindings enable control and shell APIs. No new runtime library is required.
+- `op_engine::dropdown` keeps a pending selection in the prepared document. It exposes `SelectMenu` and `SelectOption` as owned values. Only the browser connects these to the native menu. DOM option state supplies the label to layout, values to submission and selected state to CSS. The JS runtime exposes live selection reads and events.
+
 ## 12 December 2026 - Choice controls and used geometry
 
 - `op_dom::ElementData::is_checked` supplies live control state to CSS selectors, serialization and the layout raster. The engine's `submission::choices` handles label activation, focus and group traversal. `runtime::choices` connects DOM properties, cancelable click and invalid events. `submission::validation` handles missing values before submit and paints the message.

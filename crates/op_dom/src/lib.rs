@@ -39,7 +39,8 @@ pub struct ElementData {
     pub tag_name: String,
     pub namespace_uri: Option<String>,
     pub attributes: Vec<Attribute>,
-    /// A dirty input's live checkedness is independent of its checked attribute.
+    /// Live checkedness of an input or selectedness of an option after
+    /// interaction. The corresponding HTML default attribute stays intact.
     pub checked_override: Option<bool>,
 }
 
@@ -47,6 +48,19 @@ impl ElementData {
     pub fn is_checked(&self) -> bool {
         self.checked_override
             .unwrap_or_else(|| self.attributes.iter().any(|a| a.name == "checked"))
+    }
+
+    pub fn is_selected(&self) -> bool {
+        self.checked_override
+            .unwrap_or_else(|| self.attributes.iter().any(|a| a.name == "selected"))
+    }
+
+    pub fn is_dropdown(&self) -> bool {
+        self.tag_name == "select"
+            && !self.attributes.iter().any(|a| {
+                a.name == "multiple"
+                    || (a.name == "size" && a.value.trim().parse::<usize>().is_ok_and(|n| n > 1))
+            })
     }
 
     pub fn is_checkable(&self) -> bool {
@@ -387,6 +401,59 @@ impl Document {
             NodeKind::Element(element) => Some(element),
             _ => None,
         }
+    }
+
+    /// Flatten options in tree order, retaining the disabled optgroup state.
+    pub fn dropdown_options(&self, id: NodeId) -> Vec<(NodeId, bool)> {
+        let mut options = Vec::new();
+        let mut stack = vec![(id, false)];
+        while let Some((parent, disabled)) = stack.pop() {
+            if let Some(el) = self.element(parent) {
+                // A disabled select still displays its normal default option.
+                let disabled = disabled
+                    || (parent != id && el.attributes.iter().any(|a| a.name == "disabled"));
+                if el.tag_name == "option" {
+                    options.push((parent, disabled));
+                } else if parent == id || el.tag_name == "optgroup" {
+                    stack.extend(self.children(parent).iter().rev().map(|&n| (n, disabled)));
+                }
+            }
+        }
+        options
+    }
+
+    pub fn dropdown_index(&self, options: &[(NodeId, bool)]) -> Option<usize> {
+        options
+            .iter()
+            .rposition(|&(id, _)| self.element(id).is_some_and(ElementData::is_selected))
+            .or_else(|| options.iter().position(|&(_, disabled)| !disabled))
+    }
+
+    pub fn option_label(&self, id: NodeId) -> String {
+        if let Some(label) = self.element(id).and_then(|el| {
+            el.attributes
+                .iter()
+                .find(|a| a.name == "label" && !a.value.is_empty())
+        }) {
+            return label.value.chars().take(1024).collect();
+        }
+        let mut stack = vec![id];
+        let mut text = String::new();
+        while let Some(n) = stack.pop() {
+            if let Some(Node {
+                kind: NodeKind::Text(value),
+                ..
+            }) = self.node(n)
+            {
+                text.extend(value.chars().take(1024));
+                if text.len() >= 4096 {
+                    break;
+                }
+            } else {
+                stack.extend(self.children(n).iter().rev().copied());
+            }
+        }
+        text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {

@@ -13000,6 +13000,11 @@ impl JsRuntime {
                                 return Ok(JsValue::Null);
                             }
                         }
+                        if matches!(key, "value" | "selected" | "selectedIndex" | "length")
+                            && let Some(value) = self.select_property(node, key)
+                        {
+                            return Ok(value);
+                        }
                         if key == "checked"
                             && self.dom_tags.get(&node).is_some_and(|s| s == "input")
                         {

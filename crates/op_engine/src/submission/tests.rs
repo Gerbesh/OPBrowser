@@ -472,6 +472,8 @@ fn choices_example_works_offline_by_label_and_keyboard() {
     press(&mut engine, "Tab").unwrap();
     press(&mut engine, " ").unwrap();
     press(&mut engine, "Tab").unwrap();
+    press(&mut engine, "ArrowDown").unwrap();
+    press(&mut engine, "Tab").unwrap();
     let result = enter(&mut engine).unwrap().unwrap();
     let painted = result
         .display_list
@@ -484,8 +486,115 @@ fn choices_example_works_offline_by_label_and_keyboard() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        painted.contains("17:45") && painted.contains("наушники"),
+        painted.contains("17:45") && painted.contains("маяка") && painted.contains("наушники"),
         "{painted}"
     );
     assert!(engine.navigation().entries().is_empty());
+}
+
+#[test]
+fn dropdown_collapses_menus_and_updates_value_events_and_submission() {
+    use op_paint::{DisplayList, PaintCommand};
+    let mut engine = Engine::new();
+    let display = engine.set_html_page(
+        r#"<form id=f>
+        <select id=s required name=region><option selected value="">Region
+        <optgroup disabled><option>Blocked</optgroup>
+        <option value=nl label="Amsterdam">Invisible<option value=fr>Paris</select>
+        <input id=log><button id=b>Go</button></form>
+        <script>
+        var f=document.getElementById('f'),log=document.getElementById('log');
+        f.addEventListener('input',function(e){log.value+=e.target.value;});
+        f.addEventListener('change',function(e){log.value+=e.target.selectedIndex;});
+        </script>"#,
+        640,
+        400,
+    );
+    let has = |list: &DisplayList, expected: &str| {
+        list.commands
+            .iter()
+            .any(|op| matches!(op,PaintCommand::Text{text,..} if text==expected))
+    };
+    assert!(has(&display, "Region") && has(&display, "▾"));
+    assert!(!has(&display, "Blocked") && !has(&display, "Paris"));
+    click(&mut engine, "b").unwrap();
+    assert!(
+        engine
+            .active_document
+            .as_ref()
+            .unwrap()
+            .invalid_field
+            .is_some()
+    );
+    let p = press(&mut engine, "ArrowDown").unwrap();
+    assert!(has(&p.display_list, "Amsterdam"));
+    assert_eq!(read(&engine, "log"), "nl2");
+    click(&mut engine, "s");
+    let menu = engine.take_select_menu().unwrap();
+    assert_eq!(menu.selected, Some(2));
+    assert!(menu.options[1].disabled);
+    assert_eq!(menu.options[2].label, "Amsterdam");
+    assert!(engine.take_select_menu().is_none());
+    assert!(engine.choose_option(1, 640, 400).is_none());
+    click(&mut engine, "s");
+    engine.take_select_menu().unwrap();
+    let p = engine.choose_option(3, 640, 400).unwrap();
+    assert!(has(&p.display_list, "Paris"));
+    press(&mut engine, "ArrowDown");
+    assert_eq!(read(&engine, "log"), "nl2fr3");
+    let doc = &engine.active_document.as_ref().unwrap().document;
+    let a = activation(doc, find(doc, "b"), false).unwrap();
+    assert_eq!(
+        a.serialize(doc, "http://127.0.0.1/page")
+            .unwrap()
+            .unwrap()
+            .url,
+        "http://127.0.0.1/page?region=fr"
+    );
+}
+
+#[test]
+fn dropdown_keeps_page_compact_and_navigation_discards_pending_menu() {
+    let mut engine = Engine::new();
+    let html = format!(
+        "<select style='display:block;width:125px' id=s><option>All Regions</option>{}</select><button id=b>First result</button>",
+        "<option>Country</option>".repeat(120)
+    );
+    engine.set_html_page(&html, 360, 400);
+    assert!(point(&engine, "b").1 < 90);
+    click(&mut engine, "s");
+    assert_eq!(engine.take_select_menu().unwrap().options.len(), 121);
+    engine.set_html_page(&html, 360, 400);
+    assert!(engine.choose_option(3, 360, 400).is_none());
+    assert!(engine.take_select_menu().is_none());
+}
+
+#[test]
+fn dropdown_disabled_controls_keep_labels_and_prevented_events_do_not_change_selection() {
+    let mut engine = Engine::new();
+    let list = engine.set_html_page(
+        r#"<select disabled id=d><option>Disabled</select>
+        <select id=s><option>One<option>Two</select>
+        <script>
+        var s=document.getElementById('s');
+        s.addEventListener('click',function(e){e.preventDefault();});
+        s.addEventListener('keydown',function(e){if(e.key==='ArrowDown')e.preventDefault();});
+        </script>"#,
+        640,
+        400,
+    );
+    assert!(
+        list.commands
+            .iter()
+            .any(|op| matches!(op,op_paint::PaintCommand::Text{text,..} if text=="Disabled"))
+    );
+    click(&mut engine, "d");
+    assert!(engine.take_select_menu().is_none());
+    click(&mut engine, "s");
+    assert!(engine.take_select_menu().is_none());
+    press(&mut engine, "ArrowDown");
+    press(&mut engine, " ");
+    let menu = engine.take_select_menu().unwrap();
+    assert_eq!(menu.selected, Some(0));
+    assert_eq!(menu.options[0].label, "One");
 }

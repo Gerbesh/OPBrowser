@@ -3,7 +3,7 @@
 > Generated from Cargo manifests using `python tools/code_intelligence.py --write`.
 > Edges represent local crate dependencies, not Rust function calls.
 
-**12 crates; 22 local dependency edges.**
+**12 crates; 23 local dependency edges.**
 
 ```mermaid
 graph LR
@@ -21,6 +21,7 @@ graph LR
     op_platform_win["op_platform_win"]
     op_browser --> op_engine
     op_browser --> op_html
+    op_browser --> op_net
     op_browser --> op_paint
     op_browser --> op_platform_win
     op_css --> op_dom

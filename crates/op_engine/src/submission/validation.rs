@@ -23,7 +23,10 @@ fn select_missing(doc: &Document, id: NodeId) -> bool {
         {
             default = Some(option);
         }
-        if attr(doc, option, "selected").is_some() {
+        if doc
+            .element(option)
+            .is_some_and(op_dom::ElementData::is_selected)
+        {
             selected = Some(option);
         }
     }

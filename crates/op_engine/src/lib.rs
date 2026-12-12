@@ -34,7 +34,9 @@ mod details;
 mod forms;
 mod images;
 use submission::choices;
+mod dropdown;
 mod scripts;
+pub use dropdown::{SelectMenu, SelectOption};
 mod styles;
 mod submission;
 pub use scripts::ScriptReport;
@@ -293,6 +295,7 @@ struct PreparedDocument {
     interaction: StyleInteractionState,
     editor: Option<forms::TextEditor>,
     invalid_field: Option<op_dom::NodeId>,
+    select_menu: Option<dropdown::PendingSelect>,
     /// Per-textarea visual row offsets survive blur and ordinary repaints.
     textarea_scroll_starts: std::collections::HashMap<usize, usize>,
     text_drag: Option<TextDrag>,
@@ -1875,6 +1878,7 @@ impl Engine {
         let mut prepared = PreparedDocument {
             response_timing: None,
             invalid_field: None,
+            select_menu: None,
             address: String::new(),
             mime_type: "text/html".into(),
             document,
@@ -2263,6 +2267,16 @@ impl Engine {
                 return Ok(Some(page.render(width, height)));
             }
         }
+        if input.down
+            && !canceled
+            && !input.ctrl
+            && let Some(page) = self.active_document.as_mut()
+            && let Some(target) = page.interaction.focused
+            && dropdown::key(page, target, input.key)
+        {
+            self.suppress_text_input = true;
+            return Ok(Some(page.render(width, height)));
+        }
         if input.down && !canceled {
             let edit = if input.ctrl {
                 match (input.code, input.shift) {
@@ -2582,6 +2596,7 @@ impl Engine {
         let Some(prepared) = self.active_document.as_mut() else {
             return Ok(None);
         };
+        prepared.select_menu = None;
         let had_error = prepared.invalid_field.take().is_some();
         let was_pressed = prepared.interaction.active.take().is_some() || had_error;
         if was_pressed {
@@ -2746,10 +2761,17 @@ impl Engine {
             };
         self.last_click_default_prevented = canceled;
         prepared.finish_gc_checkpoint(checkpoint);
+        if !canceled && dropdown::open(prepared, target) {
+            prepared.scripts.mutations += changes + focus_mutations;
+            prepared.refresh_styles();
+            return Ok(Some(prepared.render(width, height)));
+        }
         if !canceled && let Some(choice) = choices::label_target(&prepared.document, target) {
             prepared.scripts.mutations += changes + focus_mutations;
             choices::focus(prepared, choice, false);
-            self.last_click_default_prevented = choices::activate(prepared, choice);
+            if !dropdown::open(prepared, choice) {
+                self.last_click_default_prevented = choices::activate(prepared, choice);
+            }
             return Ok(Some(prepared.render(width, height)));
         }
         if !handled
@@ -3295,6 +3317,7 @@ impl Engine {
         PreparedDocument {
             response_timing: loaded.http_timing,
             invalid_field: None,
+            select_menu: None,
             address: loaded.address,
             mime_type: loaded.mime_type,
             document,

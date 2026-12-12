@@ -16,7 +16,8 @@ h2 { font-size: 19px; margin: 0 0 8px }
 p { margin: 0 0 12px }
 .option { padding: 8px 10px; background: #f0f7fb; margin: 4px 0 }
 label { cursor: pointer; margin-left: 5px }
-input { vertical-align: middle }
+input, select { vertical-align: middle }
+select { font-size: 16px; width: 168px; background: #f0f7fb; border: 1px solid #9dbebb }
 input:checked + label { color: #055a94; font-weight: bold }
 .extra { padding-top: 12px; margin-top: 14px; border-top: 1px solid #d3e2e8 }
 button { margin: 5px 0 12px; padding: 10px 19px; background: #065e7e; color: white; border: 0; font-weight: bold; cursor: pointer }
@@ -42,6 +43,12 @@ output { display: block; color: #006553; font-weight: bold; margin-bottom: 12px 
 <p class="option"><input id="pm" type="radio" name="time" value="18:00"><label for="pm">18:00 · Вечерние огни</label></p>
 <p class="extra"><input id="guide" type="checkbox" name="guide"><label for="guide">Добавить аудиогид</label></p>
 <p><input id="check" type="checkbox" name="confirmed" required><label for="check">Буду на пристани за 15 минут</label></p>
+<p><label for="pier">Место встречи </label>
+<select id="pier" name="pier">
+<option value="у пристани">Пристань</option>
+<option value="у маяка">Маяк</option>
+<option value="у моста">Мост</option>
+</select></p>
 <button type="submit" id="plan">Составить план</button>
 <output id="result">Выберите время и подтвердите приход.</output>
 <p class="hint">Tab переключает поля, стрелки меняют время, пробел ставит галочку. Это локальный пример без бронирования и передачи данных.</p>
@@ -52,13 +59,14 @@ var trip = document.getElementById('trip');
 var result = document.getElementById('result');
 var morning = document.getElementById('am');
 var guide = document.getElementById('guide');
+var pier = document.getElementById('pier');
 trip.addEventListener('change', function() {
   result.textContent = 'Нажмите «Составить план», когда будете готовы.';
 });
 trip.addEventListener('submit', function(event) {
   event.preventDefault();
   var arrival = morning.checked ? '09:45' : '17:45';
-  result.textContent = 'Встречаемся в ' + arrival + ' у пристани.' + (guide.checked ? ' Возьмите наушники.' : '');
+  result.textContent = 'Встречаемся в ' + arrival + ' ' + pier.value + '.' + (guide.checked ? ' Возьмите наушники.' : '');
 });
 </script>
 </body>

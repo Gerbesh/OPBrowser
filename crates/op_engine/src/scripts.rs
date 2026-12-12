@@ -204,7 +204,7 @@ fn sync_dom_tree(document: &Document, runtime: &mut JsRuntime) {
         }
         if let Some(element) = document.element(node) {
             runtime.sync_dom_tag(node.index(), element.tag_name.clone());
-            if element.tag_name == "input" {
+            if matches!(element.tag_name.as_str(), "input" | "option") {
                 runtime.sync_dom_checkedness(node.index(), element.checked_override);
             }
             runtime.sync_dom_namespace(node.index(), element.namespace_uri.clone());

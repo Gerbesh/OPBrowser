@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Native tabbed browsing
+
+- The Windows executable opens a local [new tab](../wiki/Navigation.md) with a combined address and search field. The window supports independent tab workers and history, restoring a recent destination, shortcuts, local bookmarks, in-page find and a draggable document scrollbar. The original [engine tour](../examples/browser/engine-tour.html) remains available.
+- Single-choice dropdowns now paint one label, accept mouse and keyboard input, expose live JS reads and participate in validation and form submission. CSS sizing uses the resolved content box for a positioned control. The [real-web retest](REAL_WEB_BASELINE.md) includes the DuckDuckGo results page that exposed the expanded option list.
+- Next work includes interrupting outstanding loads, limiting resources retained by background documents, matching across text runs, listboxes and programmatic selection. The outstanding JavaScript and layout gaps still affect public sites.
+
 ## 12 December 2026 - Form controls and CSS reference coverage
 
 - The [boat trip example](../examples/forms/choices.html) exercises radio groups, checkboxes, label clicks, keyboard selection and missing required values. Next steps include the other validity states, reset, indeterminate controls and broader form styling.

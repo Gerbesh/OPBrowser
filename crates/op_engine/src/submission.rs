@@ -241,7 +241,10 @@ fn select(doc: &Document, id: NodeId, data: &mut String, name: &str) -> Result<(
         if first.is_none() && enabled(option) {
             first = Some(option);
         }
-        if attr(doc, option, "selected").is_some() {
+        if doc
+            .element(option)
+            .is_some_and(op_dom::ElementData::is_selected)
+        {
             if multiple && enabled(option) {
                 push(option)?;
             }

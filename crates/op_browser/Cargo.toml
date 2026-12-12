@@ -5,6 +5,7 @@ edition = "2024"
 default-run = "op_browser"
 
 [dependencies]
+op_net = { path = "../op_net" }
 op_engine = { path = "../op_engine" }
 op_html = { path = "../op_html" }
 op_paint = { path = "../op_paint" }

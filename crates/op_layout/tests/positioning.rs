@@ -173,3 +173,28 @@ fn relative_block_hit_area_translates_once_with_the_border_box() {
             .any(|hit| hit.width == 35 && hit.height == 23 && hit.x == b.x && hit.y == b.y)
     );
 }
+
+#[test]
+fn absolute_dropdown_uses_its_resolved_content_box_once() {
+    let dropdown = |size: &str| {
+        let html = format!(
+            r#"<style>body{{margin:0}}div{{position:relative;width:210px;height:80px}}
+        select{{position:absolute;box-sizing:border-box;left:5px;top:5px;{size}}}</style>
+        <div><select><option>Paris</option></select></div>"#
+        );
+        let page = layout(&html, 0, 0);
+        let item = |s: &str| {
+            let text = page.text_boxes.iter().find(|t| t.text == s).unwrap();
+            (text.x, text.y, text.width, text.height)
+        };
+        (item("Paris"), item("▾"))
+    };
+    let expected = dropdown("width:200px;height:70px");
+    assert_eq!(dropdown("right:5px;bottom:5px"), expected);
+    assert_eq!(
+        dropdown("width:calc(100% - 10px);height:calc(100% - 10px)"),
+        expected
+    );
+    let (_, (x, y, w, _)) = expected;
+    assert!(x + w >= 199 && y > 20, "{expected:?}");
+}

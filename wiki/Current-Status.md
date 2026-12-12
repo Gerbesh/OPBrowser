@@ -1,5 +1,9 @@
 # Current Project Status
 
+## Tabbed browser and forms on 12 December 2026
+
+[Navigation and shortcuts](Navigation.md) covers the local start page, search, separate tab histories, reopening, bookmarks, in-page find and document scrolling. The [offline example](../examples/forms/choices.html) combines required controls and a live dropdown. The static and positioning suites reached 197/200 and 56/100 exact. The [public site report](../docs/REAL_WEB_BASELINE.md) tracks ongoing script failures, YouTube placeholders and the Reddit response.
+
 ## Forms and HTTP/3 on 12 December 2026
 
 [Named disclosures and forms](Navigation.md) work in the loopback PHP demo. The [protocol probe](Document-Source-Loading.md) observed HTTP/3 on Cloudflare, Google, YouTube and MDN and HTTP/2 on Habr and Pikabu. The [public site report](../docs/REAL_WEB_BASELINE.md) records incomplete rendering, script failures and a 403 from Reddit. Two HTML builds matched the same 194/200 static and 39/100 positioning references.

@@ -2369,6 +2369,7 @@ impl<'a> Context<'a, '_> {
         element: &op_dom::ElementData,
         style: Style,
         containing_width: i32,
+        inside_control_block: bool,
     ) -> InlineAtomic {
         let columns = attribute(element, "size")
             .and_then(|value| value.parse::<usize>().ok())
@@ -2382,7 +2383,27 @@ impl<'a> Context<'a, '_> {
             .width
             .max(1);
         let choice = element.is_checkable();
-        let intrinsic = if choice {
+        let dropdown = element.is_dropdown().then(|| {
+            let options = self.document.dropdown_options(id);
+            let label = self
+                .document
+                .dropdown_index(&options)
+                .map(|index| self.document.option_label(options[index].0))
+                .unwrap_or_default();
+            let columns = options
+                .iter()
+                .take(256)
+                .map(|&(n, _)| self.document.option_label(n).chars().count())
+                .max()
+                .unwrap_or(0)
+                .clamp(6, 40);
+            (label, columns)
+        });
+        let intrinsic = if let Some((_, columns)) = &dropdown {
+            cell.saturating_mul(*columns as i32)
+                .saturating_add(28)
+                .min(containing_width)
+        } else if choice {
             18
         } else {
             cell.saturating_mul(columns as i32).saturating_add(4)
@@ -2406,7 +2427,15 @@ impl<'a> Context<'a, '_> {
         if let Some(max) = style.max_width {
             width = width.min(to_width(max));
         }
-        let width = width.clamp(1, 4096);
+        // The block path has already resolved insets, percentages and box sizing.
+        // Its label lives inside that content box. Applying width again here
+        // would resolve percentages against the control itself.
+        let width = if inside_control_block {
+            containing_width
+        } else {
+            width
+        }
+        .clamp(1, 4096);
         // A percentage height without a definite containing block is auto.
         let to_height =
             |value| size_to_content_height(value, style.box_sizing, None, vertical_extras);
@@ -2421,13 +2450,23 @@ impl<'a> Context<'a, '_> {
         if let Some(max) = style.max_height.and_then(to_height) {
             height = height.min(max);
         }
+        if inside_control_block {
+            height = self
+                .flow_height_stack
+                .last()
+                .copied()
+                .flatten()
+                .unwrap_or(height);
+        }
         let height = height.clamp(1, 4096);
         if choice {
             return choices::atomic(id, element, width, height, style.inline.visible);
         }
         let value = attribute(element, "value").unwrap_or("");
         let kind = attribute(element, "type").unwrap_or("text");
-        let source = if kind == "password" && !value.is_empty() {
+        let source = if let Some((label, _)) = &dropdown {
+            label.clone()
+        } else if kind == "password" && !value.is_empty() {
             "•".repeat(value.chars().count().min(4096))
         } else if value.is_empty() {
             attribute(element, "placeholder")
@@ -2446,7 +2485,12 @@ impl<'a> Context<'a, '_> {
             .unwrap_or(0)
             .min(chars.len());
         let chars = &chars[scroll_start..];
-        let available = width.saturating_sub(4).max(0);
+        let arrow = if dropdown.is_some() {
+            font.min(width).min(height)
+        } else {
+            0
+        };
+        let available = width.saturating_sub(4 + arrow).max(0);
         let measure = |text: &str, measurer: &mut dyn TextMeasurer| {
             measurer
                 .measure(text, font, style.inline.weight, style.inline.font_style)
@@ -2465,7 +2509,7 @@ impl<'a> Context<'a, '_> {
         }
         let shown = chars[..low].iter().collect::<String>();
         let measured = measure(&shown, self.measurer).min(available);
-        let text_boxes = if shown.is_empty() {
+        let mut text_boxes = if shown.is_empty() {
             Vec::new()
         } else {
             vec![TextBox {
@@ -2485,11 +2529,30 @@ impl<'a> Context<'a, '_> {
                 links: Vec::new(),
             }]
         };
-        let order = if text_boxes.is_empty() {
-            Vec::new()
-        } else {
-            vec![LayoutItem::Text(0)]
-        };
+        if arrow > 0 {
+            let y = (height - font).max(0) / 2;
+            if let Some(label) = text_boxes.first_mut() {
+                label.x = 2;
+                label.y = y;
+            }
+            text_boxes.push(TextBox {
+                x: width - arrow,
+                y: (height - arrow) / 2,
+                width: arrow,
+                height: arrow,
+                text: "▾".into(),
+                font_size: arrow,
+                weight: style.inline.weight,
+                style: style.inline.font_style,
+                decoration: style.inline.decoration,
+                letter_spacing: 0,
+                word_spacing: 0,
+                color: style.inline.color,
+                visible: style.inline.visible,
+                links: Vec::new(),
+            });
+        }
+        let order = (0..text_boxes.len()).map(LayoutItem::Text).collect();
         InlineAtomic {
             hit_node: Some(id),
             hit_regions: Vec::new(),
@@ -5897,6 +5960,7 @@ impl<'a> Context<'a, '_> {
                     // control types still follow the existing non-render path.
                     let painted_form_control = match tag {
                         "textarea" => true,
+                        "select" => element.is_dropdown(),
                         "input" => {
                             element.is_checkable()
                                 || matches!(
@@ -5980,6 +6044,15 @@ impl<'a> Context<'a, '_> {
         items: &mut Vec<Item<'a>>,
     ) {
         let (containing_x, containing_width) = containing;
+        if let Some(element) = self.document.element(parent).filter(|el| el.is_dropdown()) {
+            let atomic = self.text_input_atomic(parent, element, inherited, containing_width, true);
+            items.push(Item::Atomic(
+                atomic,
+                inherited.inline,
+                inherited.vertical_align,
+            ));
+            return;
+        }
         // Raw text directly under a select is not a rendered option label.
         // The control's visible value comes from option elements, not text nodes.
         let select_parent = self
@@ -6279,6 +6352,12 @@ impl<'a> Context<'a, '_> {
 
                 // Native single-line controls are atomic so CSS width/height
                 // and size hints no longer depend on text or synthetic spaces.
+                if element.is_dropdown() && !is_block_level_display(display) {
+                    let atomic =
+                        self.text_input_atomic(id, element, current, containing_width, false);
+                    items.push(Item::Atomic(atomic, current.inline, current.vertical_align));
+                    return;
+                }
                 if tag == "input" {
                     let kind = attribute(element, "type").unwrap_or("text");
                     if !element.is_checkable()
@@ -6289,7 +6368,8 @@ impl<'a> Context<'a, '_> {
                     {
                         return;
                     }
-                    let atomic = self.text_input_atomic(id, element, current, containing_width);
+                    let atomic =
+                        self.text_input_atomic(id, element, current, containing_width, false);
                     items.push(Item::Atomic(atomic, current.inline, current.vertical_align));
                     return;
                 }

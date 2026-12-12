@@ -1,5 +1,29 @@
 # Navigation
 
+## Browse on Windows
+
+Run `target\release\op_browser.exe` without arguments. The local new tab shows six shortcuts. Enter a domain such as `example.org` or type a phrase in either field. For an ambiguous search, prefix the phrase with `?`. The address bar adds HTTPS for ordinary domains and HTTP for loopback hosts. Explicit URLs, file paths and the command line still work. The native start page makes no background requests. Confirming a search sends the UTF-8 query to DuckDuckGo's HTML service.
+
+| Action | Controls |
+| --- | --- |
+| Focus the address | Ctrl+L, Ctrl+K, Alt+D or F6 |
+| New, close, reopen | Ctrl+T, Ctrl+W or Ctrl+F4, Ctrl+Shift+T |
+| Switch | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1 through Ctrl+8, Ctrl+9 for last, or the window menu |
+| Open a link in the background | Ctrl+click or middle-click |
+| Back, forward, reload | Alt+Left, Alt+Right, F5 or Ctrl+R |
+| Return home | Alt+Home or the house button |
+| Add or remove a bookmark | Ctrl+D or the star |
+| Find in page | Ctrl+F, Enter or F3 for next, Shift for previous, Escape to close |
+| Scroll the document | Wheel, right-hand thumb, arrows, Page Up, Page Down, Space, Home and End |
+
+Up to 16 tabs keep their own history, page, scroll offset and address draft. Closing the last tab exits. Reopening uses up to ten recent destinations from this session and loads each afresh. It excludes data documents and never replays a saved form body. Find works within individual painted text runs, up to 5,000 matches. A phrase split across multiple runs can be missed.
+
+The menu shows saved HTTP and HTTPS links. Only explicit bookmarks are persisted, in `%LOCALAPPDATA%\OPBrowser\bookmarks.txt`. A bookmark includes the entire URL, including any query string. The six most recent can appear as shortcuts. The limit is 128 entries. Restart to pick up changes made by another window. There is no session restore on startup.
+
+Open [the local form](../examples/forms/choices.html) to try a meeting point. Click the dropdown or use Tab followed by arrows, Home or End. Space or Enter requests the native menu. It shows at most 1,024 options. Live selection affects form submission and JavaScript reads of value and selectedIndex. Multiple selection, listboxes and programmatic selection setters remain incomplete.
+
+For the original CSS demonstration, open [the engine tour](../examples/browser/engine-tour.html). The offline `--shell-smoke-test` exercises two real workers, history, closing a tab and draft preservation.
+
 ## Checkboxes, radio groups and required fields
 
 Open [Boat trip](../examples/forms/choices.html) in the native browser. Click the evening label, choose the audio guide and try submitting without confirming. The first missing field receives a message. Confirm and submit again to see the meeting time and the reminder about headphones. This page works offline.
@@ -49,16 +73,7 @@ When the page's native Windows window has focus, Tab and Shift+Tab move across v
 
 Real Win32 painted-text and linked-image activation now verifies the topmost source-DOM anchor, dispatches one trusted cancelable `click` with the original JavaScript event path, and navigates only when the event is not canceled. This lets client-side click handlers intercept anchors without unwanted full-page navigation. DOM changes from listeners are preserved on canceled clicks. Distinct native controls for Back, Forward and typed-URL navigation are unaffected. Script-initiated `Element.click()` default navigation, clicked anchor mutations, and keyboard activation remain P0 tasks.
 
-OPBrowser connects its engine-level navigation history to a native address bar,
-Go/Back/Forward/Reload buttons and keyboard shortcuts. The engine remains separate
-from Windows controls so the same history rules can later be used by tabs.
-
-Start `target\release\op_browser.exe`, enter `https://example.com` and press Enter
-or Go. An explicit HTTP/HTTPS URL can also be the first command-line argument.
-Ctrl+L selects the address, F5 reloads, and the mouse wheel scrolls the document.
-Blue, underlined page links are clickable and show a hand cursor. The start page
-contains an Example Domain link; examples/navigation/index.html demonstrates local
-relative navigation.
+The native window connects each tab to an independent engine history. The [navigation example](../examples/navigation/index.html) demonstrates relative links on disk.
 
 ## State
 
@@ -95,23 +110,13 @@ Back, forward and reload do not create duplicate entries.
 
 ## Native event path
 
-The window translates Enter and button/shortcut input into NavigationEvent values.
-Button commands are queued out of the window procedure to avoid callback reentry.
-op_browser sends a command plus viewport dimensions to a single worker that owns
-Engine. It loads/renders and sends the page and history-button flags to the UI.
-Only the UI thread replaces the display list, updates controls and repaints.
+The UI thread handles native shortcuts and the tab strip. Each worker serializes its own engine commands, sends a result on a channel and posts a window wake-up. The startup page has an inert history entry. Hidden tabs retain a frame and can finish loading. Closing a tab drops its receiver path in the UI. An outstanding synchronous fetch may still run until completion or timeout.
 
-A Win32 timer polls results every 30 ms while loading; it is stopped when loading
-finishes. The status line shows Loading, Layout, Ready or the load error. Navigation is
-serialized: buttons are disabled and further navigation shortcuts are ignored
-while a request is in flight. Paint, address editing, scroll and close stay live.
-A failed load keeps the previous page and history, allowing correction of the URL.
+Back, Forward and Reload buttons reflect the active tab. A failed navigation leaves the previous page and history intact. The status area shows loading, errors, link targets and the negotiated protocol when hovering over the address icon.
 
 ## Current limits
 
-Pages show static HTML text with heading/paragraph defaults, including blocks inside
-structural containers. Links open in the current window through the worker and
-history. Inline href spans survive line wrapping; native hit regions are measured
+Ordinary clicks open links in the current tab. Inline link spans survive line wrapping. Native hit regions are measured
 from painted glyphs, adjusted for scroll and cleared on display replacement.
 Relative network links use the final response URL, including redirects on reload;
 local pages support relative filesystem links. Unsupported schemes show a load

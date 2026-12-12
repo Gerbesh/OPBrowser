@@ -934,8 +934,7 @@ fn pseudo_class_matches(
         }),
         PseudoClass::Checked => document.element(node).is_some_and(|element| {
             (element.is_checkable() && element.is_checked())
-                || (element.tag_name.eq_ignore_ascii_case("option")
-                    && attribute_value(element, "selected").is_some())
+                || (element.tag_name.eq_ignore_ascii_case("option") && element.is_selected())
         }),
         PseudoClass::ReadOnly => document.element(node).is_some_and(|element| {
             attribute_value(element, "readonly").is_some()

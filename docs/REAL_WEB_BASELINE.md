@@ -1,5 +1,19 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - New tab and single-choice controls
+
+The Windows Release probe repeated the five-page run with two workers, a 65 second timeout and 1300 ms of settling. Elapsed times include startup, settling and capture. The probe ran alongside local checks. Treat these observations as a compatibility snapshot. A final positioning correction for dropdowns with percentage sizing was checked separately.
+
+| Page | Elapsed | Protocol | Scripts run / failed / skipped | Observation |
+| --- | ---: | --- | --- | --- |
+| Pikabu | 20.44 s | HTTP/2 | 16 / 0 / 16 | Text and three image primitives. Interactions remain unverified. |
+| Habr | 13.36 s | HTTP/2 | 7 / 8 / 0 | Listing and seven image primitives. External script URL resolution still fails. |
+| YouTube | 4.33 s | HTTP/3 | 16 / 0 / 27 | No text or images. The shell still lacks content. |
+| Reddit | 0.91 s | unavailable | unavailable | HTTP 403 before page execution. |
+| MDN | 5.05 s | HTTP/3 | 5 / 1 / 0 | Navigation and 47 image primitives. One module exceeded the instruction budget. |
+
+A separate native probe submitted the public query `OPBrowser` to DuckDuckGo HTML at 1264 by 670. Before the dropdown change, region options pushed results below the first viewport. Afterward the first viewport included two compact filters and four result titles, including the project repository. The logo, search icon and some long titles still render incorrectly. The offline regression uses a local 121-option form and requires no search traffic.
+
 ## 12 December 2026 - Transport, forms and rendering
 
 The Windows Release probes used the same five public URLs at 1280 by 720, with two workers and 1300 ms of settling. The first run enabled HTTP/3 without the shorter handshake window. The tuned run requested 600 ms and temporarily remembered negotiated TCP fallback. The times include settling and capture. Public content and network conditions varied.

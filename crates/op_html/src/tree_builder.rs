@@ -481,6 +481,19 @@ impl TreeBuilder {
             }
             Token::StartTag {
                 name, attributes, ..
+            } if matches!(name.as_str(), "option" | "optgroup") => {
+                self.flush_text();
+                if self.current_tag_name() == Some("option") {
+                    self.open_elements.pop();
+                }
+                if name == "optgroup" && self.current_tag_name() == Some("optgroup") {
+                    self.open_elements.pop();
+                }
+                self.insert_element(name, attributes, None, false);
+                TokenAction::Consumed
+            }
+            Token::StartTag {
+                name, attributes, ..
             } if name == "li" => {
                 self.flush_text();
                 self.close_previous_list_item();

@@ -5,6 +5,8 @@ and original ECMAScript engine.
 
 ## Start here
 
+- [Browse with tabs, search and bookmarks](Navigation.md)
+
 - [Current Status (verified metrics and missing features)](Current-Status.md)
 - [Project Overview](Project-Overview.md)
 - [Roadmap](Roadmap.md)

@@ -2,6 +2,72 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S174",
+      "title": "Open a single select and commit a live choice",
+      "status": "Pointer, keyboard, JS events and form values",
+      "steps": [
+        {"path": "crates/op_dom/src/lib.rs", "symbol": "fn dropdown_options"},
+        {"path": "crates/op_layout/src/flow.rs", "symbol": "fn text_input_atomic"},
+        {"path": "crates/op_engine/src/dropdown.rs", "symbol": "fn take_select_menu"},
+        {"path": "crates/op_platform_win/src/shell.rs", "symbol": "fn select_option"},
+        {"path": "crates/op_engine/src/dropdown.rs", "symbol": "fn choose_option"},
+        {"path": "crates/op_js/src/runtime/choices.rs", "symbol": "fn dispatch_dom_choice_events"}
+      ],
+      "limitation": "The native popup displays up to 1024 options. Multiple selection, listboxes and programmatic selection setters remain incomplete."
+    },
+    {
+      "id": "S173",
+      "title": "Find a painted match and scroll to it",
+      "status": "Unicode text search, GDI extents and document scrollbar",
+      "steps": [
+        {"path": "crates/op_browser/src/tabs.rs", "symbol": "fn reply"},
+        {"path": "crates/op_platform_win/src/lib.rs", "symbol": "fn present_reflow"},
+        {"path": "crates/op_platform_win/src/shell/find.rs", "symbol": "fn hits"},
+        {"path": "crates/op_platform_win/src/shell/find.rs", "symbol": "fn find_next"},
+        {"path": "crates/op_platform_win/src/lib.rs", "symbol": "fn scroll_document_delta"},
+        {"path": "crates/op_platform_win/src/shell/scroll.rs", "symbol": "fn thumb"}
+      ],
+      "limitation": "The first 5000 matches within individual text runs are searchable. Nested scrollers do not reveal offscreen matches automatically."
+    },
+    {
+      "id": "S172",
+      "title": "Save a bookmark and show it on the local start page",
+      "status": "Explicit local HTTP and HTTPS bookmarks",
+      "steps": [
+        {"path": "crates/op_browser/src/bookmarks.rs", "symbol": "fn toggle"},
+        {"path": "crates/op_net/src/links.rs", "symbol": "fn resolve_link"},
+        {"path": "crates/op_browser/src/tabs.rs", "symbol": "fn sites"},
+        {"path": "crates/op_platform_win/src/shell/draw.rs", "symbol": "fn start"}
+      ],
+      "limitation": "Up to 128 complete addresses including query strings. The most recent six can appear on the native start page."
+    },
+    {
+      "id": "S171",
+      "title": "Keep document workers and frames with their tabs",
+      "status": "Independent history, drafts and scroll with bounded tabs",
+      "steps": [
+        {"path": "crates/op_browser/src/tabs.rs", "symbol": "fn create"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn page_worker"},
+        {"path": "crates/op_platform_win/src/shell.rs", "symbol": "fn wake_browser"},
+        {"path": "crates/op_browser/src/tabs.rs", "symbol": "fn reply"},
+        {"path": "crates/op_platform_win/src/shell.rs", "symbol": "fn restore_frame"}
+      ],
+      "limitation": "Sixteen tabs per window. Closing drops the command sender and rejects late frames. In-flight synchronous loads may continue until they finish or time out."
+    },
+    {
+      "id": "S170",
+      "title": "Submit an address or search from the native window",
+      "status": "Explicit addresses, local paths and confirmed searches",
+      "steps": [
+        {"path": "crates/op_platform_win/src/shell.rs", "symbol": "fn intercept"},
+        {"path": "crates/op_browser/src/address.rs", "symbol": "fn submit"},
+        {"path": "crates/op_browser/src/tabs.rs", "symbol": "fn open_source"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn page_worker"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn navigate"}
+      ],
+      "limitation": "Search uses the HTML endpoint of DuckDuckGo. Only user input in the two native fields is eligible for search."
+    },
+    {
       "id": "S169",
       "title": "Keep a sticky block inside its scrollport",
       "status": "Block placement and hit geometry move together on nested scroll",

@@ -8,6 +8,9 @@ use std::sync::{OnceLock, RwLock};
 
 use op_paint::{Color, DisplayList, PaintCommand};
 mod raster;
+mod shell;
+use shell::{FIND, HOME, MENU, SEARCH, STAR};
+pub use shell::{ShellAction, ShellView, wake_browser};
 use windows_sys::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, POINT, RECT, SIZE,
     WPARAM,
@@ -35,6 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 static DISPLAY_LIST: OnceLock<RwLock<DisplayList>> = OnceLock::new();
 static PAINTED_ONCE: AtomicBool = AtomicBool::new(false);
 static PAINTED_IMAGES: AtomicUsize = AtomicUsize::new(0);
+static DOCUMENT_BOTTOM: AtomicI32 = AtomicI32::new(0);
 static SCROLL_Y: AtomicI32 = AtomicI32::new(0);
 static THUMB_DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static POINTER_PRESS_CAPTURE: AtomicBool = AtomicBool::new(false);
@@ -46,13 +50,12 @@ struct LinkRegion {
     bounds: RECT,
     href: String,
 }
-const TOOLBAR_HEIGHT: i32 = 76;
+const TOOLBAR_HEIGHT: i32 = 94;
 const BACK: i32 = 101;
 const FORWARD: i32 = 102;
 const RELOAD: i32 = 103;
 const ADDRESS: i32 = 104;
 const GO: i32 = 105;
-const STATUS: i32 = 106;
 const CF_UNICODETEXT: u32 = 13;
 const POLL_TIMER: usize = 1;
 const RESIZE_TIMER: usize = 2;
@@ -63,6 +66,7 @@ const CANCEL_POINTER_PRESS: u32 = WM_APP + 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavigationEvent {
+    Shell(ShellAction),
     Navigate(String),
     FollowLinkAt {
         href: String,
@@ -250,6 +254,7 @@ pub fn read_clipboard_text() -> Option<String> {
 
 pub struct NativeBrowserWindow {
     hwnd: HWND,
+    fonts: Vec<*mut c_void>,
 }
 
 impl NativeBrowserWindow {
@@ -264,6 +269,7 @@ impl NativeBrowserWindow {
         POINTER_PRESS_CAPTURE.store(false, Ordering::SeqCst);
         PENDING_UTF16_HIGH.store(0, Ordering::SeqCst);
         set_display_list(display_list);
+        shell::reset();
 
         let class_name = wide("OPBrowserMainWindow");
         let window_title = wide(title);
@@ -311,19 +317,21 @@ impl NativeBrowserWindow {
             return Err("CreateWindowExW failed".into());
         }
 
-        let window = Self { hwnd };
+        let mut window = Self {
+            hwnd,
+            fonts: Vec::new(),
+        };
         for (id, class, text, style) in [
-            (BACK, "BUTTON", "Back", 0),
-            (FORWARD, "BUTTON", "Forward", 0),
-            (RELOAD, "BUTTON", "Reload", 0),
-            (ADDRESS, "EDIT", "", WS_BORDER | ES_AUTOHSCROLL as u32),
-            (GO, "BUTTON", "Go", 0),
-            (
-                STATUS,
-                "STATIC",
-                "Ready - enter an http:// or https:// address",
-                0,
-            ),
+            (BACK, "BUTTON", "Назад", BS_OWNERDRAW as u32),
+            (FORWARD, "BUTTON", "Вперёд", BS_OWNERDRAW as u32),
+            (RELOAD, "BUTTON", "Обновить", BS_OWNERDRAW as u32),
+            (HOME, "BUTTON", "На главную", BS_OWNERDRAW as u32),
+            (ADDRESS, "EDIT", "", ES_AUTOHSCROLL as u32),
+            (GO, "BUTTON", "Перейти", BS_OWNERDRAW as u32),
+            (STAR, "BUTTON", "Добавить в закладки", BS_OWNERDRAW as u32),
+            (MENU, "BUTTON", "Меню и закладки", BS_OWNERDRAW as u32),
+            (SEARCH, "EDIT", "", ES_AUTOHSCROLL as u32),
+            (FIND, "EDIT", "", ES_AUTOHSCROLL as u32),
         ] {
             let control = unsafe {
                 CreateWindowExW(
@@ -348,14 +356,7 @@ impl NativeBrowserWindow {
                 return Err("failed to create navigation control".into());
             }
         }
-        unsafe {
-            SendMessageW(
-                GetDlgItem(hwnd, ADDRESS),
-                0x00C5, /* EM_LIMITTEXT */
-                16_384,
-                0,
-            );
-        }
+        window.fonts = shell::setup(hwnd);
         layout_controls(hwnd);
         window.set_navigation_state(false, false, false, false);
         unsafe {
@@ -395,17 +396,7 @@ impl NativeBrowserWindow {
     }
 
     pub fn address(&self) -> String {
-        let control = unsafe { GetDlgItem(self.hwnd, ADDRESS) };
-        let length = unsafe { GetWindowTextLengthW(control) }.max(0) as usize;
-        let mut buffer = vec![0u16; length + 1];
-        let read = unsafe { GetWindowTextW(control, buffer.as_mut_ptr(), buffer.len() as i32) };
-        String::from_utf16_lossy(&buffer[..read.max(0) as usize])
-    }
-
-    pub fn set_status(&self, message: &str) {
-        unsafe {
-            SetWindowTextW(GetDlgItem(self.hwnd, STATUS), wide(message).as_ptr());
-        }
+        shell::control_text(self.hwnd, ADDRESS)
     }
 
     pub fn set_navigation_state(&self, back: bool, forward: bool, reload: bool, busy: bool) {
@@ -418,7 +409,7 @@ impl NativeBrowserWindow {
             ] {
                 EnableWindow(GetDlgItem(self.hwnd, id), i32::from(enabled));
             }
-            if busy {
+            if busy && !shell::enabled() {
                 SetTimer(self.hwnd, POLL_TIMER, 30, None);
             } else {
                 KillTimer(self.hwnd, POLL_TIMER);
@@ -462,12 +453,16 @@ impl NativeBrowserWindow {
         if THUMB_DRAG_ACTIVE.swap(false, Ordering::SeqCst) {
             unsafe { ReleaseCapture() };
         }
+        shell::cancel_scroll(self.hwnd);
+        shell::cancel_find(self.hwnd);
         self.set_address(address);
         set_display_list(display_list);
         SCROLL_Y.store(0, Ordering::SeqCst);
         PAINTED_ONCE.store(false, Ordering::SeqCst);
         unsafe {
-            SetWindowTextW(self.hwnd, wide(&format!("OPBrowser - {address}")).as_ptr());
+            if !shell::enabled() {
+                SetWindowTextW(self.hwnd, wide(&format!("OPBrowser - {address}")).as_ptr());
+            }
             InvalidateRect(self.hwnd, null(), 1);
             UpdateWindow(self.hwnd);
         }
@@ -476,6 +471,7 @@ impl NativeBrowserWindow {
     /// Keep address edits and scroll position while replacing geometry/hit regions.
     pub fn present_reflow(&self, display_list: DisplayList) {
         set_display_list(display_list);
+        shell::refresh(self.hwnd, false);
         clamp_scroll(self.hwnd);
         PAINTED_ONCE.store(false, Ordering::SeqCst);
         unsafe {
@@ -569,22 +565,25 @@ impl NativeBrowserWindow {
                 return message.wParam as i32;
             }
 
-            if let Some(event) = self.navigation_event(&message) {
-                on_event(event);
-                continue;
-            }
-            if message.message == WM_KEYDOWN
-                && message.wParam == VK_L as usize
-                && unsafe { GetKeyState(VK_CONTROL as i32) } < 0
-            {
-                unsafe {
-                    let address = GetDlgItem(self.hwnd, ADDRESS);
-                    SetFocus(address);
-                    SendMessageW(address, 0x00B1 /* EM_SETSEL */, 0, -1);
+            if let Some(event) = shell::intercept(self, &message) {
+                if let Some(event) = event {
+                    on_event(event);
                 }
                 continue;
             }
-
+            if let Some(event) = self.navigation_event(&message) {
+                // Character keys also need WM_CHAR for editing and Unicode input.
+                if message.message == WM_KEYDOWN
+                    && message.hwnd == self.hwnd
+                    && unsafe { GetKeyState(VK_CONTROL as i32) } >= 0
+                {
+                    unsafe {
+                        TranslateMessage(&message);
+                    }
+                }
+                on_event(event);
+                continue;
+            }
             unsafe {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -820,6 +819,10 @@ fn native_key_name(vk: usize, shift: bool) -> Option<(String, String)> {
         27 => Some(("Escape", "Escape")),
         8 => Some(("Backspace", "Backspace")),
         32 => Some((" ", "Space")),
+        33 => Some(("PageUp", "PageUp")),
+        34 => Some(("PageDown", "PageDown")),
+        35 => Some(("End", "End")),
+        36 => Some(("Home", "Home")),
         37 => Some(("ArrowLeft", "ArrowLeft")),
         38 => Some(("ArrowUp", "ArrowUp")),
         39 => Some(("ArrowRight", "ArrowRight")),
@@ -860,20 +863,31 @@ fn max_scroll(hwnd: HWND) -> i32 {
     unsafe {
         GetClientRect(hwnd, &mut rect);
     }
-    let height = DISPLAY_LIST
-        .get()
-        .and_then(|storage| storage.read().ok())
-        .and_then(|list| {
-            list.commands
-                .iter()
-                .filter_map(|command| match command {
-                    PaintCommand::FillRect { y, height, .. } => Some(y + height),
-                    _ => None,
-                })
-                .max()
+    scroll_limit(rect.bottom)
+}
+
+fn scroll_limit(client_height: i32) -> i32 {
+    DOCUMENT_BOTTOM
+        .load(Ordering::SeqCst)
+        .saturating_sub(client_height.saturating_sub(TOOLBAR_HEIGHT).max(0))
+        .max(0)
+}
+
+// Cache the extent once per frame. Dragging, painting the scroll thumb and
+// scrolling with the keyboard must not rescan all commands on a long page.
+fn document_bottom(list: &DisplayList) -> i32 {
+    list.commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::FillRect { y, height, .. }
+            | PaintCommand::Image { y, height, .. }
+            | PaintCommand::BackgroundImage { y, height, .. } => Some(y.saturating_add(*height)),
+            PaintCommand::Text { y, font_size, .. } => Some(y.saturating_add(*font_size)),
+            PaintCommand::Clipped { rect, .. } => Some(rect.y.saturating_add(rect.height)),
+            _ => None,
         })
-        .unwrap_or(0);
-    (height - (rect.bottom - TOOLBAR_HEIGHT).max(0)).max(0)
+        .max()
+        .unwrap_or(0)
 }
 
 fn clamp_scroll(hwnd: HWND) {
@@ -886,24 +900,16 @@ impl Drop for NativeBrowserWindow {
         if unsafe { IsWindow(self.hwnd) } != 0 {
             self.close();
         }
+        for f in self.fonts.drain(..) {
+            unsafe {
+                DeleteObject(f);
+            }
+        }
     }
 }
 
 fn layout_controls(hwnd: HWND) {
-    let mut rect: RECT = unsafe { zeroed() };
-    unsafe {
-        GetClientRect(hwnd, &mut rect);
-        for (id, x, y, width, height) in [
-            (BACK, 8, 8, 60, 28),
-            (FORWARD, 72, 8, 70, 28),
-            (RELOAD, 146, 8, 70, 28),
-            (ADDRESS, 224, 8, (rect.right - 296).max(20), 28),
-            (GO, (rect.right - 64).max(250), 8, 56, 28),
-            (STATUS, 8, 44, (rect.right - 16).max(20), 24),
-        ] {
-            MoveWindow(GetDlgItem(hwnd, id), x, y, width, height, 1);
-        }
-    }
+    shell::layout(hwnd);
 }
 
 fn set_display_list(display_list: DisplayList) {
@@ -913,6 +919,7 @@ fn set_display_list(display_list: DisplayList) {
     let storage = DISPLAY_LIST.get_or_init(|| RwLock::new(DisplayList::default()));
 
     if let Ok(mut current) = storage.write() {
+        DOCUMENT_BOTTOM.store(document_bottom(&display_list), Ordering::SeqCst);
         *current = display_list;
     }
 }
@@ -1027,7 +1034,9 @@ unsafe extern "system" fn window_proc(
                 GetCursorPos(&mut point);
                 ScreenToClient(hwnd, &mut point);
             }
-            if link_at_client_point(hwnd, point.x, point.y).is_some() {
+            if shell::toolbar_cursor(hwnd, point.x, point.y)
+                || link_at_client_point(hwnd, point.x, point.y).is_some()
+            {
                 unsafe {
                     SetCursor(LoadCursorW(null_mut(), IDC_HAND));
                 }
@@ -1035,14 +1044,53 @@ unsafe extern "system" fn window_proc(
             }
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
+        WM_DRAWITEM => shell::button(lparam),
+        WM_COMMAND if (wparam >> 16) as u32 == EN_CHANGE => {
+            let id = (wparam & 0xffff) as i32;
+            if id == FIND {
+                shell::refresh(hwnd, true);
+            }
+            if id == ADDRESS {
+                let icon = RECT {
+                    left: 164,
+                    top: 48,
+                    right: 198,
+                    bottom: 86,
+                };
+                unsafe {
+                    InvalidateRect(hwnd, &icon, 0);
+                }
+            }
+            if matches!(id, ADDRESS | FIND | SEARCH) {
+                unsafe {
+                    InvalidateRect(GetDlgItem(hwnd, id), null(), 1);
+                }
+            }
+            0
+        }
+        WM_COMMAND if matches!((wparam >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) => {
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
         WM_COMMAND
             if wparam >> 16 == 0
-                && matches!((wparam & 0xffff) as i32, BACK | FORWARD | RELOAD | GO) =>
+                && matches!(
+                    (wparam & 0xffff) as i32,
+                    BACK | FORWARD | RELOAD | GO | HOME | STAR | MENU
+                ) =>
         {
             unsafe {
                 PostMessageW(hwnd, NAVIGATION_COMMAND, wparam & 0xffff, 0);
             }
             0
+        }
+        WM_EXITMENULOOP | WM_EXITSIZEMOVE => {
+            // Modal Win32 loops can dispatch worker wake-ups outside our
+            // message pump. Drain any accumulated replies on return.
+            shell::wake_browser(hwnd as usize);
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         WM_SIZE => {
             layout_controls(hwnd);
@@ -1083,6 +1131,10 @@ fn paint_window(hwnd: HWND) {
     let mut rect: RECT = unsafe { zeroed() };
     unsafe {
         GetClientRect(hwnd, &mut rect);
+    }
+    let saved = unsafe { SaveDC(hdc) };
+    let home = shell::paint(hwnd, hdc, &rect);
+    unsafe {
         IntersectClipRect(hdc, 0, TOOLBAR_HEIGHT, rect.right, rect.bottom);
         SetViewportOrgEx(
             hdc,
@@ -1094,7 +1146,8 @@ fn paint_window(hwnd: HWND) {
 
     let mut link_regions = Vec::new();
     PAINTED_IMAGES.store(0, Ordering::SeqCst);
-    if let Some(storage) = DISPLAY_LIST.get()
+    if !home
+        && let Some(storage) = DISPLAY_LIST.get()
         && let Ok(display_list) = storage.read()
     {
         paint_commands(hdc, &display_list.commands, &mut link_regions);
@@ -1103,6 +1156,10 @@ fn paint_window(hwnd: HWND) {
         *regions = link_regions;
     }
 
+    unsafe {
+        RestoreDC(hdc, saved);
+    }
+    shell::overlays(hdc, rect.right, rect.bottom);
     unsafe {
         EndPaint(hwnd, &paint);
     }
@@ -1700,7 +1757,7 @@ mod tests {
     use super::*;
 
     // Native windows share class registration, capture and display-list state.
-    static WINDOW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static WINDOW_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn clipboard_utf16_format_normalizes_newlines_and_rejects_invalid_data() {

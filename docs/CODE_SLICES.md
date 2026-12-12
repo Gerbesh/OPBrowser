@@ -1,5 +1,25 @@
 # OPBrowser Code Slices
 
+## S174 - Select a value in a form
+
+Layout paints a single label with a disclosure arrow. Click, Space or Enter requests the native popup. The worker checks focus, option identities and disabled state before committing the returned index. Arrow keys, Home and End select directly. The new value reaches bubbling input and change events, required validation and form serialization. The [boat trip example](../examples/forms/choices.html) includes a meeting point.
+
+## S173 - Search and scroll the active document
+
+The native find field searches individual text commands and measures matches using the same font settings as the renderer. Enter and F3 reveal the active result. Root scrolling uses the cached document extent for keys, wheel, track clicks and thumb dragging. Nested CSS scrollbars retain their own hit testing.
+
+## S172 - Keep an explicit bookmark
+
+The star button and Ctrl+D pass the committed address through HTTP validation. The browser replaces the local file only after checking for conflicting edits. A successful write refreshes the menu, tile order and star state.
+
+## S171 - Switch tabs during navigation
+
+The UI moves the old frame, scroll offset and drafts into the outgoing tab and restores the incoming frame. Each worker replies with its immutable tab id and posts a wake-up. The window drops stale replies after close. The shell smoke test navigates two engines independently, traverses history and verifies the first draft.
+
+## S170 - Open a document from the address bar
+
+The native home field and address bar route confirmed input through the same parser. URLs, paths, local pages and queries take distinct paths. Links and command-line arguments bypass search. The page worker loads the document and sends history state, title, negotiated protocol and paint commands to the UI.
+
 ## S169 - Resolve a sticky block after scroll
 
 Resolve the percentage and pixel components against the available size, constrain movement by the containing block, then place the sticky block relative to the inner scrollport. Move hit regions with the paint commands. The [positioning tests](../crates/op_layout/tests/positioning.rs) also check floats and body margins.
