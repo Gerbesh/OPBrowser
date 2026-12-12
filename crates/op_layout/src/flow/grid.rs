@@ -493,11 +493,12 @@ impl<'a> Context<'a, '_> {
                     hit.height = hit.height.saturating_add(grow);
                 }
                 if (item.style.overflow_x.clips() || item.style.overflow_y.clips())
-                    && let Some(scope) = self.overflow_scopes[start.scopes..end.scopes].last_mut()
+                    && let Some(scope) = self.overflow.scopes[start.scopes..end.scopes].last_mut()
                 {
                     scope.rect.height = scope.rect.height.saturating_add(grow);
                 }
-                if let Some(scroll) = self.scroll_containers[start.scrolls..end.scrolls].last_mut()
+                if let Some(scroll) =
+                    self.overflow.containers[start.scrolls..end.scrolls].last_mut()
                     && scroll.node == id
                 {
                     scroll.rect.height = scroll.rect.height.saturating_add(grow);
@@ -509,12 +510,6 @@ impl<'a> Context<'a, '_> {
             lines.translated(dy).append_to(&mut self.line_baselines);
         }
         self.translate_output_range(start, end, 0, dy);
-        for scope in &mut self.overflow_scopes[start.scopes..end.scopes] {
-            scope.rect.y = scope.rect.y.saturating_add(dy);
-        }
-        for scroll in &mut self.scroll_containers[start.scrolls..end.scrolls] {
-            scroll.rect.y = scroll.rect.y.saturating_add(dy);
-        }
     }
 }
 

@@ -1,5 +1,9 @@
 # Current Project Status
 
+## Article feeds (12 December 2026)
+
+[Flex items and floats](CSS-Box-Model.md) keep the Pikabu article column inside the visible page. [Later stylesheets](Stylesheet-Loading.md) provide the Habr theme. Hidden filters stay clipped when a flex item moves. The [live report](../docs/REAL_WEB_BASELINE.md) records remaining problems and the cost of processing additional rules.
+
 ## Responsive grid navigation (12 December 2026)
 
 [Block grid layout](CSS-Box-Model.md) supports explicit columns and automatic rows. The [MDN comparison](../docs/REAL_WEB_BASELINE.md) shows the logo and desktop links on the same line and a compact menu button clear of the breadcrumbs on narrower screens. Local tests verify SVG and text link activation, including nested flex links after resizing. Explicit row tracks and arbitrary placement remain open.
@@ -18,7 +22,7 @@
 
 ## Responsive screen styles (12 December 2026)
 
-The [media evaluator](CSS-Syntax-Foundation.md) supports range comparisons, initial font units, bounded calculations and a fixed desktop profile. Resizing applies cached conditional sheets and their profiles without a second CSS request. The [responsive navigation example](../examples/css/media-queries.html) switches at 768 CSS pixels. The [loader](Stylesheet-Loading.md) can try 20 distinct sheets within the existing 2 MiB text budget. In the [live comparison](../docs/REAL_WEB_BASELINE.md) GitHub Explore now shows its feed and sidebar. Navigation spacing is still wrong on GitHub and MDN.
+The [media evaluator](CSS-Syntax-Foundation.md) supports range comparisons, initial font units, bounded calculations and a fixed desktop profile. Resizing applies cached conditional sheets and their profiles without a second CSS request. The [responsive navigation example](../examples/css/media-queries.html) switches at 768 CSS pixels. The [loader](Stylesheet-Loading.md) can try 48 distinct sheets within the existing 2 MiB text budget. In the [live comparison](../docs/REAL_WEB_BASELINE.md) GitHub Explore now shows its feed and sidebar. Navigation spacing is still wrong on GitHub and MDN.
 
 ## Flexbox in horizontal writing mode (12 December 2026)
 

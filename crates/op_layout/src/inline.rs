@@ -1,6 +1,7 @@
 use super::{
     BoxDecoration, ClickRegion, DecorationBorder, DecorationPaintLayer, FontStyle, FontWeight,
-    ImageBox, LayoutItem, LinkSpan, TextBox, TextColor, TextDecoration, TextMeasurer, TextMetrics,
+    ImageBox, LayoutItem, LinkSpan, OverflowOutput, TextBox, TextColor, TextDecoration,
+    TextMeasurer, TextMetrics,
 };
 use op_css::{Direction, PseudoElement, TextAlign, TextTransform, VerticalAlign, WhiteSpace};
 
@@ -365,6 +366,7 @@ pub(super) struct InlineAtomic {
     pub hit_node: Option<op_dom::NodeId>,
     /// Descendant DOM rectangles measured inside the atomic formatting context.
     pub hit_regions: Vec<ClickRegion>,
+    pub overflow: OverflowOutput,
     pub width: i32,
     pub height: i32,
     pub baselines: Option<LineBaselines>,
@@ -375,6 +377,34 @@ pub(super) struct InlineAtomic {
 }
 
 impl InlineAtomic {
+    pub fn translate(&mut self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        self.overflow.translate(
+            0..self.overflow.scopes.len(),
+            0..self.overflow.containers.len(),
+            dx,
+            dy,
+        );
+        for hit in &mut self.hit_regions {
+            hit.x = hit.x.saturating_add(dx);
+            hit.y = hit.y.saturating_add(dy);
+        }
+        for decoration in &mut self.decorations {
+            decoration.x = decoration.x.saturating_add(dx);
+            decoration.y = decoration.y.saturating_add(dy);
+        }
+        for text in &mut self.text_boxes {
+            text.x = text.x.saturating_add(dx);
+            text.y = text.y.saturating_add(dy);
+        }
+        for image in &mut self.image_boxes {
+            image.x = image.x.saturating_add(dx);
+            image.y = image.y.saturating_add(dy);
+        }
+    }
+
     pub fn first_baseline(&self) -> i32 {
         self.baselines.map_or(self.height, |b| b.first)
     }
@@ -469,6 +499,7 @@ pub(super) struct Lines<'a, 'm> {
     pub positioned: Vec<PositionedStatic>,
     pub fragments: Vec<InlineFragment>,
     pub hit_regions: Vec<ClickRegion>,
+    pub overflow: OverflowOutput,
     /// Baseline of the final line in local layout coordinates.
     pub baselines: Option<LineBaselines>,
     first_line_paint: Option<FirstLinePaint>,
@@ -502,6 +533,7 @@ impl<'a, 'm> Lines<'a, 'm> {
             positioned: Vec::new(),
             fragments: Vec::new(),
             hit_regions: Vec::new(),
+            overflow: OverflowOutput::default(),
             baselines: None,
             first_line_paint: None,
         }
@@ -1339,24 +1371,15 @@ impl<'a, 'm> Lines<'a, 'm> {
                     let text_base = self.text_boxes.len();
                     let image_base = self.image_boxes.len();
 
-                    for decoration in &mut atomic.decorations {
-                        decoration.x = decoration.x.saturating_add(x).saturating_add(dx);
-                        decoration.y = decoration.y.saturating_add(top).saturating_add(dy);
-                    }
-                    for text in &mut atomic.text_boxes {
-                        text.x = text.x.saturating_add(x).saturating_add(dx);
-                        text.y = text.y.saturating_add(top).saturating_add(dy);
-                    }
-                    for image in &mut atomic.image_boxes {
-                        image.x = image.x.saturating_add(x).saturating_add(dx);
-                        image.y = image.y.saturating_add(top).saturating_add(dy);
-                    }
-
-                    for mut hit in atomic.hit_regions {
-                        hit.x = hit.x.saturating_add(x).saturating_add(dx);
-                        hit.y = hit.y.saturating_add(top).saturating_add(dy);
-                        self.hit_regions.push(hit);
-                    }
+                    atomic.translate(x.saturating_add(dx), top.saturating_add(dy));
+                    self.overflow.append(
+                        atomic.overflow,
+                        self.decorations.len(),
+                        text_base,
+                        image_base,
+                        self.hit_regions.len(),
+                    );
+                    self.hit_regions.extend(atomic.hit_regions);
                     self.decorations.extend(atomic.decorations);
                     self.text_boxes.extend(atomic.text_boxes);
                     self.image_boxes.extend(atomic.image_boxes);

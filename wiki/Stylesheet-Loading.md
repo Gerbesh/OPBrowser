@@ -39,15 +39,15 @@ loads the document and image subresources.
 
 Current bounds per prepared document are:
 
-- at most 32 stylesheet link nodes are considered;
-- at most 20 distinct stylesheet requests are attempted, including failed attempts;
+- at most 64 eligible stylesheet link nodes are considered;
+- at most 48 distinct stylesheet requests are attempted, including failed attempts;
 - one stylesheet is capped at 1 MiB;
 - the total decoded text of accepted unique sheets is capped at 2 MiB;
 - stylesheet discovery/loading has a 10 second overall guard;
 - HTTP stylesheet requests use a 2 second WinHTTP timeout and 5 second read deadline.
 
 Duplicate resolved stylesheet URLs share one fetched text payload but each link node keeps
-its own position in document source order.
+its own position in document source order. Copies for repeated links have a separate 2 MiB text limit. A duplicate that would exceed this budget is skipped, leaving the budget for distinct sheets intact.
 The cache also preserves the final stylesheet address after redirects; each link NodeId
 retains that effective base in PreparedDocument. Engine exposes active_stylesheet_address()
 for resource-base inspection. Reflow reuses this metadata without fetching again.

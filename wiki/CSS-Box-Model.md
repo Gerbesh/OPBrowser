@@ -1,5 +1,11 @@
 # CSS Block Box Model
 
+## Floating columns and clipped controls (12 December 2026)
+
+Normal flex items include their floating descendants in auto height. A 70% column beside a 30% column uses the full containing block as its percentage basis. A pair of half-width floats also fits an odd pixel width. When space runs out, the later float moves below the conflicting float.
+
+Nested flex, inline-flex, inline-block and inline-table boxes now carry overflow rectangles through placement. Collapsed filters with `max-height:0; overflow:hidden` no longer draw or receive pointer hits over the following content. The [layout tests](../crates/op_layout/tests/atomic_overflow.rs) include partial clips and scrolling.
+
 ## Grid navigation and automatic rows (12 December 2026)
 
 Open [Shoreline](../examples/css/grid-navigation.html) with the local browser.

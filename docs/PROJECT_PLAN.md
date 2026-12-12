@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Article feeds in flex containers
+
+A flex item now includes its floating columns when computing the height of its contents. Percentage columns use the containing block width. Collapsed filters inside nested flex and inline boxes keep their clips when the boxes move. This restores the Pikabu feed and prevents hidden filter labels from covering Habr articles.
+
+Pages split into small CSS bundles can use up to 48 distinct requests across 64 active links. The unique sheet budget remains 2 MiB. Duplicate link copies have a separate 2 MiB limit. More loaded rules increase CPU and memory cost. See the [public comparison](REAL_WEB_BASELINE.md). Media, script hydration and complete interactions remain open.
+
 ## 12 December 2026 - Responsive navigation in CSS Grid
 
 Block grids with explicit columns and automatic rows now place MDN's logo and desktop links in one row. The compact navigation button stays beside the logo, clear of the breadcrumbs. [Shoreline](../examples/css/grid-navigation.html) exercises the same layout primitives offline. Links in a nested flex menu retain their DOM targets when the grid moves or resizes.
@@ -24,7 +30,7 @@ Elements and pseudos reuse an immutable set of resolved custom properties unless
 
 ## 12 December 2026 - Late navigation stylesheets
 
-The engine can attempt 20 distinct stylesheet requests per document. The 2 MiB aggregate decoded text budget, per-sheet cap, 32-node limit and ten-second discovery guard remain in place. A rejected oversized sheet leaves the remaining text budget available.
+The earlier loader allowed 20 distinct stylesheet requests across 32 nodes. The per-sheet cap, 2 MiB unique text budget and ten-second discovery guard remain in place. A rejected oversized sheet leaves the remaining text budget available.
 
 The [Release comparison](REAL_WEB_BASELINE.md) now shows the GitHub Explore feed and sidebar. The MDN article starts higher, but its final menu entry wraps vertically. Next isolate missing spacing and intrinsic widths in nested navigation, plus unexpectedly visible session and skip-link messages. External images, script behavior and full-site compatibility remain unverified.
 

@@ -1,5 +1,14 @@
 # OPBrowser Code Slices
 
+## S148 - Article feeds and collapsed filters
+
+1. Walk up to 64 eligible stylesheet links, resolving URLs in source order. Charge up to 48 distinct attempts. Retain up to 2 MiB of unique decoded text and separately bound cached copies to 2 MiB.
+2. Measure the natural height of a flex item including contained floats. Compute declared percentage widths from the same containing block. Move a float down when its margin box cannot fit beside the earlier one.
+3. Preserve overflow scopes through atomic boxes and line composition. Translate each scope with its children and rebase its text, image, decoration, click and scrollbar ranges.
+4. Intersect the scopes on the page. A collapsed filter can retain layout and focus geometry while its ink and pointer targets stay clipped. Tests cover a zero-height filter and a partial intersection after nested scrolling.
+
+The [comparison](REAL_WEB_BASELINE.md) covers the initial article feeds. A network timeout or byte limit may still omit a late sheet.
+
 ## S147 - Responsive grid navigation
 
 1. Reevaluate media rules on viewport changes. Resolve custom properties and parse at most 32 explicit columns. Retain the winning template for inheritance even when the element needs block fallback.
@@ -38,7 +47,7 @@ See the [responsive example](../examples/css/media-queries.html) and [live repor
 
 ## S143 - Responsive styles from the source to native pixels
 
-1. The engine considers supported screen links even if a width test currently fails. Keep text and profile data associated with the source DOM node. Load up to 20 distinct URLs within the two MiB text budget. A rejected sheet consumes an attempt but leaves the remaining decoded text budget available.
+1. The engine considers supported screen links even if a width test currently fails. Keep text and profile data associated with the source DOM node. Load up to 48 distinct URLs within the two MiB text budget. A rejected sheet consumes an attempt but leaves the remaining decoded text budget available.
 2. On initial style collection and on resize, evaluate each style or link media attribute. Parse matching sheets in DOM order. Use the same query evaluator for nested `@media` blocks.
 3. Compute size ranges in CSS pixels. Resolve `em` and `rem` from the initial 16px font and keep fractional thresholds. Check units inside `calc()` before comparing.
 4. Select active color profiles, compute styles and reflow. The HTTP test sees a single CSS fetch across 767, 768 and 767px. A separate Windows test sees the same pixel change from red to blue and back. A late-sheet test combines visibility from sheet 17 and color from sheet 20. The next distinct source is skipped, while a cached duplicate can still apply.
@@ -1732,8 +1741,8 @@ underline UA defaults before author cascade. Link glyphs/decorations consume com
 presentation in GDI, including nested/generated runs; LinkSpan still supplies measured,
 scroll-aware click regions independently of presentation.
 
-External stylesheet loads are bounded and nonfatal: up to 32 link nodes, 20 distinct
-requests, 1 MiB per stylesheet and 2 MiB decoded CSS per document. The current activation
+External stylesheet loads are bounded and nonfatal: up to 64 link nodes, 48 distinct
+requests, 1 MiB per stylesheet and 2 MiB unique decoded CSS plus up to 2 MiB in duplicates per document. The current activation
 subset accepts screen-capable queries and skips alternate, disabled and print-only links.
 Resize reflow rechecks media conditions on retained stylesheets without fetching CSS again.
 

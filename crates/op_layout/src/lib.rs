@@ -240,6 +240,67 @@ pub struct LayoutClips {
     pub images: Vec<Option<ClipRect>>,
 }
 
+/// Ranges identify local primitives even when painting later reorders them.
+struct OverflowScope {
+    rect: ClipRect,
+    decorations: std::ops::Range<usize>,
+    text: std::ops::Range<usize>,
+    images: std::ops::Range<usize>,
+    clicks: std::ops::Range<usize>,
+    scrollbars: std::ops::Range<usize>,
+}
+
+/// Keep clips and scrollports in the same coordinate system as their output.
+/// Intersect nested scopes only after all atomic boxes have reached the page.
+#[derive(Default)]
+struct OverflowOutput {
+    scopes: Vec<OverflowScope>,
+    containers: Vec<ScrollContainer>,
+}
+
+impl OverflowOutput {
+    fn append(
+        &mut self,
+        mut child: Self,
+        decorations: usize,
+        text: usize,
+        images: usize,
+        clicks: usize,
+    ) {
+        for scope in &mut child.scopes {
+            for (range, offset) in [
+                (&mut scope.decorations, decorations),
+                (&mut scope.text, text),
+                (&mut scope.images, images),
+                (&mut scope.clicks, clicks),
+                (&mut scope.scrollbars, self.containers.len()),
+            ] {
+                range.start += offset;
+                range.end += offset;
+            }
+        }
+        self.scopes.extend(child.scopes);
+        self.containers.extend(child.containers);
+    }
+
+    fn translate(
+        &mut self,
+        scopes: std::ops::Range<usize>,
+        scrolls: std::ops::Range<usize>,
+        dx: i32,
+        dy: i32,
+    ) {
+        for scope in &mut self.scopes[scopes] {
+            scope.rect.x = scope.rect.x.saturating_add(dx);
+            scope.rect.y = scope.rect.y.saturating_add(dy);
+        }
+        for container in &mut self.containers[scrolls] {
+            container.rect.x = container.rect.x.saturating_add(dx);
+            container.rect.y = container.rect.y.saturating_add(dy);
+        }
+    }
+}
+
 /// Layout-coordinate bounds and available vertical scroll range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScrollContainer {

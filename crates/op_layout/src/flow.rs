@@ -82,8 +82,7 @@ pub(super) fn layout(
         images_out: Vec::new(),
         order: Vec::new(),
         click_regions: Vec::new(),
-        overflow_scopes: Vec::new(),
-        scroll_containers: Vec::new(),
+        overflow: OverflowOutput::default(),
     };
 
     let root_style = document
@@ -126,7 +125,7 @@ pub(super) fn layout(
         clips,
         click_regions: context.click_regions,
         focus_regions,
-        scroll_containers: context.scroll_containers,
+        scroll_containers: context.overflow.containers,
     }
 }
 
@@ -203,17 +202,6 @@ fn collect_paint_groups(
         .collect()
 }
 
-/// Layout emission is later regrouped by stacking context, so capture
-/// descendant output indices, not a fragile contiguous paint-command range.
-struct OverflowScope {
-    rect: ClipRect,
-    decorations: std::ops::Range<usize>,
-    text: std::ops::Range<usize>,
-    images: std::ops::Range<usize>,
-    clicks: std::ops::Range<usize>,
-    scrollbars: std::ops::Range<usize>,
-}
-
 struct Context<'a, 'm> {
     document: &'a Document,
     images: &'a ImageResources,
@@ -247,8 +235,7 @@ struct Context<'a, 'm> {
     images_out: Vec<ImageBox>,
     order: Vec<LayoutItem>,
     click_regions: Vec<ClickRegion>,
-    overflow_scopes: Vec<OverflowScope>,
-    scroll_containers: Vec<ScrollContainer>,
+    overflow: OverflowOutput,
 }
 
 /// Generated blocks share ordinary block sizing without adding synthetic DOM nodes.
@@ -925,6 +912,13 @@ impl<'a> Context<'a, '_> {
                 .map(|item| item.offset(self.text.len(), self.images_out.len())),
         );
         let positioned = lines.positioned.clone();
+        self.overflow.append(
+            lines.overflow,
+            self.decorations.len(),
+            self.text.len(),
+            self.images_out.len(),
+            self.click_regions.len(),
+        );
         self.click_regions.extend(lines.hit_regions);
         // Inline glyph boxes already have accurate line-wrap and positioning.
         // Reuse their DOM-backed fragments for hover/click hit testing.
@@ -1046,8 +1040,8 @@ impl<'a> Context<'a, '_> {
             clicks: self.click_regions.len(),
             fragments: self.inline_fragments.len(),
             deferred: self.deferred_inline.len(),
-            scopes: self.overflow_scopes.len(),
-            scrolls: self.scroll_containers.len(),
+            scopes: self.overflow.scopes.len(),
+            scrolls: self.overflow.containers.len(),
         }
     }
 
@@ -1083,6 +1077,8 @@ impl<'a> Context<'a, '_> {
         if dx == 0 && dy == 0 {
             return;
         }
+        self.overflow
+            .translate(start.scopes..end.scopes, start.scrolls..end.scrolls, dx, dy);
         for region in &mut self.click_regions[start.clicks..end.clicks] {
             region.x = region.x.saturating_add(dx);
             region.y = region.y.saturating_add(dy);
@@ -1416,7 +1412,7 @@ impl<'a> Context<'a, '_> {
             text: vec![None; self.text.len()],
             images: vec![None; self.images_out.len()],
         };
-        for scope in &self.overflow_scopes {
+        for scope in &self.overflow.scopes {
             for index in scope.decorations.clone() {
                 let clip = &mut clips.decorations[index];
                 *clip = Some(clip.map_or(scope.rect, |old| old.intersect(scope.rect)));
@@ -1446,7 +1442,7 @@ impl<'a> Context<'a, '_> {
             // Overlay scrollbars must obey the same ancestor clips as ink and
             // click targets, even after the parent scrolls out of view.
             for index in scope.scrollbars.clone() {
-                let container = &mut self.scroll_containers[index];
+                let container = &mut self.overflow.containers[index];
                 container.clip = Some(
                     container
                         .clip
@@ -1586,8 +1582,7 @@ impl<'a> Context<'a, '_> {
         // Own background/border is never clipped by the box's overflow.
         // Only subsequent descendants are captured for clipping.
         let child_output_start = self.output_start();
-        let child_scope_start = self.overflow_scopes.len();
-        let child_scroll_start = self.scroll_containers.len();
+        let child_scroll_start = self.overflow.containers.len();
         let child_decoration_start = self.decorations.len();
         let child_text_start = self.text.len();
         let child_image_start = self.images_out.len();
@@ -1778,14 +1773,6 @@ impl<'a> Context<'a, '_> {
         };
         if scroll_top != 0 || scroll_left != 0 {
             self.translate_outputs_since(child_output_start, -scroll_left, -scroll_top);
-            for scope in &mut self.overflow_scopes[child_scope_start..] {
-                scope.rect.x = scope.rect.x.saturating_sub(scroll_left);
-                scope.rect.y = scope.rect.y.saturating_sub(scroll_top);
-            }
-            for nested in &mut self.scroll_containers[child_scroll_start..] {
-                nested.rect.x = nested.rect.x.saturating_sub(scroll_left);
-                nested.rect.y = nested.rect.y.saturating_sub(scroll_top);
-            }
         }
         // Definite height/min/max controls the box even when its text overflows.
         self.y = content_top.saturating_add(target_content_height);
@@ -1820,17 +1807,17 @@ impl<'a> Context<'a, '_> {
                     .saturating_add(padding_bottom)
                     .max(0),
             };
-            self.overflow_scopes.push(OverflowScope {
+            self.overflow.scopes.push(OverflowScope {
                 rect,
                 decorations: child_decoration_start..self.decorations.len(),
                 text: child_text_start..self.text.len(),
                 images: child_image_start..self.images_out.len(),
                 clicks: child_click_start..self.click_regions.len(),
-                scrollbars: child_scroll_start..self.scroll_containers.len(),
+                scrollbars: child_scroll_start..self.overflow.containers.len(),
             });
         }
         if is_scroll_container && let BlockContent::Element(node) = content {
-            self.scroll_containers.push(ScrollContainer {
+            self.overflow.containers.push(ScrollContainer {
                 node,
                 clip: None,
                 wheel_scrollable: matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll),
@@ -1908,18 +1895,28 @@ impl<'a> Context<'a, '_> {
         self.table_box(&children, id, style, containing_x, containing_width);
     }
 
-    // A child context has its own overflow scopes. Clip its DOM targets
-    // before moving them to the enclosing line or flex item.
-    fn finish_atomic_hits(&mut self, dx: i32, dy: i32) -> Vec<ClickRegion> {
-        if !self.overflow_scopes.is_empty() {
-            self.collect_overflow_clips();
-        }
-        let mut hits = std::mem::take(&mut self.click_regions);
-        for hit in &mut hits {
-            hit.x = hit.x.saturating_add(dx);
-            hit.y = hit.y.saturating_add(dy);
-        }
-        hits
+    fn finish_atomic(
+        self,
+        width: i32,
+        height: i32,
+        baselines: Option<LineBaselines>,
+        dx: i32,
+        dy: i32,
+    ) -> InlineAtomic {
+        let mut atomic = InlineAtomic {
+            hit_node: None,
+            hit_regions: self.click_regions,
+            overflow: self.overflow,
+            width,
+            height,
+            baselines,
+            decorations: self.decorations,
+            text_boxes: self.text,
+            image_boxes: self.images_out,
+            order: self.order,
+        };
+        atomic.translate(dx, dy);
+        atomic
     }
 
     fn inline_table_atomic(
@@ -2015,46 +2012,28 @@ impl<'a> Context<'a, '_> {
             images_out: Vec::new(),
             order: Vec::new(),
             click_regions: Vec::new(),
-            overflow_scopes: Vec::new(),
-            scroll_containers: Vec::new(),
+            overflow: OverflowOutput::default(),
         };
         let metrics = local.table_box(&children, id, style, 0, available);
         local.finish_deferred_inline();
 
-        for decoration in &mut local.decorations {
-            decoration.x = decoration.x.saturating_add(margin_left);
-            decoration.y = decoration.y.saturating_add(margin_top);
-        }
-        for text in &mut local.text {
-            text.x = text.x.saturating_add(margin_left);
-            text.y = text.y.saturating_add(margin_top);
-        }
-        for image in &mut local.images_out {
-            image.x = image.x.saturating_add(margin_left);
-            image.y = image.y.saturating_add(margin_top);
-        }
-
-        InlineAtomic {
-            hit_node: None,
-            hit_regions: local.finish_atomic_hits(margin_left, margin_top),
-            width: margin_left
+        local.finish_atomic(
+            margin_left
                 .saturating_add(metrics.width)
                 .saturating_add(margin_right)
                 .max(1),
-            height: margin_top
+            margin_top
                 .saturating_add(metrics.height)
                 .saturating_add(margin_bottom)
                 .max(0),
-            baselines: Some(LineBaselines::single(
+            Some(LineBaselines::single(
                 margin_top
                     .saturating_add(metrics.baseline)
                     .clamp(0, margin_top.saturating_add(metrics.height).max(0)),
             )),
-            decorations: local.decorations,
-            text_boxes: local.text,
-            image_boxes: local.images_out,
-            order: local.order,
-        }
+            margin_left,
+            margin_top,
+        )
     }
 
     /// One fixed-size multi-row control, independent of the page's line flow.
@@ -2192,6 +2171,7 @@ impl<'a> Context<'a, '_> {
         InlineAtomic {
             hit_node: Some(id),
             hit_regions: Vec::new(),
+            overflow: OverflowOutput::default(),
             width,
             height,
             baselines: None,
@@ -2326,6 +2306,7 @@ impl<'a> Context<'a, '_> {
         InlineAtomic {
             hit_node: Some(id),
             hit_regions: Vec::new(),
+            overflow: OverflowOutput::default(),
             width,
             height,
             baselines: None,
@@ -2395,47 +2376,29 @@ impl<'a> Context<'a, '_> {
             images_out: Vec::new(),
             order: Vec::new(),
             click_regions: Vec::new(),
-            overflow_scopes: Vec::new(),
-            scroll_containers: Vec::new(),
+            overflow: OverflowOutput::default(),
         };
         local.block(BlockContent::Element(id), None, style, 0, available);
         local.flush_pending_margin();
         local.finish_deferred_inline();
 
-        for decoration in &mut local.decorations {
-            decoration.x = decoration.x.saturating_add(margin_left);
-            decoration.y = decoration.y.saturating_add(margin_top);
-        }
-        for text in &mut local.text {
-            text.x = text.x.saturating_add(margin_left);
-            text.y = text.y.saturating_add(margin_top);
-        }
-        for image in &mut local.images_out {
-            image.x = image.x.saturating_add(margin_left);
-            image.y = image.y.saturating_add(margin_top);
-        }
-
         let border_height = local.y.max(0);
         let baseline = local.line_baselines.map_or(border_height, |b| b.last);
-        InlineAtomic {
-            hit_node: None,
-            hit_regions: local.finish_atomic_hits(margin_left, margin_top),
-            width: margin_left
+        local.finish_atomic(
+            margin_left
                 .saturating_add(used.border_width)
                 .saturating_add(margin_right)
                 .max(1),
-            height: margin_top
+            margin_top
                 .saturating_add(border_height)
                 .saturating_add(margin_bottom)
                 .max(0),
-            baselines: Some(LineBaselines::single(
+            Some(LineBaselines::single(
                 margin_top.saturating_add(baseline).max(0),
             )),
-            decorations: local.decorations,
-            text_boxes: local.text,
-            image_boxes: local.images_out,
-            order: local.order,
-        }
+            margin_left,
+            margin_top,
+        )
     }
 
     fn inline_flex_atomic(
@@ -2525,49 +2488,30 @@ impl<'a> Context<'a, '_> {
             images_out: Vec::new(),
             order: Vec::new(),
             click_regions: Vec::new(),
-            overflow_scopes: Vec::new(),
-            scroll_containers: Vec::new(),
+            overflow: OverflowOutput::default(),
         };
         local.block(BlockContent::Element(id), None, style, 0, available);
         local.flush_pending_margin();
         local.finish_deferred_inline();
 
-        for decoration in &mut local.decorations {
-            decoration.x = decoration.x.saturating_add(margin_left);
-            decoration.y = decoration.y.saturating_add(margin_top);
-        }
-        for text in &mut local.text {
-            text.x = text.x.saturating_add(margin_left);
-            text.y = text.y.saturating_add(margin_top);
-        }
-        for image in &mut local.images_out {
-            image.x = image.x.saturating_add(margin_left);
-            image.y = image.y.saturating_add(margin_top);
-        }
-
         let content_height = local.y.max(0);
-        InlineAtomic {
-            hit_node: None,
-            hit_regions: local.finish_atomic_hits(margin_left, margin_top),
-            width: margin_left
+        let baselines = local
+            .line_baselines
+            .unwrap_or(LineBaselines::single(content_height))
+            .translated(margin_top);
+        local.finish_atomic(
+            margin_left
                 .saturating_add(used.border_width)
                 .saturating_add(margin_right)
                 .max(1),
-            height: margin_top
+            margin_top
                 .saturating_add(content_height)
                 .saturating_add(margin_bottom)
                 .max(0),
-            baselines: Some(
-                local
-                    .line_baselines
-                    .unwrap_or(LineBaselines::single(content_height))
-                    .translated(margin_top),
-            ),
-            decorations: local.decorations,
-            text_boxes: local.text,
-            image_boxes: local.images_out,
-            order: local.order,
-        }
+            Some(baselines),
+            margin_left,
+            margin_top,
+        )
     }
 
     fn flex_atomic(
@@ -2623,6 +2567,7 @@ impl<'a> Context<'a, '_> {
         let mut output = InlineAtomic {
             hit_node: None,
             hit_regions: Vec::new(),
+            overflow: OverflowOutput::default(),
             width: 0,
             height: 0,
             baselines: None,
@@ -3243,6 +3188,7 @@ impl<'a> Context<'a, '_> {
             atomic: InlineAtomic {
                 hit_node: None,
                 hit_regions: lines.hit_regions,
+                overflow: lines.overflow,
                 width,
                 height,
                 baselines: lines.baselines,
@@ -3333,8 +3279,7 @@ impl<'a> Context<'a, '_> {
             images_out: Vec::new(),
             order: Vec::new(),
             click_regions: Vec::new(),
-            overflow_scopes: Vec::new(),
-            scroll_containers: Vec::new(),
+            overflow: OverflowOutput::default(),
         };
 
         let natural_height = if let Some(image) = svg {
@@ -3355,12 +3300,20 @@ impl<'a> Context<'a, '_> {
                 .saturating_sub(used.vertical_extras())
                 .max(0)
         } else {
-            local.block(
+            // A flex item establishes an independent formatting context. Include
+            // its floats in the natural height before applying height constraints.
+            let display = match display {
+                Display::Block | Display::Inline => Display::FlowRoot,
+                Display::ListItem => Display::FlowRootListItem,
+                other => other,
+            };
+            local.block_with_display(
                 BlockContent::Element(id),
                 href,
                 style,
                 0,
                 containing_width.max(1),
+                display,
             )
         };
         local.flush_pending_margin();
@@ -3370,34 +3323,33 @@ impl<'a> Context<'a, '_> {
             let content = constraints.main.orient(min_content_width, natural_height).0;
             constraints.content_minimum(author, used, content)
         });
+        let width = used
+            .margin_left
+            .saturating_add(used.border_width)
+            .saturating_add(margin_right)
+            .max(1);
+        // Synthesize at the bottom border edge, excluding the bottom margin.
+        let baselines = local.line_baselines.unwrap_or_else(|| {
+            LineBaselines::single(height.saturating_sub(resolve_vertical_margin(
+                style.margin.bottom,
+                containing_width,
+            )))
+        });
         (
-            InlineAtomic {
-                hit_node: None,
-                hit_regions: local.finish_atomic_hits(0, 0),
-                width: used
-                    .margin_left
-                    .saturating_add(used.border_width)
-                    .saturating_add(margin_right)
-                    .max(1),
-                height,
-                // Synthesize at the bottom border edge, excluding the bottom margin.
-                baselines: Some(local.line_baselines.unwrap_or_else(|| {
-                    LineBaselines::single(height.saturating_sub(resolve_vertical_margin(
-                        style.margin.bottom,
-                        containing_width,
-                    )))
-                })),
-                decorations: local.decorations,
-                text_boxes: local.text,
-                image_boxes: local.images_out,
-                order: local.order,
-            },
+            local.finish_atomic(width, height, Some(baselines), 0, 0),
             auto_minimum,
         )
     }
 
     fn append_atomic_output(&mut self, mut atomic: InlineAtomic, x: i32, y: i32) {
-        shift_atomic(&mut atomic, x, y);
+        atomic.translate(x, y);
+        self.overflow.append(
+            atomic.overflow,
+            self.decorations.len(),
+            self.text.len(),
+            self.images_out.len(),
+            self.click_regions.len(),
+        );
         let text_offset = self.text.len();
         let image_offset = self.images_out.len();
         self.order.extend(
@@ -5467,28 +5419,59 @@ impl<'a> Context<'a, '_> {
         }
 
         let normal_y = self.y;
-        let (available_x, available_width) =
-            self.available_around_floats(containing_x, containing_width, normal_y);
-        let used = resolve_block_horizontal(style, available_width);
-        let margin_right = resolve_margin(style.margin.right, available_width).unwrap_or(0);
-        let float_containing_x = match side {
-            FloatSide::Left | FloatSide::None => available_x,
-            FloatSide::Right => available_x
-                .saturating_add(available_width)
-                .saturating_sub(margin_right)
-                .saturating_sub(used.border_width)
-                .saturating_sub(used.margin_left),
+        // A later float cannot start above an earlier one, even if the earlier
+        // float had to drop below a crowded line.
+        let mut float_y = self.floats.last().map_or(normal_y, |f| normal_y.max(f.y));
+        style = flex_item_zero_auto_margins(style);
+        let (float_containing_x, margin_box_width, basis) = loop {
+            let (left, available) =
+                self.available_around_floats(containing_x, containing_width, float_y);
+            // Earlier floats constrain placement and auto widths. Specified
+            // percentages still resolve against the entire containing block.
+            let basis = if style.width.is_some() {
+                containing_width
+            } else {
+                available
+            };
+            let used = resolve_block_horizontal(style, basis);
+            let width = used
+                .margin_left
+                .saturating_add(used.border_width)
+                .saturating_add(used.margin_right)
+                .max(1);
+            if width <= available || available >= containing_width {
+                let x = match side {
+                    FloatSide::Left | FloatSide::None => left,
+                    FloatSide::Right => left.saturating_add(available).saturating_sub(width),
+                };
+                break (x, width, basis);
+            }
+            // Two halves of an odd-width block round up independently. Give
+            // the second float the remaining pixel-aligned width.
+            if width - available == 1
+                && let Some(LengthPercentage::Percent(percent)) = style.width
+                && (percent * basis as f32).fract() == 0.5
+            {
+                style.width = Some(LengthPercentage::Px((percent * basis as f32).floor()));
+                continue;
+            }
+            let Some(bottom) = self
+                .floats
+                .iter()
+                .copied()
+                .filter(|f| f.overlaps_y(float_y))
+                .map(FloatBox::bottom)
+                .min()
+            else {
+                break (left, width, basis);
+            };
+            float_y = bottom;
         };
-        let margin_box_width = used
-            .margin_left
-            .saturating_add(used.border_width)
-            .saturating_add(margin_right)
-            .max(1);
 
         let outer_floats = std::mem::take(&mut self.floats);
         let saved_baselines = self.line_baselines.take();
         let saved_pending_margin = self.pending_margin.take();
-        self.y = normal_y;
+        self.y = float_y;
         style.inline.boxes = None;
         style.float_side = FloatSide::None;
         style.clear = Clear::None;
@@ -5496,14 +5479,14 @@ impl<'a> Context<'a, '_> {
             self.element_display(id, &element.tag_name)
         });
         if matches!(display, Display::Table | Display::InlineTable) {
-            self.table(id, style, float_containing_x, available_width);
+            self.table(id, style, float_containing_x, basis);
         } else {
             self.block(
                 BlockContent::Element(id),
                 href,
                 style,
                 float_containing_x,
-                available_width,
+                basis,
             );
         }
         self.flush_pending_margin();
@@ -5522,9 +5505,9 @@ impl<'a> Context<'a, '_> {
         self.pending_margin = saved_pending_margin;
         self.floats.push(FloatBox {
             x: float_containing_x,
-            y: normal_y,
+            y: float_y,
             width: margin_box_width,
-            height: float_bottom.saturating_sub(normal_y).max(0),
+            height: float_bottom.saturating_sub(float_y).max(0),
             side,
         });
     }
@@ -7051,27 +7034,15 @@ fn measure_intrinsic_text_run(
         .max(0)
 }
 
-fn shift_atomic(atomic: &mut InlineAtomic, x: i32, y: i32) {
-    for hit in &mut atomic.hit_regions {
-        hit.x = hit.x.saturating_add(x);
-        hit.y = hit.y.saturating_add(y);
-    }
-    for decoration in &mut atomic.decorations {
-        decoration.x = decoration.x.saturating_add(x);
-        decoration.y = decoration.y.saturating_add(y);
-    }
-    for text in &mut atomic.text_boxes {
-        text.x = text.x.saturating_add(x);
-        text.y = text.y.saturating_add(y);
-    }
-    for image in &mut atomic.image_boxes {
-        image.x = image.x.saturating_add(x);
-        image.y = image.y.saturating_add(y);
-    }
-}
-
 fn append_atomic(target: &mut InlineAtomic, mut child: InlineAtomic, x: i32, y: i32) {
-    shift_atomic(&mut child, x, y);
+    child.translate(x, y);
+    target.overflow.append(
+        child.overflow,
+        target.decorations.len(),
+        target.text_boxes.len(),
+        target.image_boxes.len(),
+        target.hit_regions.len(),
+    );
     let text_offset = target.text_boxes.len();
     let image_offset = target.image_boxes.len();
     target.order.extend(

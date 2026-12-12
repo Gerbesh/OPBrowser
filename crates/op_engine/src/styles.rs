@@ -5,10 +5,10 @@ use op_net::{NetworkContext, resolve_stylesheet_source};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const MAX_STYLESHEET_NODES: usize = 32;
+const MAX_STYLESHEET_NODES: usize = 64;
 // A page can split its base theme and navigation into many small sheets.
 // Bound distinct attempts separately from the retained text and time limits.
-const MAX_REQUESTS: usize = 20;
+const MAX_REQUESTS: usize = 48;
 const TEXT_BUDGET: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Default)]
@@ -180,6 +180,9 @@ fn load_with_text_budget(
     let mut cache: HashMap<String, Option<op_net::LoadedStylesheet>> = HashMap::new();
     let mut nodes = 0usize;
     let mut requests = 0usize;
+    // Each duplicate link needs its own cascade position. Bound those text
+    // copies separately so they cannot crowd out later distinct resources.
+    let mut duplicate_bytes = remaining;
 
     let mut stack = vec![document.root()];
     while let Some(node) = stack.pop() {
@@ -202,7 +205,10 @@ fn load_with_text_budget(
             };
 
             if let Some(Some(css)) = cache.get(&source) {
-                linked.insert(node, css);
+                if let Some(left) = duplicate_bytes.checked_sub(css.text.len()) {
+                    duplicate_bytes = left;
+                    linked.insert(node, css);
+                }
                 stack.extend(document.children(node).iter().rev());
                 continue;
             }
@@ -302,11 +308,11 @@ mod tests {
     #[test]
     fn late_stylesheets_reach_paint_without_exceeding_the_request_limit() {
         let mut html = String::from("<style>.panel{display:none}</style>");
-        for index in 1..=21 {
+        for index in 1..=MAX_REQUESTS + 1 {
             let css = match index {
-                17 => "@media (width>=48rem){.panel{display:block}}".to_owned(),
-                20 => ".panel{color:blue}".to_owned(),
-                21 => ".panel{display:none}".to_owned(),
+                26 => "@media (width>=48rem){.panel{display:block}}".to_owned(),
+                MAX_REQUESTS => ".panel{color:blue}".to_owned(),
+                n if n > MAX_REQUESTS => ".panel{display:none}".to_owned(),
                 _ => format!(".unused{index}{{display:none}}"),
             };
             html.push_str(&format!(
@@ -327,7 +333,7 @@ mod tests {
                 .unwrap()
                 .linked_stylesheet_texts
                 .len(),
-            21
+            MAX_REQUESTS + 1
         );
         assert!(page.display_list.commands.iter().any(|cmd| matches!(
             cmd, op_paint::PaintCommand::Text { text, color, .. }
@@ -337,6 +343,17 @@ mod tests {
         assert!(!narrow.display_list.commands.iter().any(|cmd| matches!(
             cmd, op_paint::PaintCommand::Text { text, .. } if text == "Panel"
         )));
+    }
+
+    #[test]
+    fn duplicate_links_are_bounded_by_bytes_and_node_count() {
+        let link = "<link rel=stylesheet href='data:text/css,a{}'>";
+        let document = parse_document(&link.repeat(MAX_STYLESHEET_NODES + 1));
+        let network = NetworkContext::default();
+        let load =
+            |budget| load_with_text_budget(&network, &document, "https://example.test/", budget);
+        assert_eq!(load(6).texts.len(), 3);
+        assert_eq!(load(TEXT_BUDGET).texts.len(), MAX_STYLESHEET_NODES);
     }
 
     #[test]

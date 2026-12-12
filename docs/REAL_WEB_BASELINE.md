@@ -1,5 +1,18 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Pikabu and Habr article feeds
+
+Compared the original Release probe at `ad766ed` with the updated build. The five-site run used fresh processes at 1280 by 720, two workers, a 65 second timeout and 1300 ms settling. The observations concern the first screen. Public feeds changed between requests.
+
+| Page | Connected nodes | Paint commands | Visible result |
+| --- | ---: | ---: | --- |
+| Pikabu home | 6295 to 6342 | 850 to 860 | The navigation used to be the last visible row. Topic chips, the hot feed introduction, first post title and right column now appear. There is empty space above the header and several missing images. |
+| Habr articles | 5553 to 5538 | 644 to 1062 | The dark header and styled article cards appear. Closed filters no longer overlap the first headline. An empty top banner remains. Seven script failures persist. |
+
+The Pikabu page had floated columns inside a flex item. On an isolated copy without scripts or external images, the body grew from 264 to 6926 CSS pixels after the layout fixes. Additional styling on Habr increased reported CSS diagnostics from 37 to 143. Its public run took 9.94 s versus 6.48 s in the control. Network timings from individual runs vary.
+
+A separate cost check used one local Habr response with styles embedded in source order, scripts and external images disabled. The original build processed 20 unique sheets (45,629 bytes) or all 47 (301,701 bytes). Across five runs per case with no settling delay, median load time rose from 414 to 1186 ms and median peak process working set from 27.63 to 53.48 MiB. This isolates extra CSS work from HTTP. With all sheets and the clip fix, the updated screenshot matched a local reference with the closed filters removed from layout. No site markup, cookies or captures are included in the repository.
+
 ## 12 December 2026 - Responsive grid header
 
 Compared the Release probe at `495f163` with the grid build in fresh processes, with 1300 ms settling. The MDN JavaScript page served 3752 connected nodes and 49 CSS diagnostics on each run. Its compact header uses three columns and its desktop header uses four, with the menu inside a contents wrapper.
