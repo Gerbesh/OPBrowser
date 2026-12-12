@@ -1,5 +1,9 @@
 # Current Project Status
 
+## Responsive screen styles (12 December 2026)
+
+The [media evaluator](CSS-Syntax-Foundation.md) supports range comparisons, initial font units, bounded calculations and a fixed desktop profile. Resizing applies cached conditional sheets and their profiles without a second CSS request. The [responsive navigation example](../examples/css/media-queries.html) switches at 768 CSS pixels. The [live comparison](../docs/REAL_WEB_BASELINE.md) distinguishes style diagnostics from visible rendering.
+
 ## Flexbox in horizontal writing mode (12 December 2026)
 
 Rows and columns support both directions, stable item order, wrapping and reverse wrapping. Items share space through growth, shrinkage, automatic margins and alignment. The layout engine resolves percentage gaps against the corresponding content dimension. Minimum and maximum heights affect flex sizing and alignment.

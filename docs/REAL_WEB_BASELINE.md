@@ -1,5 +1,16 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - Media evaluation with unchanged stylesheet limits
+
+Compared the Release probe at `6b65cfc` with the media evaluator at 1280 by 720. Both used eight distinct stylesheet attempts, one worker, a 45-second process limit and 1300 ms settling. The two sites were fetched independently. Each pair of native screenshots had zero differing pixels.
+
+| Site | Unsupported media conditions | Total CSS diagnostics | Connected DOM nodes | Paint commands |
+| --- | ---: | ---: | ---: | ---: |
+| GitHub Explore | 357 to 0 | 462 to 105 | 3950 to 3957 | 1765 to 1802 |
+| MDN JavaScript | 19 to 0 | 67 to 48 | 3752 to 3752 | 758 to 758 |
+
+GitHub used compact ranges, mouse and preference features and resolution alternatives. MDN also used calculated thresholds at 800 and 1072 CSS pixels. These counts cover only styles the engine processed. The navigation remained expanded. A separate inspection of the public CSS found menu selectors in sheet 17 of 17, outside this loading budget. Local logs and page images are excluded from the repository.
+
 ## 12 December 2026 - Automatic minimums in rows and columns
 
 Compared a clean archive of `52756ca` with the automatic-minimum implementation using the same Rust Release profile, native WinHTTP and GDI. Both ran `tools/live_web_suite.py` at 1280 by 720 with 1300 ms settling, a 23-second process limit and one worker. Pikabu and Wikipedia were retried as a pair with a 60-second limit and two workers. Public responses were fetched independently. Raw screenshots, response details and logs stay local.

@@ -22,6 +22,13 @@ impl LoadedStylesheets {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct ColorProfile {
+    pub(super) sheet: NodeId,
+    name: String,
+    bytes: Vec<u8>,
+}
+
 /// Load bounded CSS @color-profile resources from inline and linked sheets.
 /// URLs are resolved from the stylesheet's own address. No arbitrary file
 /// reads bypass the normal network request filter.
@@ -30,10 +37,10 @@ pub(super) fn load_color_profiles(
     document: &Document,
     document_address: &str,
     linked: &LoadedStylesheets,
-) -> HashMap<String, Vec<u8>> {
+) -> Vec<ColorProfile> {
     const MAX_PROFILES: usize = 8;
     const MAX_PROFILE_BYTES: usize = 1024 * 1024;
-    let mut profiles = HashMap::new();
+    let mut profiles = Vec::new();
     let mut remaining = MAX_PROFILE_BYTES;
     let mut requests = 0usize;
     let mut stack = vec![document.root()];
@@ -44,7 +51,10 @@ pub(super) fn load_color_profiles(
             break;
         }
         let css = if let Some(element) = document.element(id) {
-            if element.tag_name.eq_ignore_ascii_case("style") {
+            if element.tag_name.eq_ignore_ascii_case("style")
+                && is_css_type(element)
+                && attribute(element, "media").is_none_or(op_css::media_may_match_screen)
+            {
                 let mut text = String::new();
                 let mut children = document
                     .children(id)
@@ -93,13 +103,64 @@ pub(super) fn load_color_profiles(
                     remaining.min(MAX_PROFILE_BYTES),
                 ) {
                     remaining = remaining.saturating_sub(bytes.len());
-                    profiles.insert(name, bytes);
+                    // Keep duplicate names in source order. A later sheet can
+                    // become inactive after a resize or media attribute change.
+                    profiles.push(ColorProfile {
+                        sheet: id,
+                        name,
+                        bytes,
+                    });
                 }
             }
         }
         stack.extend(document.children(id).iter().rev().copied());
     }
     profiles
+}
+
+fn active_color_profiles<'a>(
+    profiles: &'a [ColorProfile],
+    document: &Document,
+    (width, height): (i32, i32),
+) -> HashMap<&'a str, &'a [u8]> {
+    let mut active = HashMap::new();
+    for profile in profiles {
+        let Some(element) = document.element(profile.sheet) else {
+            continue;
+        };
+        // A detached sheet may still have a live JavaScript handle.
+        let connected = std::iter::successors(Some(profile.sheet), |id| document.node(*id)?.parent)
+            .any(|id| id == document.root());
+        if connected
+            && is_css_type(element)
+            && (!element.tag_name.eq_ignore_ascii_case("link")
+                || is_enabled_stylesheet_link(element))
+            && attribute(element, "media")
+                .is_none_or(|value| op_css::media_matches_screen(value, width, height))
+        {
+            active.insert(profile.name.as_str(), profile.bytes.as_slice());
+        }
+    }
+    active
+}
+
+pub(super) fn apply_color_profiles(
+    profiles: &[ColorProfile],
+    document: &Document,
+    viewport: (i32, i32),
+    styles: &mut op_css::StyleMap,
+) {
+    let active = active_color_profiles(profiles, document, viewport);
+    if active.is_empty() {
+        return;
+    }
+    let mut converted = HashMap::new();
+    styles.resolve_custom_profile_colors(|name, channels| {
+        let profile = *active.get(name)?;
+        *converted
+            .entry((name.to_owned(), channels))
+            .or_insert_with(|| op_image::convert_icc_rgb(profile, channels).ok())
+    });
 }
 
 pub(super) fn load(network: &NetworkContext, document: &Document, base: &str) -> LoadedStylesheets {
@@ -166,6 +227,14 @@ pub(super) fn load(network: &NetworkContext, document: &Document, base: &str) ->
 }
 
 fn is_active_stylesheet_link(element: &op_dom::ElementData) -> bool {
+    // Keep sheets that can become active after a resize. The cascade checks
+    // the actual viewport each time it processes the cached text.
+    is_enabled_stylesheet_link(element)
+        && is_css_type(element)
+        && attribute(element, "media").is_none_or(op_css::media_may_match_screen)
+}
+
+fn is_enabled_stylesheet_link(element: &op_dom::ElementData) -> bool {
     if attribute(element, "disabled").is_some() {
         return false;
     }
@@ -182,21 +251,12 @@ fn is_active_stylesheet_link(element: &op_dom::ElementData) -> bool {
             stylesheet = true;
         }
     }
-    if !stylesheet {
-        return false;
-    }
+    stylesheet
+}
 
-    if attribute(element, "type").is_some_and(|value| {
-        !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("text/css")
-    }) {
-        return false;
-    }
-
-    attribute(element, "media").is_none_or(|value| {
-        let value = value.trim();
-        value.is_empty()
-            || value.eq_ignore_ascii_case("all")
-            || value.eq_ignore_ascii_case("screen")
+fn is_css_type(element: &op_dom::ElementData) -> bool {
+    attribute(element, "type").is_none_or(|value| {
+        value.trim().is_empty() || value.trim().eq_ignore_ascii_case("text/css")
     })
 }
 
@@ -225,6 +285,44 @@ mod tests {
             stack.extend(document.children(node).iter().rev());
         }
         panic!("expected link");
+    }
+
+    #[test]
+    fn last_active_profile_wins_across_resize_and_sheet_removal() {
+        let mut document = parse_document(
+            r#"<style>@color-profile --accent { src: url("data:image/png,%01") }</style>
+               <link rel="stylesheet" media="(min-width: 600px)" href="wide.css">
+               <style media="print">@color-profile --accent { src: url("data:image/png,%03") }</style>"#,
+        );
+        let link = first_link(&document);
+        let mut linked = LoadedStylesheets::default();
+        linked.texts.insert(
+            link,
+            r#"@color-profile --accent { src: url("data:image/png,%02") }"#.into(),
+        );
+        // Distinct payloads exercise resource selection independently of ICC conversion.
+        let profiles = load_color_profiles(
+            &NetworkContext::default(),
+            &document,
+            "https://example.test/",
+            &linked,
+        );
+        assert_eq!(profiles.len(), 2);
+        let selected = |document: &Document, width| {
+            active_color_profiles(&profiles, document, (width, 500))["--accent"][0]
+        };
+        assert_eq!(selected(&document, 599), 1);
+        assert_eq!(selected(&document, 600), 2);
+        assert_eq!(selected(&document, 599), 1);
+        document
+            .element_mut(link)
+            .unwrap()
+            .attributes
+            .retain(|attr| attr.name != "media");
+        assert_eq!(selected(&document, 599), 2);
+        let parent = document.node(link).unwrap().parent.unwrap();
+        document.remove_child(parent, link).unwrap();
+        assert_eq!(selected(&document, 600), 1);
     }
 
     #[test]
@@ -307,6 +405,22 @@ mod tests {
             ("rel='stylesheet' href='a.css'", true),
             ("rel='STYLESHEET' media='screen' href='a.css'", true),
             ("rel='stylesheet' media='all' href='a.css'", true),
+            ("rel='stylesheet' media=' ' href='a.css'", true),
+            (
+                "rel='stylesheet' media='screen and (min-width: 2048px)'",
+                true,
+            ),
+            ("rel='stylesheet' media='print, (max-width: 400px)'", true),
+            ("rel='stylesheet' media='not print'", true),
+            (
+                "rel='stylesheet' media='print and (min-width: 400px)'",
+                false,
+            ),
+            ("rel='stylesheet' media='(unsupported-feature: 1px)'", false),
+            (
+                "rel='stylesheet' media='(min-width: 200px)' disabled",
+                false,
+            ),
             ("rel='alternate stylesheet' href='a.css'", false),
             ("rel='stylesheet' disabled href='a.css'", false),
             ("rel='stylesheet' media='print' href='a.css'", false),

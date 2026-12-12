@@ -295,7 +295,7 @@ struct PreparedDocument {
     computed_styles: ComputedStyleMap,
     stylesheet_addresses: std::collections::HashMap<op_dom::NodeId, String>,
     linked_stylesheet_texts: std::collections::HashMap<op_dom::NodeId, String>,
-    color_profiles: std::collections::HashMap<String, Vec<u8>>,
+    color_profiles: Vec<styles::ColorProfile>,
     scripts: ScriptReport,
     runtime: Option<op_js::JsRuntime>,
     script_diagnostics: Vec<String>,
@@ -962,23 +962,12 @@ impl PreparedDocument {
             self.style_viewport.1,
             &self.interaction,
         );
-        if !self.color_profiles.is_empty() {
-            let mut converted = std::collections::HashMap::new();
-            self.style_collection
-                .styles
-                .resolve_custom_profile_colors(|name, channels| {
-                    let key = (name.to_owned(), channels);
-                    if let Some(value) = converted.get(&key) {
-                        return *value;
-                    }
-                    let value = self
-                        .color_profiles
-                        .get(name)
-                        .and_then(|profile| op_image::convert_icc_rgb(profile, channels).ok());
-                    converted.insert(key, value);
-                    value
-                });
-        }
+        styles::apply_color_profiles(
+            &self.color_profiles,
+            &self.document,
+            self.style_viewport,
+            &mut self.style_collection.styles,
+        );
         self.computed_styles = compute_styles(&self.document, &self.style_collection.styles);
     }
 
@@ -1003,6 +992,8 @@ impl PreparedDocument {
             .retain(|id, _| document.node(*id).is_some());
         self.stylesheet_addresses
             .retain(|id, _| document.node(*id).is_some());
+        self.color_profiles
+            .retain(|profile| document.node(profile.sheet).is_some());
         self.images
             .elements
             .retain(|id, _| document.node(*id).is_some());
@@ -1806,7 +1797,7 @@ impl Engine {
             computed_styles,
             stylesheet_addresses: std::collections::HashMap::new(),
             linked_stylesheet_texts: std::collections::HashMap::new(),
-            color_profiles: std::collections::HashMap::new(),
+            color_profiles: Vec::new(),
             scripts: script_report,
             runtime,
             script_diagnostics: diagnostics,
@@ -3037,22 +3028,12 @@ impl Engine {
             &loaded.address,
             &linked_stylesheets,
         );
-        if !profiles.is_empty() {
-            let mut converted = std::collections::HashMap::new();
-            style_collection
-                .styles
-                .resolve_custom_profile_colors(|name, channels| {
-                    let key = (name.to_owned(), channels);
-                    if let Some(cached) = converted.get(&key) {
-                        return *cached;
-                    }
-                    let result = profiles
-                        .get(name)
-                        .and_then(|icc| op_image::convert_icc_rgb(icc, channels).ok());
-                    converted.insert(key, result);
-                    result
-                });
-        }
+        styles::apply_color_profiles(
+            &profiles,
+            &document,
+            (viewport_width, viewport_height),
+            &mut style_collection.styles,
+        );
         let computed_styles = compute_styles(&document, &style_collection.styles);
         let images = images::load(
             &self.network,
@@ -5462,6 +5443,93 @@ mod tests {
             op_css::Display::Block
         );
         assert_eq!(engine.active_style_errors().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn media_attributes_and_rules_reflow_without_refetching_linked_css() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        use std::time::Duration;
+
+        // Media em/rem units use the initial 16px font, even with a 32px root.
+        const HTML: &str = "<html><head>\
+            <style>html{font-size:32px} .narrow,.wide{display:none}</style>\
+            <style media='(width < 48rem)'>\
+                .narrow{display:block} .label{color:#ff0000;font-size:17px}\
+            </style>\
+            <link rel='stylesheet' href='/wide.css' media='screen and (min-width: 48em)'>\
+            <style>@media (min-width:48rem){.label{font-size:27px}}</style>\
+            </head><body><p class='narrow'>Narrow</p><p class='wide'>Wide</p>\
+            <p class='label'>Label</p></body></html>";
+        const CSS: &str = ".wide{display:block} .label{color:#0000ff;font-size:22px}";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        // Keep accepting requests through both reflows so a duplicate fetch is observable.
+        let (stop, stopped) = channel::<()>();
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            loop {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        match stopped.recv_timeout(Duration::from_millis(5)) {
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            _ => break,
+                        }
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let request = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                let path = request.split_whitespace().nth(1).unwrap();
+                paths.push(path.to_owned());
+                let (mime, body) = match path {
+                    "/index.html" => ("text/html", HTML),
+                    "/wide.css" => ("text/css", CSS),
+                    _ => panic!("unexpected request: {request}"),
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            paths
+        });
+
+        let mut engine = Engine::new();
+        let narrow = engine
+            .navigate(&format!("{address}/index.html"), 767, 500)
+            .unwrap();
+        let wide = engine.reflow(768, 500).unwrap();
+        let narrow_again = engine.reflow(767, 500).unwrap();
+        drop(stop);
+        assert_eq!(server.join().unwrap(), ["/index.html", "/wide.css"]);
+        for (page, is_wide) in [(&narrow, false), (&wide, true), (&narrow_again, false)] {
+            let list = &page.display_list;
+            assert_eq!(contains_text(list, "Narrow"), !is_wide);
+            assert_eq!(contains_text(list, "Wide"), is_wide);
+            // The later @media rule wins on font size but preserves the linked color.
+            let expected = if is_wide {
+                (0, 0, 255, 27)
+            } else {
+                (255, 0, 0, 17)
+            };
+            assert!(list.commands.iter().any(|command| matches!(
+                command,
+                PaintCommand::Text { text, color, font_size, .. }
+                    if text == "Label" && (color.r, color.g, color.b, *font_size) == expected
+            )));
+        }
+        assert!(engine.active_style_errors().unwrap().is_empty());
     }
 
     #[test]

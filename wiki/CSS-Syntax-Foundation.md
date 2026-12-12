@@ -1,5 +1,15 @@
 # CSS Syntax Foundation
 
+## Responsive styles on screen (12 December 2026)
+
+Open the [responsive example](../examples/css/media-queries.html) and resize the viewport across 768 CSS pixels. Below the threshold the compact menu and stacked panels appear. At the threshold the full navigation and a horizontal layout appear. A [stylesheet media attribute](Stylesheet-Loading.md) and an at-rule share the evaluator.
+
+- Width and height support exact, min/max and comparison forms such as `(width<=767.98px)` and `(32em <= width < 48rem)`. Square viewports are portrait.
+- The [media query length rules](https://www.w3.org/TR/mediaqueries-4/#units) use the initial font size. In OPBrowser `48rem` and `48em` both equal 768px even if the page changes the root font.
+- Lengths in media queries can use `calc()` with px, em, rem, parentheses, sums, differences and multiplication or division by numbers. Limits are 512 tokens and 16 nested levels inside a calculation. Ordinary CSS declarations do not gain math support from this evaluator.
+- Screen, all, print, only, not, comma lists, and grouped conditions using and/or are supported. Query nesting is limited to 32 levels. Unsupported conditions are skipped with a fixed diagnostic.
+- The current desktop defaults are light colors, a fine pointer with hover, no forced colors and no motion preference. The renderer uses one output pixel per CSS pixel, equivalent to [96dpi](https://www.w3.org/TR/css-values-4/#resolution). No OS preference probing, JavaScript media listeners or live device changes are implemented.
+
 ## Focus selector parity with original DOM activeElement (20 October 2026)
 
 Original CSS :focus/:focus-within/:focus-visible state now stays aligned with the host-driven JS document.activeElement reference, not just Tab's internal selection. Mouse focus transitions update the active element and fire focus/blur-related DOM events before click callbacks, while keyboard-driven changes retain visible focus styling and auto-scroll. The document property is read-only to scripts. Programmatic Element.focus/blur and detailed focus/caret/IME semantics still require implementation.

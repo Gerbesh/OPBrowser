@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Screen media evaluation
+
+`op_css::media::Query` reads existing CSS tokens for both the rule parser and stylesheet collector. `Outcome` separates fixed results from conditions that need viewport dimensions. Unrecognized syntax has no result. `media::calc` evaluates typed length expressions using the same initial font size as computed styles. No new dependencies.
+
+`op_engine::styles` calls `media_may_match_screen` before loading a sheet. `PreparedDocument::refresh_styles` reevaluates retained sheets and `styles::ColorProfile` records keyed by source node. `media_matches_screen` selects applicable profiles in load order. The last active definition of a name wins.
+
 ## 12 December 2026 - Automatic flex minimums
 
 `op_css::ComputedStyle::{min_width,min_height}` keep `None` for `auto` and `Some(LengthPercentage::ZERO)` for an explicit zero. Outside the automatic flex path the layout style resolves absent minimums to zero.

@@ -2,6 +2,24 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S143",
+      "title": "Media queries and stylesheet attributes across a viewport change",
+      "status": "Range, typed calc, cached sheets, color profiles and native pixel transitions tested",
+      "steps": [
+        {"path": "crates/op_engine/src/styles.rs", "symbol": "fn is_active_stylesheet_link"},
+        {"path": "crates/op_css/src/media.rs", "symbol": "fn media_may_match_screen"},
+        {"path": "crates/op_css/src/style.rs", "symbol": "fn stylesheet_media_matches"},
+        {"path": "crates/op_css/src/parser.rs", "symbol": "fn parse_stylesheet_at_viewport"},
+        {"path": "crates/op_css/src/media.rs", "symbol": "fn matches_query_list"},
+        {"path": "crates/op_css/src/media/calc.rs", "symbol": "fn length_px"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn refresh_styles"},
+        {"path": "crates/op_engine/src/styles.rs", "symbol": "fn apply_color_profiles"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn media_attributes_and_rules_reflow_without_refetching_linked_css"},
+        {"path": "crates/op_browser/src/main.rs", "symbol": "fn fractional_media_breakpoint_repaints_native_pixels_on_resize"}
+      ],
+      "limitation": "Fixed desktop preferences and 1x raster scale. No scripted media query lists or automatic image refetch on resize."
+    },
+    {
       "id": "S142",
       "title": "Automatic flex minimums from CSS to native pixels",
       "status": "Automatic and explicit minima, wrapping, growth, shrinkage, overflow and Windows pixels tested",

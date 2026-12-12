@@ -1,5 +1,14 @@
 # OPBrowser Code Slices
 
+## S143 - Responsive styles from the source to native pixels
+
+1. The engine considers supported screen links even if a width test currently fails. Keep text and profile data associated with the source DOM node.
+2. On initial style collection and on resize, evaluate each style or link media attribute. Parse matching sheets in DOM order. Use the same query evaluator for nested `@media` blocks.
+3. Compute size ranges in CSS pixels. Resolve `em` and `rem` from the initial 16px font and keep fractional thresholds. Check units inside `calc()` before comparing.
+4. Select active color profiles, compute styles and reflow. The HTTP test sees a single CSS fetch across 767, 768 and 767px. A separate Windows test sees the same pixel change from red to blue and back.
+
+See the [example](../examples/css/media-queries.html). The screen profile is fixed. Resizing does not rediscover images or invoke a JavaScript media listener.
+
 ## S142 - Automatic flex minimums to Windows pixels
 
 1. Preserve `min-width:auto` and `min-height:auto` through the CSS cascade. Explicit lengths and percentages, including zero, use the authored minimum.
@@ -1689,8 +1698,8 @@ scroll-aware click regions independently of presentation.
 
 External stylesheet loads are bounded and nonfatal: up to 32 link nodes, 8 distinct
 requests, 1 MiB per stylesheet and 2 MiB decoded CSS per document. The current activation
-subset accepts normal screen/all stylesheets and skips alternate/disabled/print links.
-Resize reflow reuses retained author/computed styles without refetching CSS.
+subset accepts screen-capable queries and skips alternate, disabled and print-only links.
+Resize reflow rechecks media conditions on retained stylesheets without fetching CSS again.
 
 Block sizing now accepts `margin`/`padding` shorthands and side longhands; margin supports
 `auto`, negatives and percentages while padding rejects negatives. Width/height and min/max

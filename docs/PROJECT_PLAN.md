@@ -1,5 +1,11 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Responsive CSS on screen
+
+Implemented comparisons and two-sided ranges, initial em/rem units, bounded length arithmetic, orientation and desktop media features. Inline and cached linked stylesheets and their color profiles respond to a viewport change. The [offline example](../examples/css/media-queries.html) switches at 768 CSS pixels.
+
+With the original eight-request limit, unsupported media diagnostics fell from 357 to zero on GitHub Explore and from 19 to zero on MDN. The two viewports stayed visually unchanged. The [public comparison](REAL_WEB_BASELINE.md) separates query coverage from stylesheet availability. OS preference changes, JavaScript media lists, general CSS math and image changes on resize remain open.
+
 ## 12 December 2026 - Automatic flex item minimums (R2d partial)
 
 The CSS cascade distinguishes automatic minimums from explicit zero. Non-scrollable row items use measured content widths and columns reuse natural block heights. The line builder considers these minimums when wrapping, then distributes flexible space from the original bases and freezes constrained items. See the [local example](../examples/css/flex-minimums.html).

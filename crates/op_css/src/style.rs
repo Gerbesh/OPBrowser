@@ -4,6 +4,7 @@ use crate::{
     TokenKind, parse_declaration_list, parse_stylesheet, parse_stylesheet_at_viewport,
 };
 use op_dom::{Document, NodeId, NodeKind};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,10 +287,14 @@ fn collect_stylesheet_rules(
     next_source_order: &mut usize,
 ) {
     let css = document.element(node).and_then(|element| {
+        // Check the current viewport on each collection, even for cached links.
+        // Skip inactive sheets before reading their text or parsing their rules.
+        let mut applies = || stylesheet_media_matches(element, node, viewport, errors);
         if element.tag_name.eq_ignore_ascii_case("style") && is_css_style_element(element) {
-            Some(descendant_text(document, node))
+            applies().then(|| Cow::Owned(descendant_text(document, node)))
         } else {
-            linked_stylesheets.get(&node).cloned()
+            let linked = linked_stylesheets.get(&node)?;
+            applies().then_some(Cow::Borrowed(linked.as_str()))
         }
     });
 
@@ -308,6 +313,27 @@ fn collect_stylesheet_rules(
             next_source_order,
         );
     }
+}
+
+fn stylesheet_media_matches(
+    element: &op_dom::ElementData,
+    node: NodeId,
+    viewport: Option<(i32, i32)>,
+    errors: &mut Vec<StyleError>,
+) -> bool {
+    let Some(media) = attribute_value(element, "media") else {
+        return true;
+    };
+    crate::media::matches_attribute(media, viewport).unwrap_or_else(|| {
+        errors.push(StyleError {
+            node,
+            error: CssError {
+                offset: 0,
+                message: "unsupported @media condition was ignored".into(),
+            },
+        });
+        false
+    })
 }
 
 fn append_parsed_rules(
@@ -1528,6 +1554,67 @@ mod tests {
         assert_eq!(colors.len(), 3);
         assert!(colors[0].source_order < colors[1].source_order);
         assert!(colors[1].source_order < colors[2].source_order);
+    }
+
+    #[test]
+    fn stylesheet_media_attributes_recheck_cached_links_and_embedded_rules_in_order() {
+        let document = parse_document(
+            "<style id='base' media=' '>p { color:black }</style>\
+             <style id='narrow' media='(max-width: 599px)'>p { color:red }</style>\
+             <link id='wide' rel='stylesheet' media='screen and (min-width: 600px)'>\
+             <style id='last' media='print, screen'>p { color:green }</style>\
+             <p>x</p>",
+        );
+        let id = |name| element_by_id(&document, name);
+        let linked = HashMap::from([(
+            id("wide"),
+            "@media (min-height: 400px) { p { color:blue } }".to_owned(),
+        )]);
+        let p = first_element_by_tag(&document, "p");
+        let sources = |width, height| {
+            let collected =
+                collect_author_styles_with_linked_at_viewport(&document, &linked, width, height);
+            assert!(collected.errors.is_empty(), "{:?}", collected.errors);
+            collected
+                .styles
+                .declarations_for(p)
+                .iter()
+                .map(|matched| matched.style_node)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sources(599, 400), [id("base"), id("narrow"), id("last")]);
+        assert_eq!(sources(600, 400), [id("base"), id("wide"), id("last")]);
+        assert_eq!(sources(600, 399), [id("base"), id("last")]);
+        assert_eq!(sources(599, 400), [id("base"), id("narrow"), id("last")]);
+    }
+
+    #[test]
+    fn unsupported_sheet_media_reports_only_processed_sources_and_skips_their_css() {
+        let document = parse_document(
+            "<style id='unknown' media='(unknown-feature: 1px)'>p { broken }</style>\
+             <style media='print'>p { broken }</style>\
+             <style type='text/plain' media='(unknown-feature: 1px)'>p { broken }</style>\
+             <link rel='stylesheet' media='(unknown-feature: 1px)'>\
+             <link id='cached' rel='stylesheet' media='(unknown-feature: 1px)'>\
+             <style media='screen'>p { color:green }</style><p>x</p>",
+        );
+        let cached = element_by_id(&document, "cached");
+        let linked = HashMap::from([(cached, "p { broken }".to_owned())]);
+        let collected = collect_author_styles_with_linked_at_viewport(&document, &linked, 800, 600);
+        assert_eq!(collected.errors.len(), 2);
+        assert_eq!(
+            collected.errors[0].node,
+            element_by_id(&document, "unknown")
+        );
+        assert_eq!(collected.errors[1].node, cached);
+        for error in &collected.errors {
+            assert_eq!(
+                error.error.message,
+                "unsupported @media condition was ignored"
+            );
+        }
+        let p = first_element_by_tag(&document, "p");
+        assert_eq!(collected.styles.declarations_for(p).len(), 1);
     }
 
     #[test]

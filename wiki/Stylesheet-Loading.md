@@ -23,11 +23,14 @@ A `<link>` participates when:
 - `rel` does not contain `alternate`;
 - `disabled` is absent;
 - `type` is absent, empty, or `text/css`;
-- `media` is absent, empty, `all`, or `screen`;
+- `media` is absent, empty or potentially matches the supported screen profile;
 - `href` exists and resolves under the source policy.
 
-Full media-query evaluation is not implemented yet. `print` and other media values are
-currently skipped instead of guessed.
+A supported width or height query can become true on resize, so the engine can load
+the sheet before it matches. Print-only and unsupported links are skipped. The
+[media evaluator](CSS-Syntax-Foundation.md) checks both style and link attributes
+again during every style collection. Cached color profiles follow the active sheet
+in initial source order. Profile discovery does not interpret nested media blocks.
 
 ## Loading and budgets
 
@@ -84,7 +87,7 @@ Resize reflow therefore does not refetch external CSS or rerun stylesheet discov
 This milestone does not implement:
 
 - `@import` resource loading;
-- general media queries;
+- full media feature coverage and JavaScript media listeners;
 - `<base>`-element URL changes for stylesheet resolution;
 - CSS `url(...)` subresources such as fonts/background images;
 - preload/module/style-set behavior;

@@ -6,6 +6,8 @@ use crate::{MatchedDeclaration, PseudoElement, Specificity, StyleMap, StyleSourc
 use op_dom::{Document, ElementData, NodeId};
 use std::collections::HashMap;
 
+pub(crate) const INITIAL_FONT_SIZE_PX: f32 = 16.0;
+
 pub type CustomPropertyMap = HashMap<String, Vec<TokenKind>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -630,7 +632,7 @@ impl ComputedStyle {
             clear: Clear::None,
             inset: InsetEdges::AUTO,
             color: CssColor::BLACK,
-            font_size_px: 16.0,
+            font_size_px: INITIAL_FONT_SIZE_PX,
             font_weight: ComputedFontWeight::Normal,
             font_style: FontStyle::Normal,
             line_height: ComputedLineHeight::Normal,
@@ -3625,7 +3627,7 @@ fn absolute_or_font_relative_px(value: f32, unit: &str, font_px: f32) -> Option<
     let factor = match unit.to_ascii_lowercase().as_str() {
         "px" => 1.0,
         "em" => font_px,
-        "rem" => ComputedStyle::initial().font_size_px,
+        "rem" => INITIAL_FONT_SIZE_PX,
         "in" => 96.0,
         "cm" => 96.0 / 2.54,
         "mm" => 96.0 / 25.4,

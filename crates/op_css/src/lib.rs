@@ -6,6 +6,7 @@
 mod color;
 mod computed;
 mod custom;
+mod media;
 mod named;
 mod parser;
 mod style;
@@ -20,6 +21,7 @@ pub use computed::{
     Overflow, PaddingEdges, PointerEvents, Position, TableLayout, TextAlign, TextDecorationLine,
     TextTransform, VerticalAlign, Visibility, WhiteSpace, compute_styles,
 };
+pub use media::{media_matches_screen, media_may_match_screen};
 pub use parser::{
     parse_color_profiles, parse_declaration_list, parse_stylesheet, parse_stylesheet_at_viewport,
 };

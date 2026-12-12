@@ -4180,3 +4180,10 @@ This file is append-only project history.
 - The engine integration test assumed the first frame always finished within a 4ms interval. It failed in the workspace suite and in isolation when the first poll legitimately ran a callback.
 - Check the initial paint, bound the reported wait against the interval and retain both callback results in the DOM. This verifies order and self-cancellation even when both callbacks run in one batch. The browser scheduler is unchanged.
 - Ran 50 ordinary repetitions and 50 with the first poll delayed by 12ms in a temporary test harness. All passed. Formatting, strict Clippy, 1,117 workspace tests, startup and all four flex examples passed.
+
+## 2026-12-12 - Screen conditions and responsive stylesheet activation
+
+- Replaced the px-only media parser with a shared token evaluator. Added fractional and chained comparisons, typed calculation of length thresholds, grouped conditions and desktop features. A malformed condition cannot become active through negation.
+- Retained potentially matching links and reevaluated media attributes on resize. Color profiles stay associated with their original sheet. Verified a single loopback CSS fetch, profile selection, cascade order and native pixel changes at 767, 768 and 767px.
+- The [example](../examples/css/media-queries.html) uses a sized navigation row because nested flex intrinsic widths still omit some gaps. Verified formatting, strict Clippy, 1,133 workspace tests, startup, both offline smoke checks and generated code links.
+- With unchanged loading limits the [public comparison](REAL_WEB_BASELINE.md) found zero unsupported media conditions in the processed sheets on GitHub Explore and MDN. Neither viewport changed. GitHub served additional navigation styles beyond the eight-request cutoff.

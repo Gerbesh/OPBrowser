@@ -871,6 +871,30 @@ mod overflow_tests {
     }
 
     #[test]
+    fn fractional_media_breakpoint_repaints_native_pixels_on_resize() {
+        let mut engine = Engine::new();
+        // Put the narrow rule last so rounding 767.98px up would hide the wide color.
+        let narrow = engine.set_html_page(
+            "<style>body{margin:0} div{width:96px;height:96px;background:#00f000}\
+             @media (width>=768px) and (hover:hover) and (pointer:fine){div{background:#0000f0}}\
+             @media (width<=767.98px){div{background:#f00000}}\
+             </style><body><div></div></body>",
+            767,
+            140,
+        );
+        let sample = |page: &op_paint::DisplayList, width| {
+            let pixels = op_platform_win::render_display_list_to_bgra(page, width, 140).unwrap();
+            rgb_at(&pixels, width, 48, 48)
+        };
+        let original = sample(&narrow, 767);
+        assert_eq!(original, (240, 0, 0));
+        let wide = engine.reflow(768, 140).unwrap();
+        assert_eq!(sample(&wide.display_list, 768), (0, 0, 240));
+        let narrow_again = engine.reflow(767, 140).unwrap();
+        assert_eq!(sample(&narrow_again.display_list, 767), original);
+    }
+
+    #[test]
     fn r2c_shorthand_flex_one_and_percentage_basis_control_painted_width() {
         let engine = Engine::new();
         let read = |html: &str| {

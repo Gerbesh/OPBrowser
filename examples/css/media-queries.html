@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OPBrowser - Responsive navigation</title>
+<style>
+body { margin: 0; background: #f1f3f6; color: #172e43; font-family: Arial; }
+header, nav, main, .spec { display: flex; align-items: center; }
+header { padding: 22px 32px; background: #172e43; color: white; }
+.brand { font-size: 22px; font-weight: bold; }
+nav, .menu { display: none; margin-left: auto; }
+nav { width: 272px; justify-content: space-between; }
+.current { color: #75e8c1; font-weight: bold; }
+main { margin: 32px; gap: 24px; align-items: stretch; }
+section { flex: 1; background: white; padding: 24px; }
+.label { font-size: 13px; font-weight: bold; color: #0c7165; }
+h1 { margin: 12px 0; font-size: 32px; line-height: 38px; }
+p { margin: 0; font-size: 16px; line-height: 24px; }
+.spec { background: #b7e5dc; padding: 24px; font-weight: bold; }
+.wide, .narrow { display: none; }
+@media (width >= 48rem) {
+    nav { display: flex; }
+    .wide { display: block; }
+}
+@media (width < calc(2rem * 2 + 44rem)) {
+    main { flex-direction: column; gap: 14px; }
+    .spec { background: #ffd2ad; }
+}
+</style>
+<style media="screen and (width < 768px)">
+.menu, .narrow { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">OPBrowser</div>
+  <nav><span class="current">Overview</span><span>Examples</span><span>Reference</span></nav>
+  <div class="menu current">Menu</div>
+</header>
+<main>
+  <section>
+    <div class="label">CSS / MEDIA QUERIES</div>
+    <h1 class="wide">Full navigation</h1>
+    <h1 class="narrow">Compact navigation</h1>
+    <p>Resize the window across 768 CSS pixels. The navigation and the panel layout change together.</p>
+  </section>
+  <div class="spec">
+    <div class="wide">Width at least 48rem</div>
+    <div class="narrow">Width below 48rem</div>
+  </div>
+</main>
+</body>
+</html>

@@ -175,7 +175,10 @@ impl Parser<'_> {
                         });
                         break;
                     };
-                    match media_query_matches(&self.tokens[index + 1..open], self.viewport) {
+                    match crate::media::matches_query_list(
+                        &self.tokens[index + 1..open],
+                        self.viewport,
+                    ) {
                         Some(true) => {
                             let mut nested = Parser {
                                 tokens: &self.tokens[open + 1..close],
@@ -320,132 +323,6 @@ impl Parser<'_> {
 
 /// A screen-only subset of CSS media queries. None means the condition uses
 /// syntax/features we cannot evaluate and must not be applied speculatively.
-fn media_query_matches(tokens: &[Token], viewport: Option<(i32, i32)>) -> Option<bool> {
-    let mut group_start = 0;
-    let mut parens = 0usize;
-    let mut unknown = false;
-    for index in 0..=tokens.len() {
-        let separator = if index == tokens.len() {
-            true
-        } else {
-            match tokens[index].kind {
-                TokenKind::OpenParen | TokenKind::Function(_) => {
-                    parens += 1;
-                    false
-                }
-                TokenKind::CloseParen => {
-                    parens = parens.saturating_sub(1);
-                    false
-                }
-                TokenKind::Comma if parens == 0 => true,
-                _ => false,
-            }
-        };
-        if separator {
-            match one_media_query_matches(&tokens[group_start..index], viewport) {
-                Some(true) => return Some(true),
-                Some(false) => {}
-                None => unknown = true,
-            }
-            group_start = index + 1;
-        }
-    }
-    if unknown { None } else { Some(false) }
-}
-
-fn one_media_query_matches(tokens: &[Token], viewport: Option<(i32, i32)>) -> Option<bool> {
-    let parts: Vec<_> = tokens
-        .iter()
-        .filter(|token| !matches!(token.kind, TokenKind::Whitespace))
-        .map(|token| &token.kind)
-        .collect();
-    let mut index = 0;
-    let mut inverted = false;
-    if matches!(parts.get(index), Some(TokenKind::Ident(word)) if word.eq_ignore_ascii_case("not"))
-    {
-        inverted = true;
-        index += 1;
-    } else if matches!(parts.get(index), Some(TokenKind::Ident(word)) if word.eq_ignore_ascii_case("only"))
-    {
-        index += 1;
-    }
-    let mut matches_screen = true;
-    if let Some(TokenKind::Ident(word)) = parts.get(index) {
-        if word.eq_ignore_ascii_case("screen") || word.eq_ignore_ascii_case("all") {
-            index += 1;
-        } else if word.eq_ignore_ascii_case("print") {
-            matches_screen = false;
-            index += 1;
-        } else {
-            return None;
-        }
-    }
-    if index == parts.len() && index == 0 {
-        return None;
-    }
-    let mut had_feature = false;
-    while index < parts.len() {
-        if had_feature || index > 0 {
-            if matches!(parts.get(index), Some(TokenKind::Ident(word)) if word.eq_ignore_ascii_case("and"))
-            {
-                index += 1;
-            } else if !matches!(parts.get(index), Some(TokenKind::OpenParen)) {
-                return None;
-            }
-        }
-        if !matches!(parts.get(index), Some(TokenKind::OpenParen)) {
-            return None;
-        }
-        let open = index;
-        let end =
-            ((open + 1)..parts.len()).find(|&pos| matches!(parts[pos], TokenKind::CloseParen))?;
-        let [TokenKind::Ident(feature), TokenKind::Colon, value] = &parts[open + 1..end] else {
-            return None;
-        };
-        let (width, height) = viewport?;
-        let feature_matches = if feature.eq_ignore_ascii_case("orientation") {
-            match value {
-                TokenKind::Ident(orientation) if orientation.eq_ignore_ascii_case("landscape") => {
-                    width >= height
-                }
-                TokenKind::Ident(orientation) if orientation.eq_ignore_ascii_case("portrait") => {
-                    height > width
-                }
-                _ => return None,
-            }
-        } else {
-            let requested = match value {
-                TokenKind::Dimension { number, unit } if unit.eq_ignore_ascii_case("px") => {
-                    number.parse::<f64>().ok()?
-                }
-                TokenKind::Number(number) if number == "0" => 0.0,
-                _ => return None,
-            };
-            let actual = if feature.ends_with("width") {
-                f64::from(width)
-            } else if feature.ends_with("height") {
-                f64::from(height)
-            } else {
-                return None;
-            };
-            match feature.to_ascii_lowercase().as_str() {
-                "min-width" | "min-height" => actual >= requested,
-                "max-width" | "max-height" => actual <= requested,
-                "width" | "height" => actual == requested,
-                _ => return None,
-            }
-        };
-        matches_screen &= feature_matches;
-        index = end + 1;
-        had_feature = true;
-    }
-    if inverted {
-        Some(!matches_screen)
-    } else {
-        Some(matches_screen)
-    }
-}
-
 fn supports_declaration_condition(tokens: &[Token]) -> bool {
     let tokens = trim_whitespace(tokens);
     let [
@@ -1399,7 +1276,7 @@ fn parse_nth_selector(
     })
 }
 
-fn find_matching_close_paren(tokens: &[Token], function_index: usize) -> Option<usize> {
+pub(crate) fn find_matching_close_paren(tokens: &[Token], function_index: usize) -> Option<usize> {
     let mut depth = 1_u32;
     for (index, token) in tokens.iter().enumerate().skip(function_index + 1) {
         match token.kind {
