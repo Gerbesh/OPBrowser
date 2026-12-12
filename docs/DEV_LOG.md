@@ -4243,3 +4243,9 @@ This file is append-only project history.
 - Pikabu's first high-priority story image appeared after the request limit. Collect bounded references before fetching and apply stable high, normal and low priorities. Preserve the existing shared transfer, decode, time and request budgets.
 - Four early image sources used WebP. Accept the image MIME type, validate the RIFF envelope and first chunk, then use the optional Microsoft WIC decoder for frame zero. Missing codec support retains alternate content.
 - Formatting, strict Clippy, 1229 workspace tests and startup passed on the isolated revision. The [live report](REAL_WEB_BASELINE.md) distinguishes verified request order and codec results from the remaining missing artwork.
+
+## 2026-12-12 - Advance client initialization through animation and mouse APIs
+
+- Reproduced YouTube's two startup exceptions on a local replay. Added cancellable animation frames to the page worker, one shared timestamp per frame batch and untrusted synthetic MouseEvent dispatch. Added the array and function methods used by the same client path. Splicing checks the resulting size before shifting indexed slots.
+- Tests cover frame ordering and cancellation across GC, microtasks, event prototypes and fields, sparse arrays, argument forwarding, errors and a visible label update on a real engine tick. Formatting, strict Clippy, 1238 workspace tests and startup passed for this revision.
+- The [public comparison](REAL_WEB_BASELINE.md) confirms the animation script now completes. One WeakMap error and 27 skipped scripts remain. The initial screen did not change.

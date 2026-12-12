@@ -1,5 +1,13 @@
 # OPBrowser Code Slices
 
+## S152 - Frame callback to event-driven repaint
+
+1. Register a callback on the page worker. Return a handle from the existing timer ID sequence and keep the closure reachable during idle collection. A frame cancellation affects only a frame handle.
+2. On an eligible host turn, use one monotonic timestamp for that group. Run a microtask checkpoint between callbacks. A callback can cancel a later one and schedule new work for a future frame.
+3. Construct and dispatch an untrusted MouseEvent. Its listener can use the native array methods, mutate a label and trigger repaint through the normal timer completion path. Tests verify the painted label, cancellation and nested frame order.
+
+The scheduler approximates 60 Hz and does not receive hardware refresh notifications. Script-created mouse events do not turn into trusted platform input.
+
 ## S151 - Image request priority and WebP decoding
 
 1. Collect up to 32 image references and 512 mask references in tree order. Sort high, normal and low priorities stably. Share a cache and a limit of eight distinct requests. Accept WebP from HTTP and data sources under the existing encoded byte budget.

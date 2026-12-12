@@ -1,5 +1,9 @@
 # OPBrowser: active project plan
 
+## 12 December 2026 - Animation frame callbacks and mouse events
+
+The page VM handles `requestAnimationFrame`, `cancelAnimationFrame` and script-created `MouseEvent` instances. The frame queue shares existing timer limits and uses a nominal 60 Hz interval. Added bounded array search, extraction, in-place editing and argument forwarding for client initialization. The [live report](REAL_WEB_BASELINE.md) tracks YouTube's remaining startup failures. A compositor signal and full native pointer event integration remain open.
+
 ## 12 December 2026 - Image request priority
 
 Pikabu's first explicitly high-priority story image was behind twelve earlier sources in a captured response. Order the eligible images by the author's `fetchpriority` hint before spending the eight available requests. Keep masks, backgrounds and generated images at normal priority. The [live comparison](REAL_WEB_BASELINE.md) still shows a missing post image. Request order alone does not establish visibility.

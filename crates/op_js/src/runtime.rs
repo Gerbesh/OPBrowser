@@ -19,16 +19,24 @@ const DEFAULT_INSTRUCTION_BUDGET: usize = 1_000_000;
 const DEFAULT_OBJECT_BUDGET: usize = 100_000;
 const DEFAULT_ENVIRONMENT_BUDGET: usize = 100_000;
 const DEFAULT_CALL_DEPTH_BUDGET: usize = 32;
+const MAX_CALL_ARGUMENTS: usize = 4096;
 const MAX_PENDING_TIMERS: usize = 64;
 const MAX_TOTAL_TIMERS: u32 = 512;
 const MAX_TIMER_DELAY_MS: u64 = 60_000;
 const MIN_INTERVAL_DELAY_MS: u64 = 4;
+// Frame callbacks run on the page worker. There is no compositor vsync
+// signal yet, so use a nominal 60 Hz cadence with the existing timer limits.
+const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const MAX_PENDING_MICROTASKS: usize = 256;
 const MAX_TOTAL_MICROTASKS: u32 = 1024;
 const MAX_PENDING_TEXT_REQUESTS: usize = 8;
 const MAX_TOTAL_TEXT_REQUESTS: u32 = 32;
 const MAX_HTTP_HEADERS: usize = 32;
 const MAX_HTTP_HEADER_BYTES: usize = 8192;
+
+#[cfg(test)]
+mod browser_api_tests;
+mod mouse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct EnvironmentId(usize);
@@ -143,6 +151,9 @@ enum BuiltinFunction {
     RegExpTest,
     RegExpExec,
     ArrayIncludes,
+    ArrayIndexOf,
+    ArraySlice,
+    ArraySplice,
     ArrayConcat,
     ArrayForEach,
     ArrayMap,
@@ -153,6 +164,7 @@ enum BuiltinFunction {
     ArrayShift,
     ArrayUnshift,
     FunctionCall,
+    FunctionApply,
     FunctionBind,
     DomGetElementById,
     DomGetElementsByTagName,
@@ -190,6 +202,7 @@ enum BuiltinFunction {
     DomEventConstructor,
     DomElementConstructor,
     DomCustomEventConstructor,
+    DomMouseEventConstructor,
     DomCreateEvent,
     DomInitEvent,
     DomStyleSetProperty,
@@ -218,6 +231,8 @@ enum BuiltinFunction {
     DomExceptionConstructor,
     DomExceptionToString,
     SetTimeout,
+    RequestAnimationFrame,
+    CancelAnimationFrame,
     ClearTimeout,
     SetInterval,
     ClearInterval,
@@ -345,13 +360,20 @@ pub struct DomElementSnapshot {
     pub text_content: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimerKind {
+    Timeout,
+    Interval(Duration),
+    AnimationFrame,
+}
+
 #[derive(Debug, Clone)]
 struct PendingTimer {
     id: u32,
     due: Instant,
     callback: JsValue,
     arguments: Vec<JsValue>,
-    interval: Option<Duration>,
+    kind: TimerKind,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1052,6 +1074,19 @@ impl Default for JsRuntime {
             .expect("original Function prototype exists")
             .properties
             .insert("call".into(), JsValue::Object(function_call));
+        let function_apply = runtime
+            .allocate_lifecycle_method("apply", BuiltinFunction::FunctionApply)
+            .expect("Function.prototype.apply fits VM initial budget");
+        runtime
+            .object_mut(function_apply)
+            .expect("Function.prototype.apply exists")
+            .properties
+            .insert("length".into(), JsValue::Number(2.0));
+        runtime
+            .object_mut(function_prototype)
+            .expect("original Function prototype exists")
+            .properties
+            .insert("apply".into(), JsValue::Object(function_apply));
         let function_bind = runtime
             .allocate_lifecycle_method("bind", BuiltinFunction::FunctionBind)
             .expect("Function.prototype.bind fits VM initial budget");
@@ -1160,6 +1195,9 @@ impl Default for JsRuntime {
             false,
             VariableKind::Const,
         );
+        runtime
+            .install_mouse_event_constructor(event_prototype)
+            .expect("MouseEvent fits the initial VM budget");
         runtime
             .install_error_constructor(
                 "ReferenceError",
@@ -1688,6 +1726,23 @@ impl JsRuntime {
             VariableKind::Const,
         );
         for (name, builtin) in [
+            (
+                "requestAnimationFrame",
+                BuiltinFunction::RequestAnimationFrame,
+            ),
+            (
+                "cancelAnimationFrame",
+                BuiltinFunction::CancelAnimationFrame,
+            ),
+        ] {
+            let function = self.allocate_lifecycle_method(name, builtin)?;
+            self.object_mut(function)?
+                .properties
+                .insert("length".into(), JsValue::Number(1.0));
+            // A wrapper installed on window must also be seen by bare calls.
+            self.install_global_binding(name, JsValue::Object(function), true, VariableKind::Var);
+        }
+        for (name, builtin) in [
             ("setTimeout", BuiltinFunction::SetTimeout),
             ("clearTimeout", BuiltinFunction::ClearTimeout),
             ("setInterval", BuiltinFunction::SetInterval),
@@ -1922,6 +1977,9 @@ impl JsRuntime {
         ]);
         for (name, builtin, length) in [
             ("includes", BuiltinFunction::ArrayIncludes, 1.0),
+            ("indexOf", BuiltinFunction::ArrayIndexOf, 1.0),
+            ("slice", BuiltinFunction::ArraySlice, 2.0),
+            ("splice", BuiltinFunction::ArraySplice, 2.0),
             ("concat", BuiltinFunction::ArrayConcat, 1.0),
             ("forEach", BuiltinFunction::ArrayForEach, 1.0),
             ("map", BuiltinFunction::ArrayMap, 1.0),
@@ -2548,6 +2606,76 @@ impl JsRuntime {
         }
     }
 
+    // Splice uses throwing writes/deletes. A hole deletes the destination
+    // property instead of writing undefined over it.
+    fn write_splice_slot(
+        &mut self,
+        id: ObjectId,
+        index: usize,
+        value: Option<JsValue>,
+    ) -> Result<(), JsError> {
+        let key = index.to_string();
+        let property = PropertyKey::Name(key.clone());
+        let flags = self.own_property_attributes(id, &property)?;
+        if let Some(value) = value {
+            let writable = match self.accessor_at(id, &key, "set")? {
+                Some(setter) => setter.is_some(),
+                None => flags.writable,
+            };
+            if !writable {
+                return Err(JsError::type_error("cannot overwrite read-only array slot"));
+            }
+            self.set_property(&JsValue::Object(id), &key, value)
+        } else {
+            if !flags.configurable {
+                return Err(JsError::type_error(
+                    "cannot delete non-configurable array slot",
+                ));
+            }
+            self.object_mut(id)?.properties.remove(&key);
+            self.set_property_attributes(id, property, PropertyAttributes::default())
+        }
+    }
+
+    fn splice_array(
+        &mut self,
+        id: ObjectId,
+        length: usize,
+        start: usize,
+        end: usize,
+        insert: impl ExactSizeIterator<Item = JsValue>,
+    ) -> Result<(), JsError> {
+        let tail = start + insert.len();
+        let retained = length - end;
+        let new_length = tail + retained;
+        // Move overlapping ranges away from the unread part of the tail.
+        let move_slot = |offset: usize| {
+            let source = (end + offset).to_string();
+            let value = if self.has_property(id, &source)? {
+                Some(self.get_property(&JsValue::Object(id), &source)?)
+            } else {
+                None
+            };
+            self.write_splice_slot(id, tail + offset, value)
+        };
+        if tail < end {
+            (0..retained).try_for_each(move_slot)?;
+            for index in (new_length..length).rev() {
+                self.write_splice_slot(id, index, None)?;
+            }
+        } else if tail > end {
+            (0..retained).rev().try_for_each(move_slot)?;
+        }
+        for (offset, item) in insert.enumerate() {
+            self.write_splice_slot(id, start + offset, Some(item))?;
+        }
+        self.set_property(
+            &JsValue::Object(id),
+            "length",
+            JsValue::Number(new_length as f64),
+        )
+    }
+
     fn install_json_methods(&mut self) -> Result<(), JsError> {
         let parse = self.allocate_lifecycle_method("parse", BuiltinFunction::JsonParse)?;
         let stringify =
@@ -2861,6 +2989,9 @@ impl JsRuntime {
     pub fn run_due_timers(&mut self, max_callbacks: usize) -> TimerReport {
         let mut report = TimerReport::default();
         report.failed += self.drain_microtasks();
+        // All animation callbacks selected in this turn see one timestamp.
+        // A callback requested from this batch waits for a later frame.
+        let frame_time = Instant::now();
         for _ in 0..max_callbacks.min(16) {
             let now = Instant::now();
             if let Some((index, _)) = self
@@ -2885,17 +3016,28 @@ impl JsRuntime {
                 .timers
                 .iter()
                 .enumerate()
-                .filter(|(_, timer)| timer.due <= now)
+                .filter(|(_, timer)| {
+                    if timer.kind == TimerKind::AnimationFrame {
+                        timer.due <= frame_time
+                    } else {
+                        timer.due <= now
+                    }
+                })
                 .min_by_key(|(_, timer)| (timer.due, timer.id))
             else {
                 break;
             };
-            let timer = self.timers.swap_remove(index);
+            let mut timer = self.timers.swap_remove(index);
             // Reinsert before callback so clearInterval can cancel itself.
-            if let Some(period) = timer.interval {
+            if let TimerKind::Interval(period) = timer.kind {
                 let mut next = timer.clone();
                 next.due = Instant::now() + period;
                 self.timers.push(next);
+            } else if timer.kind == TimerKind::AnimationFrame {
+                let elapsed = frame_time.saturating_duration_since(self.performance_origin);
+                timer
+                    .arguments
+                    .push(JsValue::Number(elapsed.as_secs_f64() * 1000.0));
             }
             report.fired += 1;
             let mut steps = 0;
@@ -7189,6 +7331,36 @@ impl JsRuntime {
                     call_depth + 1,
                 )
             }
+            FunctionImplementation::Builtin(BuiltinFunction::FunctionApply) => {
+                // Validate the callable before reading an array-like object's getters.
+                if !matches!(this_value, JsValue::Object(id) if self.object(id)?.function.is_some())
+                {
+                    return Err(JsError::type_error(
+                        "Function.prototype.apply needs a callable receiver",
+                    ));
+                }
+                let receiver = arguments.first().cloned().unwrap_or(JsValue::Undefined);
+                let values = match arguments.get(1) {
+                    None | Some(JsValue::Undefined | JsValue::Null) => Vec::new(),
+                    Some(source @ JsValue::Object(_)) => {
+                        let length = self.get_property(source, "length")?;
+                        if matches!(length, JsValue::Symbol(_)) {
+                            return Err(JsError::type_error("cannot convert Symbol to number"));
+                        }
+                        let count = length.to_number().trunc() as usize;
+                        if count > MAX_CALL_ARGUMENTS {
+                            return Err(JsError::execution_limit("apply argument budget exceeded"));
+                        }
+                        let mut values = Vec::with_capacity(count);
+                        for index in 0..count {
+                            values.push(self.get_property(source, &index.to_string())?);
+                        }
+                        values
+                    }
+                    _ => return Err(JsError::type_error("apply arguments must be array-like")),
+                };
+                self.call_value(this_value, receiver, values, steps, call_depth + 1)
+            }
             FunctionImplementation::Builtin(BuiltinFunction::FunctionBind) => {
                 let JsValue::Object(target) = this_value.clone() else {
                     return Err(JsError::type_error(
@@ -7202,7 +7374,7 @@ impl JsRuntime {
                 }
                 let receiver = arguments.first().cloned().unwrap_or(JsValue::Undefined);
                 let pre_args: Vec<_> = arguments.into_iter().skip(1).collect();
-                if pre_args.len() > 4096 {
+                if pre_args.len() > MAX_CALL_ARGUMENTS {
                     return Err(JsError::execution_limit(
                         "bound function argument budget exceeded",
                     ));
@@ -7239,7 +7411,7 @@ impl JsRuntime {
                 receiver,
                 arguments: pre_args,
             } => {
-                if pre_args.len().saturating_add(arguments.len()) > 4096 {
+                if pre_args.len().saturating_add(arguments.len()) > MAX_CALL_ARGUMENTS {
                     return Err(JsError::execution_limit(
                         "bound function argument budget exceeded",
                     ));
@@ -7620,7 +7792,9 @@ impl JsRuntime {
             BuiltinFunction::CanvasClearRect => {
                 return self.canvas_rect(this_value, arguments, true);
             }
-            BuiltinFunction::DomElementConstructor | BuiltinFunction::DomCustomEventConstructor => {
+            BuiltinFunction::DomElementConstructor
+            | BuiltinFunction::DomCustomEventConstructor
+            | BuiltinFunction::DomMouseEventConstructor => {
                 return Err(JsError::type_error(
                     "DOM interface constructor requires new",
                 ));
@@ -8282,41 +8456,101 @@ impl JsRuntime {
                     .insert("length".into(), JsValue::Number(new_length as f64));
                 return Ok(CallOutcome::Value(JsValue::Number(new_length as f64)));
             }
-            BuiltinFunction::ArrayIncludes => {
-                let JsValue::Object(id) = this_value else {
-                    return Err(JsError::type_error(
-                        "Array.includes receiver must be an array",
-                    ));
+            BuiltinFunction::ArrayIncludes
+            | BuiltinFunction::ArrayIndexOf
+            | BuiltinFunction::ArraySlice
+            | BuiltinFunction::ArraySplice => {
+                let id = match this_value {
+                    JsValue::Object(id) if self.object(id)?.kind == ObjectKind::Array => id,
+                    _ => return Err(JsError::type_error("array method requires an array")),
                 };
-                if self.object(id)?.kind != ObjectKind::Array {
-                    return Err(JsError::type_error(
-                        "Array.includes receiver must be an array",
-                    ));
-                }
                 let length = self.array_length(id)?;
+                let relative_index = |arg: Option<&JsValue>, default| {
+                    let Some(value) = arg.filter(|v| !matches!(v, JsValue::Undefined)) else {
+                        return Ok(default);
+                    };
+                    if matches!(value, JsValue::Symbol(_)) {
+                        return Err(JsError::type_error("cannot convert Symbol to number"));
+                    }
+                    let index = value.to_number().trunc();
+                    Ok(if index < 0.0 {
+                        (length as f64 + index).max(0.0) as usize
+                    } else {
+                        index.clamp(0.0, length as f64) as usize
+                    })
+                };
+                let splice = builtin == BuiltinFunction::ArraySplice;
+                if splice || builtin == BuiltinFunction::ArraySlice {
+                    let start = relative_index(arguments.first(), 0)?;
+                    let end = if splice {
+                        let deleted = match arguments.as_slice() {
+                            [] => 0,
+                            [_] => length - start,
+                            [_, JsValue::Symbol(_), ..] => {
+                                return Err(JsError::type_error("cannot convert Symbol to number"));
+                            }
+                            [_, count, ..] => {
+                                (count.to_number().trunc() as usize).min(length - start)
+                            }
+                        };
+                        if arguments.len().saturating_sub(2) > 4096 - (length - deleted) {
+                            return Err(JsError::execution_limit("Array.splice capacity exceeded"));
+                        }
+                        start + deleted
+                    } else {
+                        relative_index(arguments.get(1), length)?
+                    };
+                    let mut props = HashMap::new();
+                    for index in start..end {
+                        let key = index.to_string();
+                        if self.has_property(id, &key)? {
+                            let value = self.get_property(&this_value, &key)?;
+                            props.insert((index - start).to_string(), value);
+                        }
+                    }
+                    props.insert(
+                        "length".into(),
+                        JsValue::Number(end.saturating_sub(start) as f64),
+                    );
+                    let copy =
+                        self.allocate_object(ObjectKind::Array, Some(self.array_prototype), props)?;
+                    if splice {
+                        self.splice_array(id, length, start, end, arguments.into_iter().skip(2))?;
+                    }
+                    return Ok(CallOutcome::Value(JsValue::Object(copy)));
+                }
+                let index_of = builtin == BuiltinFunction::ArrayIndexOf;
                 let needle = arguments.first().cloned().unwrap_or(JsValue::Undefined);
-                let from = arguments
-                    .get(1)
-                    .map(JsValue::to_number)
-                    .unwrap_or(0.0)
-                    .trunc();
-                let start = if from.is_nan() {
+                let start = if length == 0 {
                     0
-                } else if from.is_sign_negative() {
-                    (length as f64 + from).max(0.0) as usize
                 } else {
-                    from.min(length as f64) as usize
+                    relative_index(arguments.get(1), 0)?
                 };
                 for index in start..length {
-                    let value = self.get_object_property(id, &index.to_string())?;
+                    let key = index.to_string();
+                    // indexOf skips holes and uses strict equality. includes
+                    // reads every index and treats NaN as equal to NaN.
+                    if index_of && !self.has_property(id, &key)? {
+                        continue;
+                    }
+                    let value = self.get_property(&this_value, &key)?;
                     let same = strict_equal(&value, &needle)
-                        || matches!((&value, &needle),
+                        || !index_of
+                            && matches!((&value, &needle),
                             (JsValue::Number(a), JsValue::Number(b)) if a.is_nan() && b.is_nan());
                     if same {
-                        return Ok(CallOutcome::Value(JsValue::Boolean(true)));
+                        return Ok(CallOutcome::Value(if index_of {
+                            JsValue::Number(index as f64)
+                        } else {
+                            JsValue::Boolean(true)
+                        }));
                     }
                 }
-                return Ok(CallOutcome::Value(JsValue::Boolean(false)));
+                return Ok(CallOutcome::Value(if index_of {
+                    JsValue::Number(-1.0)
+                } else {
+                    JsValue::Boolean(false)
+                }));
             }
             BuiltinFunction::ArrayPush => {
                 let JsValue::Object(id) = this_value else {
@@ -8763,6 +8997,8 @@ impl JsRuntime {
         if matches!(
             builtin,
             BuiltinFunction::SetTimeout
+                | BuiltinFunction::RequestAnimationFrame
+                | BuiltinFunction::CancelAnimationFrame
                 | BuiltinFunction::ClearTimeout
                 | BuiltinFunction::SetInterval
                 | BuiltinFunction::ClearInterval
@@ -8770,23 +9006,27 @@ impl JsRuntime {
         ) {
             if matches!(
                 builtin,
-                BuiltinFunction::ClearTimeout | BuiltinFunction::ClearInterval
+                BuiltinFunction::ClearTimeout
+                    | BuiltinFunction::ClearInterval
+                    | BuiltinFunction::CancelAnimationFrame
             ) {
                 let id = arguments
                     .first()
                     .map(JsValue::to_number)
                     .unwrap_or(f64::NAN);
                 if id.is_finite() && id >= 1.0 && id <= f64::from(u32::MAX) {
-                    self.timers.retain(|timer| f64::from(timer.id) != id);
+                    let frame = builtin == BuiltinFunction::CancelAnimationFrame;
+                    self.timers.retain(|timer| {
+                        (timer.kind == TimerKind::AnimationFrame) != frame
+                            || f64::from(timer.id) != id
+                    });
                 }
                 return Ok(CallOutcome::Value(JsValue::Undefined));
             }
-            let Some(JsValue::Object(callback)) = arguments.first() else {
-                return Err(JsError::type_error("setTimeout requires a function"));
+            let callback = match arguments.first() {
+                Some(JsValue::Object(id)) if self.object(*id)?.function.is_some() => *id,
+                _ => return Err(JsError::type_error("scheduled callback must be callable")),
             };
-            if self.object(*callback)?.function.is_none() {
-                return Err(JsError::type_error("setTimeout callback must be callable"));
-            }
             if matches!(builtin, BuiltinFunction::QueueMicrotask) {
                 if self.microtasks.len() >= MAX_PENDING_MICROTASKS
                     || self.microtasks_scheduled >= MAX_TOTAL_MICROTASKS
@@ -8794,28 +9034,43 @@ impl JsRuntime {
                     return Err(JsError::execution_limit("microtask budget exceeded"));
                 }
                 self.microtasks_scheduled += 1;
-                self.microtasks.push_back(JsValue::Object(*callback));
+                self.microtasks.push_back(JsValue::Object(callback));
                 return Ok(CallOutcome::Value(JsValue::Undefined));
             }
             if self.timers.len() >= MAX_PENDING_TIMERS || self.next_timer_id > MAX_TOTAL_TIMERS {
                 return Err(JsError::execution_limit("timer budget exceeded"));
             }
-            let raw_delay = arguments.get(1).map(JsValue::to_number).unwrap_or(0.0);
-            let delay_ms = if raw_delay.is_nan() || raw_delay <= 0.0 {
-                0
+            let now = Instant::now();
+            let (due, kind, arguments) = if builtin == BuiltinFunction::RequestAnimationFrame {
+                let due = self
+                    .timers
+                    .iter()
+                    .find(|timer| timer.kind == TimerKind::AnimationFrame && timer.due > now)
+                    .map_or(now + FRAME_INTERVAL, |timer| timer.due);
+                (due, TimerKind::AnimationFrame, Vec::new())
             } else {
-                raw_delay.min(MAX_TIMER_DELAY_MS as f64) as u64
+                let raw_delay = arguments.get(1).map(JsValue::to_number).unwrap_or(0.0);
+                let delay_ms = if raw_delay.is_nan() || raw_delay <= 0.0 {
+                    0
+                } else {
+                    raw_delay.min(MAX_TIMER_DELAY_MS as f64) as u64
+                };
+                let (delay, kind) = if builtin == BuiltinFunction::SetInterval {
+                    let period = Duration::from_millis(delay_ms.max(MIN_INTERVAL_DELAY_MS));
+                    (period, TimerKind::Interval(period))
+                } else {
+                    (Duration::from_millis(delay_ms), TimerKind::Timeout)
+                };
+                (now + delay, kind, arguments.into_iter().skip(2).collect())
             };
-            let interval = matches!(builtin, BuiltinFunction::SetInterval)
-                .then(|| Duration::from_millis(delay_ms.max(MIN_INTERVAL_DELAY_MS)));
             let id = self.next_timer_id;
             self.next_timer_id += 1;
             self.timers.push(PendingTimer {
                 id,
-                due: Instant::now() + interval.unwrap_or(Duration::from_millis(delay_ms)),
-                callback: JsValue::Object(*callback),
-                arguments: arguments.into_iter().skip(2).collect(),
-                interval,
+                due,
+                callback: JsValue::Object(callback),
+                arguments,
+                kind,
             });
             return Ok(CallOutcome::Value(JsValue::Number(f64::from(id))));
         }
@@ -10471,6 +10726,7 @@ impl JsRuntime {
             | BuiltinFunction::CanvasClearRect
             | BuiltinFunction::DomElementConstructor
             | BuiltinFunction::DomCustomEventConstructor
+            | BuiltinFunction::DomMouseEventConstructor
             | BuiltinFunction::DomCreateEvent
             | BuiltinFunction::DomInitEvent
             | BuiltinFunction::DomStyleSetProperty
@@ -10488,6 +10744,7 @@ impl JsRuntime {
             | BuiltinFunction::LifecycleAddEventListener
             | BuiltinFunction::LifecycleRemoveEventListener
             | BuiltinFunction::FunctionCall
+            | BuiltinFunction::FunctionApply
             | BuiltinFunction::FunctionBind
             | BuiltinFunction::LifecycleDispatchEvent
             | BuiltinFunction::EventTargetConstructor
@@ -10502,6 +10759,8 @@ impl JsRuntime {
             | BuiltinFunction::DomExceptionToString
             | BuiltinFunction::ImageConstructor
             | BuiltinFunction::SetTimeout
+            | BuiltinFunction::RequestAnimationFrame
+            | BuiltinFunction::CancelAnimationFrame
             | BuiltinFunction::ClearTimeout
             | BuiltinFunction::SetInterval
             | BuiltinFunction::ClearInterval
@@ -10531,6 +10790,9 @@ impl JsRuntime {
             | BuiltinFunction::RegExpTest
             | BuiltinFunction::RegExpExec
             | BuiltinFunction::ArrayIncludes
+            | BuiltinFunction::ArrayIndexOf
+            | BuiltinFunction::ArraySlice
+            | BuiltinFunction::ArraySplice
             | BuiltinFunction::ArrayConcat
             | BuiltinFunction::ArrayForEach
             | BuiltinFunction::ArrayMap
@@ -10622,6 +10884,9 @@ impl JsRuntime {
             if builtin == BuiltinFunction::DomElementConstructor {
                 return Err(JsError::type_error("Illegal constructor: Element"));
             }
+            if builtin == BuiltinFunction::DomMouseEventConstructor {
+                return self.construct_mouse_event(function_id, arguments);
+            }
             if builtin == BuiltinFunction::DomCustomEventConstructor {
                 let detail = match arguments.get(1) {
                     Some(JsValue::Object(options)) => {
@@ -10675,14 +10940,20 @@ impl JsRuntime {
                     | BuiltinFunction::DateUtcField(_)
                     | BuiltinFunction::DateSetMilliseconds
                     | BuiltinFunction::PerformanceNow
+                    | BuiltinFunction::RequestAnimationFrame
+                    | BuiltinFunction::CancelAnimationFrame
                     | BuiltinFunction::Console(_)
                     | BuiltinFunction::ArrayOf
                     | BuiltinFunction::StringCharAt
                     | BuiltinFunction::StringIndexOf
                     | BuiltinFunction::StringIncludes
                     | BuiltinFunction::StringConcat
+                    | BuiltinFunction::FunctionApply
                     | BuiltinFunction::FunctionBind
                     | BuiltinFunction::ArrayIncludes
+                    | BuiltinFunction::ArrayIndexOf
+                    | BuiltinFunction::ArraySlice
+                    | BuiltinFunction::ArraySplice
                     | BuiltinFunction::ArrayConcat
                     | BuiltinFunction::ArrayForEach
                     | BuiltinFunction::ArrayMap

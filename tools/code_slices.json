@@ -2,6 +2,23 @@
   "schema_version": 1,
   "slices": [
     {
+      "id": "S152",
+      "title": "Page frame callbacks and synthetic event repaint",
+      "status": "Callback batching, cancellation, microtasks, event dispatch, array operations and native repaint tested",
+      "steps": [
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "enum TimerKind"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn splice_array"},
+        {"path": "crates/op_js/src/runtime/browser_api_tests.rs", "symbol": "fn apply_forwards_this_arguments_and_exceptions_through_normal_calls"},
+        {"path": "crates/op_js/src/runtime.rs", "symbol": "fn run_due_timers"},
+        {"path": "crates/op_js/src/runtime/mouse.rs", "symbol": "fn install_mouse_event_constructor"},
+        {"path": "crates/op_js/src/runtime/mouse.rs", "symbol": "fn construct_mouse_event"},
+        {"path": "crates/op_js/src/runtime/browser_api_tests.rs", "symbol": "fn frame_callbacks_share_timestamp_and_defer_nested_requests"},
+        {"path": "crates/op_engine/src/lib.rs", "symbol": "fn tick_timers"},
+        {"path": "crates/op_engine/tests/frame_callbacks.rs", "symbol": "fn canceled_frame_stays_silent_and_synthetic_event_repaints_on_next_tick"}
+      ],
+      "limitation": "Frame delivery uses the page timer worker and a nominal 60 Hz interval. Synthetic mouse events are untrusted."
+    },
+    {
       "id": "S151",
       "title": "Image request priority and bounded WebP decoding",
       "status": "Priority, cache, visibility, request caps, headers, alpha and optional codec handling tested",

@@ -1,5 +1,11 @@
 # OPBrowser Code Graph
 
+## 12 December 2026 - Animation frame and event dispatch
+
+- `op_js::runtime::TimerKind` distinguishes timeouts, intervals and animation frames in the existing queue. `run_due_timers` snapshots eligible callbacks and derives a shared timestamp from the navigation clock. `Engine::tick_timers` applies resulting DOM operations and schedules repaint.
+- `op_js::runtime::mouse` creates a MouseEvent prototype linked to Event. The constructor uses existing event flags and adds coordinates, modifiers, buttons and related targets. Dispatch follows the existing synthetic event path.
+- Array index lookup, sparse range extraction and splicing use the native VM's indexed property access. `Function.prototype.apply` forwards a bounded list to the existing call dispatcher. No extra task thread or dependency.
+
 ## 12 December 2026 - Image scheduling
 
 `op_engine::images::collect_candidates` borrows each source and its effective base, assigning a `Target` and an order derived from `FetchPriority`. References are bounded during discovery. `load_resources` submits them to the shared `Loader::fetch` in stable priority order, then associates each result with the original element, pseudo or background.

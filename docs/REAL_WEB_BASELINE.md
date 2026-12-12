@@ -1,5 +1,11 @@
 # OPBrowser: real public-web compatibility baseline
 
+## 12 December 2026 - YouTube client initialization
+
+Compared a fresh Release run at `1c3ccbb` against the browser with the new page APIs. Both used 1280 by 720 pixels and 1300 ms settling. The two home pages had 472 connected nodes, 131 paint commands and zero image primitives. The initial viewport remained pixel-identical and showed gray placeholders. Titles, thumbnails and playback are still unavailable.
+
+Script execution advanced from 14 successes, 2 failures and 27 skips to 15 successes, 1 failure and 27 skips. A local replay of a single response isolated the web animations startup path through frame scheduling, array search, extraction, splicing and argument forwarding. The remaining script advanced past the MouseEvent prototype and reported `WeakMap is not defined` in both the replay and the updated live run. This does not account for code skipped by source size, script count or type limits.
+
 ## 12 December 2026 - Image request priority on public feeds
 
 The Release probe at `1c3ccbb` and an updated build each visited Pikabu and Habr at 1280 by 720 with 1300 ms settling. The Habr viewport was pixel-identical and both responses produced seven image primitives. Pikabu returned different posts and banners. Both responses produced ten image primitives across the document. At 1280 by 1200, the first article heading and footer were visible but the post illustration was still absent.

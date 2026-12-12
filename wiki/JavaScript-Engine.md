@@ -1,5 +1,13 @@
 # JavaScript Engine
 
+## Frame callbacks and synthetic mouse input (12 December 2026)
+
+`requestAnimationFrame(callback)` returns a handle. Pass that handle to `cancelAnimationFrame` to cancel work before dispatch. Ready callbacks share one timestamp in milliseconds relative to the page clock. New callbacks wait for another frame. The page worker uses a nominal 60 Hz interval and shares limits with timers, including 64 pending registrations, 512 registrations over the page lifetime and 16 callbacks per engine tick.
+
+`new MouseEvent(type, options)` creates an untrusted Event with a mouse prototype, coordinates, buttons and modifier fields. It can be dispatched and canceled by a listener. The [engine test](../crates/op_engine/tests/frame_callbacks.rs) checks that the listener's DOM edit reaches the painted page. Physical pointer metadata and the full UIEvent hierarchy remain open.
+
+Scripts can use `Array.prototype.indexOf`, `slice` and `splice` on arrays up to 4096 elements. The implementation preserves sparse slots and handles negative start indices. `Function.prototype.apply` accepts up to 4096 arguments from an array-like object.
+
 ## Document timestamps (12 December 2026)
 
 Page scripts can read three values in `performance.timing`. The values are integer milliseconds since the Unix epoch.

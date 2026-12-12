@@ -3,6 +3,34 @@
 > Generated from `tools/code_slices.json` and validated against live Rust files.
 > This is a curated vertical feature map, **not** an AST/call/data-flow slicer.
 
+## S152 — Page frame callbacks and synthetic event repaint
+
+Status: **Callback batching, cancellation, microtasks, event dispatch, array operations and native repaint tested**.
+
+```text
+op_js::enum TimerKind
+op_js::fn splice_array
+op_js::fn apply_forwards_this_arguments_and_exceptions_through_normal_calls
+op_js::fn run_due_timers
+op_js::fn install_mouse_event_constructor
+op_js::fn construct_mouse_event
+op_js::fn frame_callbacks_share_timestamp_and_defer_nested_requests
+op_engine::fn tick_timers
+op_engine::fn canceled_frame_stays_silent_and_synthetic_event_repaints_on_next_tick
+```
+
+- [`op_js::enum TimerKind`](../crates/op_js/src/runtime.rs#L364)
+- [`op_js::fn splice_array`](../crates/op_js/src/runtime.rs#L2640)
+- [`op_js::fn apply_forwards_this_arguments_and_exceptions_through_normal_calls`](../crates/op_js/src/runtime/browser_api_tests.rs#L157)
+- [`op_js::fn run_due_timers`](../crates/op_js/src/runtime.rs#L2989)
+- [`op_js::fn install_mouse_event_constructor`](../crates/op_js/src/runtime/mouse.rs#L6)
+- [`op_js::fn construct_mouse_event`](../crates/op_js/src/runtime/mouse.rs#L30)
+- [`op_js::fn frame_callbacks_share_timestamp_and_defer_nested_requests`](../crates/op_js/src/runtime/browser_api_tests.rs#L14)
+- [`op_engine::fn tick_timers`](../crates/op_engine/src/lib.rs#L2815)
+- [`op_engine::fn canceled_frame_stays_silent_and_synthetic_event_repaints_on_next_tick`](../crates/op_engine/tests/frame_callbacks.rs#L12)
+
+Frame delivery uses the page timer worker and a nominal 60 Hz interval. Synthetic mouse events are untrusted.
+
 ## S151 — Image request priority and bounded WebP decoding
 
 Status: **Priority, cache, visibility, request caps, headers, alpha and optional codec handling tested**.
@@ -85,8 +113,8 @@ op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation
 - [`op_engine::fn prepare_source`](../crates/op_engine/src/lib.rs#L3009)
 - [`op_engine::struct PageTiming`](../crates/op_engine/src/scripts.rs#L413)
 - [`op_engine::fn evaluate_code`](../crates/op_engine/src/scripts.rs#L871)
-- [`op_js::fn set_document_response_timing`](../crates/op_js/src/runtime.rs#L1321)
-- [`op_js::fn install_navigation_timing`](../crates/op_js/src/runtime.rs#L1337)
+- [`op_js::fn set_document_response_timing`](../crates/op_js/src/runtime.rs#L1359)
+- [`op_js::fn install_navigation_timing`](../crates/op_js/src/runtime.rs#L1375)
 - [`op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation`](../crates/op_engine/src/lib.rs#L10291)
 
 responseStart uses the WinHTTP header observation. Response times are zero when unavailable.
@@ -533,8 +561,8 @@ op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation
 - [`op_engine::fn prepare_source`](../crates/op_engine/src/lib.rs#L3009)
 - [`op_net::fn load_document`](../crates/op_net/src/lib.rs#L261)
 - [`op_engine::fn parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
-- [`op_js::fn with_instruction_budget_and_time_origin`](../crates/op_js/src/runtime.rs#L1302)
-- [`op_js::BuiltinFunction::PerformanceNow`](../crates/op_js/src/runtime.rs#L1668)
+- [`op_js::fn with_instruction_budget_and_time_origin`](../crates/op_js/src/runtime.rs#L1340)
+- [`op_js::BuiltinFunction::PerformanceNow`](../crates/op_js/src/runtime.rs#L1706)
 - [`op_engine::fn performance_clock_includes_document_fetch_and_resets_on_navigation`](../crates/op_engine/src/lib.rs#L10291)
 
 Loaded documents only; in-memory pages use VM-creation origin. responseStart and other network milestones are not implemented.
@@ -557,14 +585,14 @@ op_engine::xhr_real_http_404_reaches_page_callbacks_and_native_paint
 ```
 
 - [`op_engine::sync_dom_tree`](../crates/op_engine/src/scripts.rs#L163)
-- [`op_js::load_binding`](../crates/op_js/src/runtime.rs#L6341)
+- [`op_js::load_binding`](../crates/op_js/src/runtime.rs#L6483)
 - [`op_js::XMLHttpRequest.prototype.send`](../crates/op_js/src/xhr.js#L140)
-- [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L225)
+- [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L240)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_response_for_page_with_options`](../crates/op_net/src/lib.rs#L200)
-- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1734)
+- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1789)
 - [`op_js::window.postMessage`](../crates/op_js/src/window_message.js#L7)
-- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2861)
+- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2989)
 - [`op_engine::xhr_real_http_404_reaches_page_callbacks_and_native_paint`](../crates/op_engine/tests/scripts.rs#L3613)
 
 GET/text/json subset only: no POST, sync XHR, streamed progress, cross-origin scripts, full structured clone, true frames or visual site acceptance. 18 Pikabu scripts remain skipped.
@@ -673,7 +701,7 @@ op_js::sync_native_control_selection
 - [`op_platform_win::read_clipboard_text`](../crates/op_platform_win/src/lib.rs#L226)
 - [`op_engine::selected_clipboard_text`](../crates/op_engine/src/lib.rs#L1973)
 - [`op_engine::DeleteSelection`](../crates/op_engine/src/forms.rs#L32)
-- [`op_js::sync_native_control_selection`](../crates/op_js/src/runtime.rs#L3667)
+- [`op_js::sync_native_control_selection`](../crates/op_js/src/runtime.rs#L3809)
 
 No ClipboardEvent/custom MIME support, IME, undo or physical OS clipboard roundtrip automated test.
 
@@ -692,7 +720,7 @@ op_engine::selection_fragments
 - [`op_platform_win::NavigationEvent::PointerMove`](../crates/op_platform_win/src/lib.rs#L650)
 - [`op_browser::NavigationEvent::PointerMove`](../crates/op_browser/src/main.rs#L98)
 - [`op_engine::drag_text_selection_at`](../crates/op_engine/src/lib.rs#L2318)
-- [`op_js::sync_native_control_selection`](../crates/op_js/src/runtime.rs#L3667)
+- [`op_js::sync_native_control_selection`](../crates/op_js/src/runtime.rs#L3809)
 - [`op_engine::selection_fragments`](../crates/op_engine/src/forms.rs#L525)
 
 Provisional glyph hit geometry, no soft wrapping, bidi/graphemes, IME or clipboard.
@@ -712,7 +740,7 @@ op_engine::expression_await_updates_real_native_paint
 - [`op_js::Await`](../crates/op_js/src/parser.rs#L153)
 - [`op_js::split_statement`](../crates/op_js/src/await_lowering.rs#L497)
 - [`op_js::CallWithReceiver`](../crates/op_js/src/bytecode.rs#L883)
-- [`op_js::Instruction::Call`](../crates/op_js/src/runtime.rs#L6749)
+- [`op_js::Instruction::Call`](../crates/op_js/src/runtime.rs#L6891)
 - [`op_engine::expression_await_updates_real_native_paint`](../crates/op_engine/tests/scripts.rs#L55)
 
 Conditional branches, short-circuit RHS, loops and try/finally await still unsupported; public Reddit blank and YouTube textless.
@@ -734,7 +762,7 @@ op_engine::parse_and_execute
 - [`op_js::CompoundAssignment`](../crates/op_js/src/parser.rs#L210)
 - [`op_js::Sequence`](../crates/op_js/src/parser.rs#L209)
 - [`op_js::Dup2`](../crates/op_js/src/bytecode.rs#L82)
-- [`op_js::Dup2`](../crates/op_js/src/runtime.rs#L6967)
+- [`op_js::Dup2`](../crates/op_js/src/runtime.rs#L7109)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
 
 Only += and -= compound operations; comma operator only in explicitly supported expression contexts; real YouTube still displays no text.
@@ -754,7 +782,7 @@ op_engine::parse_and_execute
 - [`op_js::RegExp`](../crates/op_js/src/lexer.rs#L14)
 - [`op_js::RegExp`](../crates/op_js/src/parser.rs#L136)
 - [`op_js::CreateRegExp`](../crates/op_js/src/bytecode.rs#L65)
-- [`op_js::build_js_regex`](../crates/op_js/src/runtime.rs#L2229)
+- [`op_js::build_js_regex`](../crates/op_js/src/runtime.rs#L2287)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
 
 A finite automata regular-expression backend is not a full JavaScript RegExp implementation; unsupported patterns and flags reject.
@@ -773,7 +801,7 @@ op_engine::parse_and_execute
 
 - [`op_js::ForIn`](../crates/op_js/src/parser.rs#L40)
 - [`op_js::ToForInKeys`](../crates/op_js/src/bytecode.rs#L70)
-- [`op_js::ToForInKeys`](../crates/op_js/src/runtime.rs#L6626)
+- [`op_js::ToForInKeys`](../crates/op_js/src/runtime.rs#L6768)
 - [`op_engine::bounded_js_error_context`](../crates/op_engine/src/scripts.rs#L548)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
 
@@ -792,7 +820,7 @@ op_engine::parse_and_execute
 
 - [`op_js::for_statement`](../crates/op_js/src/parser.rs#L349)
 - [`op_js::for_of_statement`](../crates/op_js/src/bytecode.rs#L173)
-- [`op_js::ToForOfValues`](../crates/op_js/src/runtime.rs#L6574)
+- [`op_js::ToForOfValues`](../crates/op_js/src/runtime.rs#L6716)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
 
 Snapshots arrays, strings and selected DOM lists; no generic iterator protocol or live array mutation semantics.
@@ -812,7 +840,7 @@ op_engine::parse_and_execute
 - [`op_js::QuestionQuestion`](../crates/op_js/src/lexer.rs#L95)
 - [`op_js::nullish`](../crates/op_js/src/parser.rs#L1296)
 - [`op_js::JumpIfNullish`](../crates/op_js/src/bytecode.rs#L90)
-- [`op_js::JumpIfNullish`](../crates/op_js/src/runtime.rs#L7013)
+- [`op_js::JumpIfNullish`](../crates/op_js/src/runtime.rs#L7155)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
 
 Five live public sites remain visually incomplete; grammar and expression compatibility are partial.
@@ -922,8 +950,8 @@ op_paint::build_display_list
 
 - [`op_html::parse_document_with_script_hook`](../crates/op_html/src/tree_builder.rs#L54)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
-- [`op_js::install_dom_snapshot`](../crates/op_js/src/runtime.rs#L1441)
-- [`op_js::DomGetElementById`](../crates/op_js/src/runtime.rs#L157)
+- [`op_js::install_dom_snapshot`](../crates/op_js/src/runtime.rs#L1479)
+- [`op_js::DomGetElementById`](../crates/op_js/src/runtime.rs#L169)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L23)
 - [`op_engine::render`](../crates/op_engine/src/lib.rs#L1053)
@@ -949,7 +977,7 @@ op_engine::prepare_source
 - [`op_net::resolve_script_source`](../crates/op_net/src/scripts.rs#L14)
 - [`op_net::load_script_for_page`](../crates/op_net/src/lib.rs#L167)
 - [`op_net::load_script`](../crates/op_net/src/http.rs#L201)
-- [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1280)
+- [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1318)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1797)
 
@@ -975,7 +1003,7 @@ op_engine::compute_styles
 - [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1844)
 - [`op_layout::click_regions`](../crates/op_layout/src/flow.rs#L85)
 - [`op_engine::dispatch_click`](../crates/op_engine/src/scripts.rs#L1130)
-- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4170)
+- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4312)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_engine::compute_styles`](../crates/op_engine/src/lib.rs#L4)
 
@@ -998,8 +1026,8 @@ op_engine::prepare_source
 - [`op_html::parse_document_with_script_hook`](../crates/op_html/src/tree_builder.rs#L54)
 - [`op_engine::parse_and_execute`](../crates/op_engine/src/scripts.rs#L423)
 - [`op_engine::ParserScriptRunner`](../crates/op_engine/src/scripts.rs#L429)
-- [`op_js::refresh_dom_snapshot`](../crates/op_js/src/runtime.rs#L3499)
-- [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1280)
+- [`op_js::refresh_dom_snapshot`](../crates/op_js/src/runtime.rs#L3641)
+- [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1318)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1797)
 
@@ -1026,7 +1054,7 @@ op_dom::set_text_content
 - [`op_net::load_script_for_page`](../crates/op_net/src/lib.rs#L167)
 - [`op_engine::drain_ready`](../crates/op_engine/src/scripts.rs#L450)
 - [`op_engine::evaluate_loaded`](../crates/op_engine/src/scripts.rs#L486)
-- [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1280)
+- [`op_js::eval_script`](../crates/op_js/src/runtime.rs#L1318)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 
 Concurrent fetch and initial-load JS polling only; no event loop, DOMContentLoaded, module scripts or SRI.
@@ -1047,9 +1075,9 @@ op_engine::prepare_source
 
 - [`op_html::parse_document_with_script_hook`](../crates/op_html/src/tree_builder.rs#L54)
 - [`op_engine::advance_state`](../crates/op_engine/src/scripts.rs#L471)
-- [`op_js::set_document_ready_state`](../crates/op_js/src/runtime.rs#L2961)
+- [`op_js::set_document_ready_state`](../crates/op_js/src/runtime.rs#L3103)
 - [`op_engine::dispatch_lifecycle`](../crates/op_engine/src/scripts.rs#L491)
-- [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3355)
+- [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3497)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_engine::prepare_source`](../crates/op_engine/src/lib.rs#L1797)
 
@@ -1070,11 +1098,11 @@ op_engine::render
 op_platform_win::present_reflow
 ```
 
-- [`op_js::SetTimeout`](../crates/op_js/src/runtime.rs#L220)
-- [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2844)
+- [`op_js::SetTimeout`](../crates/op_js/src/runtime.rs#L233)
+- [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2972)
 - [`op_browser::recv_timeout`](../crates/op_browser/src/main.rs#L206)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2861)
+- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2989)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_engine::render`](../crates/op_engine/src/lib.rs#L1053)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
@@ -1097,12 +1125,12 @@ op_dom::set_text_content
 op_platform_win::present_reflow
 ```
 
-- [`op_js::SetInterval`](../crates/op_js/src/runtime.rs#L222)
-- [`op_js::QueueMicrotask`](../crates/op_js/src/runtime.rs#L224)
-- [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2844)
+- [`op_js::SetInterval`](../crates/op_js/src/runtime.rs#L237)
+- [`op_js::QueueMicrotask`](../crates/op_js/src/runtime.rs#L239)
+- [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2972)
 - [`op_browser::recv_timeout`](../crates/op_browser/src/main.rs#L206)
-- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2861)
-- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1782)
+- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2989)
+- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1837)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
@@ -1125,13 +1153,13 @@ op_dom::set_text_content
 op_platform_win::present_reflow
 ```
 
-- [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L225)
-- [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1723)
+- [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L240)
+- [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1778)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_for_page`](../crates/op_net/src/lib.rs#L179)
 - [`op_net::load_text`](../crates/op_net/src/http.rs#L240)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::complete_text_request`](../crates/op_js/src/runtime.rs#L1733)
+- [`op_js::complete_text_request`](../crates/op_js/src/runtime.rs#L1788)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
@@ -1154,14 +1182,14 @@ op_dom::set_text_content
 op_platform_win::present_reflow
 ```
 
-- [`op_js::install_dom_snapshot`](../crates/op_js/src/runtime.rs#L1441)
-- [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L225)
-- [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1723)
+- [`op_js::install_dom_snapshot`](../crates/op_js/src/runtime.rs#L1479)
+- [`op_js::OpFetchText`](../crates/op_js/src/runtime.rs#L240)
+- [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1778)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_for_page`](../crates/op_net/src/lib.rs#L179)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::complete_text_request`](../crates/op_js/src/runtime.rs#L1733)
-- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1782)
+- [`op_js::complete_text_request`](../crates/op_js/src/runtime.rs#L1788)
+- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1837)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
@@ -1190,10 +1218,10 @@ op_platform_win::present_reflow
 - [`op_net::load_text_response_for_page`](../crates/op_net/src/lib.rs#L185)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::TextResponse`](../crates/op_js/src/runtime.rs#L383)
-- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1734)
-- [`op_js::HeadersGet`](../crates/op_js/src/runtime.rs#L227)
-- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1782)
+- [`op_js::TextResponse`](../crates/op_js/src/runtime.rs#L405)
+- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1789)
+- [`op_js::HeadersGet`](../crates/op_js/src/runtime.rs#L242)
+- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1837)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
@@ -1218,16 +1246,16 @@ op_dom::set_text_content
 op_platform_win::present_reflow
 ```
 
-- [`op_js::read_headers_init`](../crates/op_js/src/runtime.rs#L2715)
-- [`op_js::HeadersConstructor`](../crates/op_js/src/runtime.rs#L226)
-- [`op_js::allowed_request_headers`](../crates/op_js/src/runtime.rs#L2814)
+- [`op_js::read_headers_init`](../crates/op_js/src/runtime.rs#L2843)
+- [`op_js::HeadersConstructor`](../crates/op_js/src/runtime.rs#L241)
+- [`op_js::allowed_request_headers`](../crates/op_js/src/runtime.rs#L2942)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_net::load_text_response_for_page_with_options`](../crates/op_net/src/lib.rs#L200)
 - [`op_net::load_text_with_options`](../crates/op_net/src/http.rs#L244)
 - [`op_net::load_with_headers`](../crates/op_net/src/http.rs#L263)
 - [`op_net::resolve_link`](../crates/op_net/src/links.rs#L5)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1734)
+- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1789)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
@@ -1251,13 +1279,13 @@ op_platform_win::present_reflow
 ```
 
 - [`op_js::parse`](../crates/op_js/src/json.rs#L17)
-- [`op_js::JsonParse`](../crates/op_js/src/runtime.rs#L232)
-- [`op_js::json_to_value`](../crates/op_js/src/runtime.rs#L2567)
-- [`op_js::json_from_value`](../crates/op_js/src/runtime.rs#L2605)
+- [`op_js::JsonParse`](../crates/op_js/src/runtime.rs#L247)
+- [`op_js::json_to_value`](../crates/op_js/src/runtime.rs#L2695)
+- [`op_js::json_from_value`](../crates/op_js/src/runtime.rs#L2733)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1734)
-- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1782)
+- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1789)
+- [`op_js::drain_microtasks`](../crates/op_js/src/runtime.rs#L1837)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_platform_win::present_reflow`](../crates/op_platform_win/src/lib.rs#L477)
 
@@ -1379,8 +1407,8 @@ op_engine::reflow
 
 - [`op_layout::max_scroll_top`](../crates/op_layout/src/flow.rs#L1814)
 - [`op_engine::render`](../crates/op_engine/src/lib.rs#L1053)
-- [`op_js::sync_dom_scroll_limits`](../crates/op_js/src/runtime.rs#L3703)
-- [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3718)
+- [`op_js::sync_dom_scroll_limits`](../crates/op_js/src/runtime.rs#L3845)
+- [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3860)
 - [`op_engine::reflow`](../crates/op_engine/src/lib.rs#L2814)
 
 JS range readback synchronizes after render/reflow, not synchronously in parser-time scripts; vertical normal-flow only, no scrollbars/overflow-x/y.
@@ -1396,9 +1424,9 @@ op_js::trace_js_value
 op_engine::active_script_heap_reachability
 ```
 
-- [`op_js::trace_heap_reachability`](../crates/op_js/src/runtime.rs#L5659)
-- [`op_js::TraceWork`](../crates/op_js/src/runtime.rs#L672)
-- [`op_js::trace_js_value`](../crates/op_js/src/runtime.rs#L677)
+- [`op_js::trace_heap_reachability`](../crates/op_js/src/runtime.rs#L5801)
+- [`op_js::TraceWork`](../crates/op_js/src/runtime.rs#L694)
+- [`op_js::trace_js_value`](../crates/op_js/src/runtime.rs#L699)
 - [`op_engine::active_script_heap_reachability`](../crates/op_engine/src/lib.rs#L1728)
 
 Read-only conservative mark at idle checkpoint; no native activation stack roots, arena sweeping, generation-safe slots, or automatic GC.
@@ -1417,7 +1445,7 @@ op_platform_win::NavigationEvent
 op_browser::LoadResult
 ```
 
-- [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3718)
+- [`op_js::set_dom_scroll_top`](../crates/op_js/src/runtime.rs#L3860)
 - [`op_layout::layout_document_with_scrolling`](../crates/op_layout/src/lib.rs#L655)
 - [`op_layout::ScrollContainer`](../crates/op_layout/src/flow.rs#L1876)
 - [`op_engine::scroll_at`](../crates/op_engine/src/lib.rs#L2603)
@@ -1460,9 +1488,9 @@ op_js::allocate_environment
 op_engine::execute_retained
 ```
 
-- [`op_js::heap_usage`](../crates/op_js/src/runtime.rs#L6269)
-- [`op_js::allocate_object_with_function`](../crates/op_js/src/runtime.rs#L1504)
-- [`op_js::allocate_environment`](../crates/op_js/src/runtime.rs#L6978)
+- [`op_js::heap_usage`](../crates/op_js/src/runtime.rs#L6411)
+- [`op_js::allocate_object_with_function`](../crates/op_js/src/runtime.rs#L1542)
+- [`op_js::allocate_environment`](../crates/op_js/src/runtime.rs#L7120)
 - [`op_engine::execute_retained`](../crates/op_engine/src/scripts.rs#L938)
 
 Append-only arenas; diagnostic counts include unreachable slots; no collection, no long-session memory plateau.
@@ -1481,9 +1509,9 @@ op_paint::PaintCommand
 ```
 
 - [`op_engine::sync_dom_tree`](../crates/op_engine/src/scripts.rs#L163)
-- [`op_js::set_dom_document_element_node`](../crates/op_js/src/runtime.rs#L4034)
-- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4488)
-- [`op_js::finish_event_dispatch`](../crates/op_js/src/runtime.rs#L3399)
+- [`op_js::set_dom_document_element_node`](../crates/op_js/src/runtime.rs#L4176)
+- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4630)
+- [`op_js::finish_event_dispatch`](../crates/op_js/src/runtime.rs#L3541)
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
 - [`op_paint::PaintCommand`](../crates/op_paint/src/lib.rs#L37)
 
@@ -1505,11 +1533,11 @@ op_paint::PaintCommand
 ```
 
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
-- [`op_js::FunctionCall`](../crates/op_js/src/runtime.rs#L155)
-- [`op_js::call_value`](../crates/op_js/src/runtime.rs#L1773)
-- [`op_js::DomInitEvent`](../crates/op_js/src/runtime.rs#L194)
-- [`op_js::finish_event_dispatch`](../crates/op_js/src/runtime.rs#L3399)
-- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2975)
+- [`op_js::FunctionCall`](../crates/op_js/src/runtime.rs#L166)
+- [`op_js::call_value`](../crates/op_js/src/runtime.rs#L1828)
+- [`op_js::DomInitEvent`](../crates/op_js/src/runtime.rs#L207)
+- [`op_js::finish_event_dispatch`](../crates/op_js/src/runtime.rs#L3541)
+- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2655)
 - [`op_engine::run`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L101)
 - [`op_paint::PaintCommand`](../crates/op_paint/src/lib.rs#L37)
 
@@ -1530,12 +1558,12 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::EventTargetConstructor`](../crates/op_js/src/runtime.rs#L210)
-- [`op_js::is_global_event_target`](../crates/op_js/src/runtime.rs#L3204)
-- [`op_js::dispatch_global_custom_event`](../crates/op_js/src/runtime.rs#L3198)
-- [`op_js::call_isolated_registered_listener`](../crates/op_js/src/runtime.rs#L3328)
-- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3234)
-- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4412)
+- [`op_js::EventTargetConstructor`](../crates/op_js/src/runtime.rs#L223)
+- [`op_js::is_global_event_target`](../crates/op_js/src/runtime.rs#L3346)
+- [`op_js::dispatch_global_custom_event`](../crates/op_js/src/runtime.rs#L3340)
+- [`op_js::call_isolated_registered_listener`](../crates/op_js/src/runtime.rs#L3470)
+- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3376)
+- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4554)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1557,11 +1585,11 @@ op_paint::build_display_list
 ```
 
 - [`op_engine::click_at`](../crates/op_engine/src/lib.rs#L1844)
-- [`op_js::dispatch_dom_click_path_with_trust`](../crates/op_js/src/runtime.rs#L4242)
-- [`op_js::DomEventConstructor`](../crates/op_js/src/runtime.rs#L190)
-- [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3355)
-- [`op_js::dispatch_abort_signal_event`](../crates/op_js/src/runtime.rs#L3161)
-- [`op_js::set_property`](../crates/op_js/src/runtime.rs#L6422)
+- [`op_js::dispatch_dom_click_path_with_trust`](../crates/op_js/src/runtime.rs#L4384)
+- [`op_js::DomEventConstructor`](../crates/op_js/src/runtime.rs#L202)
+- [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3497)
+- [`op_js::dispatch_abort_signal_event`](../crates/op_js/src/runtime.rs#L3303)
+- [`op_js::set_property`](../crates/op_js/src/runtime.rs#L2628)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1582,12 +1610,12 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::install_element_event_path`](../crates/op_js/src/runtime.rs#L4399)
-- [`op_js::install_global_event_path`](../crates/op_js/src/runtime.rs#L3396)
-- [`op_js::EventComposedPath`](../crates/op_js/src/runtime.rs#L206)
-- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4488)
-- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4170)
-- [`op_js::finish_event_dispatch`](../crates/op_js/src/runtime.rs#L3399)
+- [`op_js::install_element_event_path`](../crates/op_js/src/runtime.rs#L4541)
+- [`op_js::install_global_event_path`](../crates/op_js/src/runtime.rs#L3538)
+- [`op_js::EventComposedPath`](../crates/op_js/src/runtime.rs#L219)
+- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4630)
+- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4312)
+- [`op_js::finish_event_dispatch`](../crates/op_js/src/runtime.rs#L3541)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1606,10 +1634,10 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::lifecycle_handler_property`](../crates/op_js/src/runtime.rs#L3213)
-- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3234)
-- [`op_js::deliver_lifecycle_target`](../crates/op_js/src/runtime.rs#L3340)
-- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4412)
+- [`op_js::lifecycle_handler_property`](../crates/op_js/src/runtime.rs#L3355)
+- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3376)
+- [`op_js::deliver_lifecycle_target`](../crates/op_js/src/runtime.rs#L3482)
+- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4554)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1628,10 +1656,10 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::version_listener_options`](../crates/op_js/src/runtime.rs#L3053)
-- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4412)
-- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3234)
-- [`op_js::bind_dom_node`](../crates/op_js/src/runtime.rs#L3824)
+- [`op_js::version_listener_options`](../crates/op_js/src/runtime.rs#L3195)
+- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4554)
+- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3376)
+- [`op_js::bind_dom_node`](../crates/op_js/src/runtime.rs#L3966)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1651,10 +1679,10 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::abort_signal`](../crates/op_js/src/runtime.rs#L2877)
-- [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1723)
+- [`op_js::abort_signal`](../crates/op_js/src/runtime.rs#L3008)
+- [`op_js::take_text_requests`](../crates/op_js/src/runtime.rs#L1778)
 - [`op_engine::dispatch_text_requests`](../crates/op_engine/src/lib.rs#L2743)
-- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1734)
+- [`op_js::complete_text_response_request`](../crates/op_js/src/runtime.rs#L1789)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1675,13 +1703,13 @@ op_engine::tick_timers
 op_js::deliver_lifecycle_listeners
 ```
 
-- [`op_js::new_dom_exception`](../crates/op_js/src/runtime.rs#L2876)
-- [`op_js::new_abort_signal`](../crates/op_js/src/runtime.rs#L3019)
-- [`op_js::abort_signal`](../crates/op_js/src/runtime.rs#L2877)
-- [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2844)
-- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2861)
+- [`op_js::new_dom_exception`](../crates/op_js/src/runtime.rs#L3007)
+- [`op_js::new_abort_signal`](../crates/op_js/src/runtime.rs#L3161)
+- [`op_js::abort_signal`](../crates/op_js/src/runtime.rs#L3008)
+- [`op_js::next_timer_wait`](../crates/op_js/src/runtime.rs#L2972)
+- [`op_js::run_due_timers`](../crates/op_js/src/runtime.rs#L2989)
 - [`op_engine::tick_timers`](../crates/op_engine/src/lib.rs#L2815)
-- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3234)
+- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3376)
 
 No generic iterable AbortSignal.any, timeout >60 seconds, or broad WebIDL DOMException conformance.
 
@@ -1700,12 +1728,12 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::new_abort_signal`](../crates/op_js/src/runtime.rs#L3019)
-- [`op_js::listener_abort_signal`](../crates/op_js/src/runtime.rs#L3060)
-- [`op_js::remove_aborted_signal_listeners`](../crates/op_js/src/runtime.rs#L3078)
-- [`op_js::dispatch_abort_signal_event`](../crates/op_js/src/runtime.rs#L3161)
-- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4412)
-- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3234)
+- [`op_js::new_abort_signal`](../crates/op_js/src/runtime.rs#L3161)
+- [`op_js::listener_abort_signal`](../crates/op_js/src/runtime.rs#L3202)
+- [`op_js::remove_aborted_signal_listeners`](../crates/op_js/src/runtime.rs#L3220)
+- [`op_js::dispatch_abort_signal_event`](../crates/op_js/src/runtime.rs#L3303)
+- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4554)
+- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3376)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1728,12 +1756,12 @@ op_paint::build_display_list
 ```
 
 - [`op_engine::sync_dom_tree`](../crates/op_engine/src/scripts.rs#L163)
-- [`op_js::element_event_path`](../crates/op_js/src/runtime.rs#L3757)
-- [`op_js::path_reaches_document`](../crates/op_js/src/runtime.rs#L3747)
-- [`op_js::deliver_element_global_capture`](../crates/op_js/src/runtime.rs#L4175)
-- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4488)
-- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4170)
-- [`op_js::has_dom_click_path_listener`](../crates/op_js/src/runtime.rs#L4214)
+- [`op_js::element_event_path`](../crates/op_js/src/runtime.rs#L3899)
+- [`op_js::path_reaches_document`](../crates/op_js/src/runtime.rs#L3889)
+- [`op_js::deliver_element_global_capture`](../crates/op_js/src/runtime.rs#L4317)
+- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4630)
+- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4312)
+- [`op_js::has_dom_click_path_listener`](../crates/op_js/src/runtime.rs#L4356)
 - [`op_engine::dispatch_click`](../crates/op_engine/src/scripts.rs#L1130)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1753,10 +1781,10 @@ op_dom::set_text_content
 op_paint::build_display_list
 ```
 
-- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3234)
-- [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3355)
-- [`op_js::dispatch_global_custom_event`](../crates/op_js/src/runtime.rs#L3198)
-- [`op_js::call_isolated_event_handler`](../crates/op_js/src/runtime.rs#L3292)
+- [`op_js::deliver_lifecycle_listeners`](../crates/op_js/src/runtime.rs#L3376)
+- [`op_js::dispatch_lifecycle_event`](../crates/op_js/src/runtime.rs#L3497)
+- [`op_js::dispatch_global_custom_event`](../crates/op_js/src/runtime.rs#L3340)
+- [`op_js::call_isolated_event_handler`](../crates/op_js/src/runtime.rs#L3434)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1776,9 +1804,9 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::DomListenerOptions`](../crates/op_js/src/runtime.rs#L554)
-- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4412)
-- [`op_js::call_isolated_event_handler`](../crates/op_js/src/runtime.rs#L3292)
+- [`op_js::DomListenerOptions`](../crates/op_js/src/runtime.rs#L576)
+- [`op_js::deliver_element_listeners`](../crates/op_js/src/runtime.rs#L4554)
+- [`op_js::call_isolated_event_handler`](../crates/op_js/src/runtime.rs#L3434)
 - [`op_engine::active_event_listener_errors`](../crates/op_engine/src/lib.rs#L1737)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1797,9 +1825,9 @@ op_engine::apply_dom_operations
 op_paint::build_display_list
 ```
 
-- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4170)
-- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4488)
-- [`op_js::event_immediate_stopped`](../crates/op_js/src/runtime.rs#L3294)
+- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4312)
+- [`op_js::dispatch_custom_event_inner`](../crates/op_js/src/runtime.rs#L4630)
+- [`op_js::event_immediate_stopped`](../crates/op_js/src/runtime.rs#L3436)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1818,9 +1846,9 @@ op_dom::append_child
 op_paint::build_display_list
 ```
 
-- [`op_js::selector_chain_matches`](../crates/op_js/src/runtime.rs#L4958)
-- [`op_js::query_descendants`](../crates/op_js/src/runtime.rs#L4999)
-- [`op_js::dispatch_custom_event`](../crates/op_js/src/runtime.rs#L4443)
+- [`op_js::selector_chain_matches`](../crates/op_js/src/runtime.rs#L5100)
+- [`op_js::query_descendants`](../crates/op_js/src/runtime.rs#L5141)
+- [`op_js::dispatch_custom_event`](../crates/op_js/src/runtime.rs#L4585)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::append_child`](../crates/op_dom/src/lib.rs#L194)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1842,9 +1870,9 @@ op_paint::build_display_list
 ```
 
 - [`op_js::comparison`](../crates/op_js/src/parser.rs#L1435)
-- [`op_js::binary_with_coercion`](../crates/op_js/src/runtime.rs#L2444)
-- [`op_js::query_descendants`](../crates/op_js/src/runtime.rs#L4999)
-- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4170)
+- [`op_js::binary_with_coercion`](../crates/op_js/src/runtime.rs#L2502)
+- [`op_js::query_descendants`](../crates/op_js/src/runtime.rs#L5141)
+- [`op_js::dispatch_dom_click_path`](../crates/op_js/src/runtime.rs#L4312)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::append_child`](../crates/op_dom/src/lib.rs#L194)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1868,8 +1896,8 @@ op_paint::build_display_list
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
 - [`op_engine::run`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L101)
 - [`op_engine::set_html_page`](../crates/op_engine/src/lib.rs#L1802)
-- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7488)
-- [`op_js::elements_by_tag`](../crates/op_js/src/runtime.rs#L2425)
+- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7660)
+- [`op_js::elements_by_tag`](../crates/op_js/src/runtime.rs#L2483)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -1891,8 +1919,8 @@ op_paint::build_display_list
 
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
 - [`op_engine::run`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L101)
-- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2975)
-- [`op_js::dom_html_collection_object`](../crates/op_js/src/runtime.rs#L4829)
+- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2655)
+- [`op_js::dom_html_collection_object`](../crates/op_js/src/runtime.rs#L4971)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::remove_child`](../crates/op_dom/src/lib.rs#L286)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1916,7 +1944,7 @@ op_paint::build_display_list
 - [`op_engine::instrument`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L32)
 - [`op_engine::run`](../crates/op_engine/src/bin/wpt_dom_probe.rs#L101)
 - [`op_engine::set_html_page`](../crates/op_engine/src/lib.rs#L1802)
-- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2975)
+- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2655)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::remove_child`](../crates/op_dom/src/lib.rs#L286)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
@@ -1938,8 +1966,8 @@ op_paint::build_display_list
 ```
 
 - [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
-- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2975)
-- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7488)
+- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2655)
+- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7660)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::replace_child`](../crates/op_dom/src/lib.rs#L267)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L23)
@@ -1963,8 +1991,8 @@ op_paint::build_display_list
 ```
 
 - [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
-- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7488)
-- [`op_js::take_dom_operations`](../crates/op_js/src/runtime.rs#L4160)
+- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7660)
+- [`op_js::take_dom_operations`](../crates/op_js/src/runtime.rs#L4302)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::insert_before`](../crates/op_dom/src/lib.rs#L195)
 - [`op_css::collect_author_styles_with_linked`](../crates/op_css/src/lib.rs#L31)
@@ -1989,8 +2017,8 @@ op_paint::build_display_list
 ```
 
 - [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
-- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7488)
-- [`op_js::take_dom_operations`](../crates/op_js/src/runtime.rs#L4160)
+- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7660)
+- [`op_js::take_dom_operations`](../crates/op_js/src/runtime.rs#L4302)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_dom::append_child`](../crates/op_dom/src/lib.rs#L194)
 - [`op_css::compute_styles`](../crates/op_css/src/lib.rs#L23)
@@ -2013,9 +2041,9 @@ op_paint::build_display_list
 ```
 
 - [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
-- [`op_js::install_standard_primitives`](../crates/op_js/src/runtime.rs#L1239)
-- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7488)
-- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2975)
+- [`op_js::install_standard_primitives`](../crates/op_js/src/runtime.rs#L1277)
+- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7660)
+- [`op_js::get_property`](../crates/op_js/src/runtime.rs#L2655)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -2040,8 +2068,8 @@ op_paint::build_display_list
 - [`op_js::conditional`](../crates/op_js/src/parser.rs#L1256)
 - [`op_js::compile_program`](../crates/op_js/src/bytecode.rs#L110)
 - [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
-- [`op_js::typeof_value`](../crates/op_js/src/runtime.rs#L2308)
-- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7488)
+- [`op_js::typeof_value`](../crates/op_js/src/runtime.rs#L2366)
+- [`op_js::call_builtin`](../crates/op_js/src/runtime.rs#L7660)
 - [`op_dom::set_text_content`](../crates/op_dom/src/lib.rs#L354)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 
@@ -2064,12 +2092,12 @@ op_js::evaluate
 ```
 
 - [`op_engine::render_html`](../crates/op_engine/src/lib.rs#L1768)
-- [`op_js::install_standard_primitives`](../crates/op_js/src/runtime.rs#L1239)
-- [`op_js::box_primitive`](../crates/op_js/src/runtime.rs#L2256)
-- [`op_js::construct_value`](../crates/op_js/src/runtime.rs#L6827)
-- [`op_js::coerce_to_primitive`](../crates/op_js/src/runtime.rs#L2275)
-- [`op_js::binary_with_coercion`](../crates/op_js/src/runtime.rs#L2444)
-- [`op_js::apply_binary`](../crates/op_js/src/runtime.rs#L2535)
+- [`op_js::install_standard_primitives`](../crates/op_js/src/runtime.rs#L1277)
+- [`op_js::box_primitive`](../crates/op_js/src/runtime.rs#L2314)
+- [`op_js::construct_value`](../crates/op_js/src/runtime.rs#L6969)
+- [`op_js::coerce_to_primitive`](../crates/op_js/src/runtime.rs#L2333)
+- [`op_js::binary_with_coercion`](../crates/op_js/src/runtime.rs#L2502)
+- [`op_js::apply_binary`](../crates/op_js/src/runtime.rs#L2593)
 - [`op_paint::build_display_list`](../crates/op_paint/src/lib.rs#L100)
 - [`op_js::evaluate`](../crates/op_js/src/bin/test262_runtime_probe.rs#L170)
 
@@ -2103,8 +2131,8 @@ op_engine::active_document_node_slots
 op_engine::main
 ```
 
-- [`op_js::collect_if_needed_at_idle`](../crates/op_js/src/runtime.rs#L6181)
-- [`op_js::JsGcPauseHistogram`](../crates/op_js/src/runtime.rs#L598)
+- [`op_js::collect_if_needed_at_idle`](../crates/op_js/src/runtime.rs#L6323)
+- [`op_js::JsGcPauseHistogram`](../crates/op_js/src/runtime.rs#L620)
 - [`op_engine::active_script_gc_telemetry`](../crates/op_engine/src/lib.rs#L1716)
 - [`op_engine::active_document_node_slots`](../crates/op_engine/src/lib.rs#L1691)
 - [`op_engine::main`](../crates/op_engine/src/bin/gc_stress_probe.rs#L107)
@@ -2122,10 +2150,10 @@ op_js::bind_dom_node
 op_js::collect_if_needed_at_idle
 ```
 
-- [`op_js::allocate_virtual_dom_node`](../crates/op_js/src/runtime.rs#L4078)
+- [`op_js::allocate_virtual_dom_node`](../crates/op_js/src/runtime.rs#L4220)
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
-- [`op_js::bind_dom_node`](../crates/op_js/src/runtime.rs#L3824)
-- [`op_js::collect_if_needed_at_idle`](../crates/op_js/src/runtime.rs#L6181)
+- [`op_js::bind_dom_node`](../crates/op_js/src/runtime.rs#L3966)
+- [`op_js::collect_if_needed_at_idle`](../crates/op_js/src/runtime.rs#L6323)
 
 Authoritative native Document storage remains append-only; staging quota recovery does not reclaim the native arena.
 
@@ -2145,9 +2173,9 @@ op_engine::main
 
 - [`op_engine::apply_dom_operations`](../crates/op_engine/src/scripts.rs#L227)
 - [`op_engine::collect_at_idle`](../crates/op_engine/src/scripts.rs#L383)
-- [`op_js::native_dom_roots`](../crates/op_js/src/runtime.rs#L4100)
+- [`op_js::native_dom_roots`](../crates/op_js/src/runtime.rs#L4242)
 - [`op_dom::collect_garbage`](../crates/op_dom/src/lib.rs#L427)
-- [`op_js::forget_collected_native_nodes`](../crates/op_js/src/runtime.rs#L4117)
+- [`op_js::forget_collected_native_nodes`](../crates/op_js/src/runtime.rs#L4259)
 - [`op_engine::prune_native_resources`](../crates/op_engine/src/lib.rs#L993)
 - [`op_engine::main`](../crates/op_engine/src/bin/gc_stress_probe.rs#L107)
 
@@ -2192,8 +2220,8 @@ op_js::apply_binary
 - [`op_browser::script_diag_`](../crates/op_browser/src/bin/live_site_probe.rs#L225)
 - [`op_js::Caret`](../crates/op_js/src/lexer.rs#L84)
 - [`op_js::bitwise_xor`](../crates/op_js/src/parser.rs#L1396)
-- [`op_js::to_int32`](../crates/op_js/src/runtime.rs#L12624)
-- [`op_js::apply_binary`](../crates/op_js/src/runtime.rs#L2535)
+- [`op_js::to_int32`](../crates/op_js/src/runtime.rs#L12895)
+- [`op_js::apply_binary`](../crates/op_js/src/runtime.rs#L2593)
 
 Only initial parser-script diagnostics are enumerated; callbacks/timers require broader tracing. Successful parsing of individual bitwise operators does not imply the modern Google/Pikabu scripts now work.
 
